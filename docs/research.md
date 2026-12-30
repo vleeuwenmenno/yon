@@ -219,6 +219,19 @@ Limits: one server, one evening, no real mobile network yet.
 
 **Splitting the server costs little.** Letters still appear at once. Ctrl-C during endless output takes 0.41 s instead of 0.28 s.
 
+## Fewer bytes
+
+`tests/traffic.sh` on 30 December 2026: a 140×45 terminal at 266 ms, all IP bytes in both directions.
+
+| | Before | After |
+|---|---|---|
+| 40 letters typed | 9.4 KB | 7.3 KB |
+| A progress bar, 25 changes a second for 10 s | 36 KB | 14 KB |
+| A full-screen animation, the same | 494 KB | 103 KB |
+| The animation with 2% loss | not measured | 199 KB |
+
+A real session with `apt update` and an install, before these changes: 60 KB, against 253 KB for SSH and 262 KB for `ssh -C`. SSH sends decoy packets to hide the rhythm of typing; yon does not.
+
 ## Reviews
 
 Two AI models reviewed the code on 30 December 2026. That is no replacement for the external review.

@@ -1,0 +1,9 @@
+[advisories]
+ignore = [
+  # rsa: only in Cargo.lock, as an option of ssh-key that we do not use. yon has no RSA.
+  "RUSTSEC-2023-0071",
+  # crypto-bigint 0.5: timing differences while signing. Only the client signs with it, with an
+  # ECDSA key from a file; Ed25519 keys and agents are not affected. Fixed in versions that ssh-key
+  # does not use yet.
+  "RUSTSEC-2026-0387",
+]

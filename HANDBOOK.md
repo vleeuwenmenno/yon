@@ -45,11 +45,19 @@ cargo build --release && cargo test --release          # everything; also replay
 SEEDS=60000 cargo test --release --test bad_link       # the same with many more random programs, about 3 minutes
 cd crates/screen && cargo fuzz run program_output      # or server_updates, messages; needs cargo-fuzz and nightly Rust
 python3 tests/same_terminal.py                         # leaves the same terminal behind as running directly; needs tmux
-packaging/debian/build.sh target/packages               # needed by the next one
+packaging/build.sh                                     # packages for this kind of processor; needed by the next one
 tests/service.sh debian                                # the system service in a container; or ubuntu, arch, fedora
 tests/moving.sh poc/out/venv/bin/python                # another network, and a server that restarts or crashes
+tests/traffic.sh poc/out/venv/bin/python               # bytes for typing, a progress bar and an animation
+cargo audit                                            # known holes in libraries; exceptions are in .cargo/audit.toml
 cd poc/out && ../feel.sh yon cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
 ```
+
+CI runs everything except the simulated links and the fuzzing, and tries the packages on Debian, Ubuntu, Fedora and Arch.
+
+## Releasing
+
+Change the version in `Cargo.toml`, commit, and push a tag such as `v0.1.0`. CI builds everything, tries the client on a Mac, and makes a draft release. Look at it, then publish.
 
 ## Decisions
 

@@ -1,0 +1,33 @@
+# Makes the packages for Debian, Fedora and Arch. packaging/build.sh fills in the variables.
+name: yon
+arch: ${ARCH}
+version: ${VERSION}
+release: "1"
+section: net
+maintainer: yon <yon@localhost>
+license: GPL-3.0-only
+description: |-
+  Remote terminal for slow and unreliable links
+  Typing shows at once, sessions survive lost connections and changes of
+  network, and output appears in the terminal's own history.
+contents:
+  - { src: target/packages/root/usr, dst: /usr, type: tree }
+  - { src: packaging/yond.toml, dst: /etc/yon/yond.toml, type: "config|noreplace" }
+  - { src: packaging/pam/debian, dst: /etc/pam.d/yon, type: config, packager: deb }
+  - { src: packaging/pam/fedora, dst: /etc/pam.d/yon, type: "config|noreplace", packager: rpm }
+  - { src: packaging/pam/arch, dst: /etc/pam.d/yon, type: config, packager: archlinux }
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
+overrides:
+  deb:
+    depends: ["libc6 (>= 2.36)", libgcc-s1, libpam0g, libpam-runtime, libpam-systemd, systemd]
+    suggests: [openssh-client]
+  rpm:
+    depends: [glibc, libgcc, pam, systemd]
+  archlinux:
+    depends: [glibc, gcc-libs, pam, systemd]
+archlinux:
+  packager: yon <yon@localhost>
+  scripts:
+    postupgrade: packaging/postinstall.sh

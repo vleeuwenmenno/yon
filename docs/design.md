@@ -191,11 +191,11 @@ SSH sends nothing at all when idle. It cannot notice a dead link either.
 
 Each client opens a Unix socket in `$XDG_RUNTIME_DIR/yon/`. `yon stat` connects to it and shows, live:
 
-- bytes per second each way, and in total
-- round-trip time and packet loss
-- how long keys take to appear, and how long the oldest one has been waiting
-
-**Planned:** bytes split into screen, input, keep-alive and overhead, and compared with what the program wrote.
+- bytes per second each way, now and over the last minute
+- how much of that is screens, scrollback and typing, and how much is packaging
+- how much the programs printed, compared with what yon sent. The client asks the server only while someone looks
+- round-trip time, packet loss, reconnects
+- how long keys take to appear, how many guesses were wrong, and how long the oldest key has been waiting
 
 The same socket offers line-delimited JSON, so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check yon's own accounting.
 

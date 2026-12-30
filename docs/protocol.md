@@ -1,10 +1,10 @@
 # Protocol
 
-Version 1. Code: [crates/wire](../crates/wire). Reasons are in [design.md](design.md). Numbers are starting values, not measurements.
+Version 2. Code: [crates/wire](../crates/wire). Reasons are in [design.md](design.md). Numbers are starting values, not measurements.
 
 ## Connection
 
-QUIC v1 with TLS 1.3 and the protocol name `yon/1`. Key exchange is X25519MLKEM768 only. Session tickets and early data are off.
+QUIC v1 with TLS 1.3 and the protocol name `yon/2`. Key exchange is X25519MLKEM768 only. Session tickets and early data are off.
 
 The server shows its bare Ed25519 host key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), without a certificate: there is nothing else to check, and it saves bytes. The fingerprint is written as in SSH: `SHA256:` and the base64 hash of the public key in SSH format.
 
@@ -51,6 +51,12 @@ That session may have ended in the meantime, and starting it again would run the
 Both are kept only in the client's memory. A new connection replaces the old one.
 
 **Input sent along with a login** is limited to 32 KB, because a refused login throws it away. The rest follows once the client is in.
+
+## Fewer bytes
+
+- **Pace.** A program that keeps drawing gets three updates at once, and then one per round trip, but at least 10 and at most 30 a second. Answers to typing do not wait.
+- **Acknowledgements.** The client allows the server to wait 150 ms before it acknowledges, so that this can travel with something else.
+- **Building on what was sent.** An update builds on the last confirmed screen, which is a round trip old. If building on the last one *sent* saves more than 100 bytes, it does that instead. After the first sign of a loss it stops for 10 seconds, and longer if it happens again. The update says which older screens the client must still keep.
 
 ## Channels
 

@@ -1,22 +1,24 @@
 #!/bin/bash
 # Installs the system service in a container that runs systemd, and logs in from this machine.
-# usage: service.sh debian|ubuntu|arch|fedora     needs docker, `cargo build --release`, and for
-# all but arch the package that packaging/debian/build.sh leaves in target/packages
+# usage: service.sh debian|ubuntu|arch|fedora
+# Needs docker, `cargo build --release` for the client, and the packages of packaging/build.sh
 set -u
 cd "$(dirname "$0")/.." || exit
 distro=$1 name=yon-test-$1 work=$(mktemp -d) failed=0
 trap 'docker rm -f $name >/dev/null 2>&1; rm -rf "$work"' EXIT
-deb=$(ls target/packages/yon_*_amd64.deb 2>/dev/null | tail -1)
 case $distro in
-  debian) from=debian:13 setup='apt-get -qq update && apt-get -qq install -y systemd dbus libpam-systemd sudo procps /ctx/yon.deb' ;;
-  ubuntu) from=ubuntu:26.04 setup='apt-get -qq update && apt-get -qq install -y systemd dbus libpam-systemd sudo procps /ctx/yon.deb' ;;
-  arch) from=archlinux:latest setup='pacman -Syu --noconfirm --needed sudo procps-ng && cp -rT /ctx/root /' ;;
-  fedora) from=fedora:latest setup='dnf -yq install systemd sudo procps-ng util-linux && cp -rT /ctx/root /' ;;
+  debian) from=debian:13 kind=deb ;;
+  ubuntu) from=ubuntu:26.04 kind=deb ;;
+  arch) from=archlinux:latest kind=pkg.tar.zst ;;
+  fedora) from=fedora:latest kind=rpm ;;
+esac
+case $kind in
+  deb) setup='apt-get -qq update && apt-get -qq install -y systemd dbus libpam-systemd sudo procps /ctx/yon.deb' ;;
+  rpm) setup='dnf -yq install systemd sudo procps-ng util-linux /ctx/yon.rpm' ;;
+  *) setup='pacman -Syu --noconfirm --needed sudo procps-ng && pacman -U --noconfirm /ctx/yon.pkg.tar.zst' ;;
 esac
 mkdir "$work/ctx"
-[ -n "$deb" ] && cp "$deb" "$work/ctx/yon.deb"
-[ "$distro" = arch ] && packaging/install.sh arch "$work/ctx/root"
-[ "$distro" = fedora ] && (cd "$work" && ar x ctx/yon.deb && mkdir ctx/root && tar -C ctx/root -xf data.tar.*) && cp packaging/pam/fedora "$work/ctx/root/etc/pam.d/yon"
+cp target/packages/yon*."$kind" "$work/ctx/yon.$kind" || exit
 docker build -q -t "$name" -f - "$work/ctx" >/dev/null <<END || exit
 FROM $from
 ENV DEBIAN_FRONTEND=noninteractive
@@ -93,5 +95,6 @@ inside sh -c 'mv ~alice/.ssh/authorized_keys ~alice/.ssh/mine; mkfifo ~alice/.ss
 check 'a pipe instead of keys does not hang' 'none of your keys' "$(go alice alice -n id)"
 inside sed -i '$a alow_users = []' /etc/yon/yond.toml
 check 'a typo in the settings lets nobody in' 'ended the login' "$(go alice alice -n id)"
+check 'removing the package stops it' 'inactive|failed|unknown' "$(inside sh -c '(apt-get -qq remove -y yon || dnf -yq remove yon || pacman -R --noconfirm yon) >/dev/null 2>&1; systemctl is-active yond')"
 [ $failed = 0 ] || inside journalctl --no-pager -n 60 -o cat
 exit $failed

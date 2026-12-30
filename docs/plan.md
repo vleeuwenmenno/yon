@@ -32,7 +32,7 @@ Done when: several accounts can log in, restarting `yond` leaves sessions runnin
 **4. Single commands.** `yon HOST COMMAND` is done: [results](research.md#single-commands). Keeping connections open is not.
 Done when: from 266 ms away, `true` takes at most 0.7 s on a new connection and 0.35 s on an open one, and binary data passes both ways unchanged.
 
-**5. Packages.** Arch and Debian packages build and work. Left: Fedora, manual pages, and tests of upgrading and removing.
+**5. Packages.** Debian, Fedora and Arch, for PCs and ARM, and a client for macOS, all made by [CI](../.github/workflows/ci.yml). Left: manual pages, a test of upgrading, SELinux, and Windows, whose terminal, keyboard and SSH agent need code of their own.
 Done when: each package installs, upgrades and is removed cleanly in a fresh virtual machine, with SELinux enforcing on Fedora.
 
 **6. Other people.** Two AI models have [reviewed](research.md#reviews) the code; people have not.
