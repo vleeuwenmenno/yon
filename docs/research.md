@@ -200,7 +200,7 @@ Limits: one server, one evening, no real mobile network yet.
 
 ## The system service
 
-`tests/service.sh` installs the service in a container with systemd and logs in from outside. All 28 checks pass on Debian 13, Ubuntu 26.04, Arch Linux and Fedora, 30 December 2026.
+`tests/service.sh` installs the service in a container with systemd and logs in from outside. All 29 checks pass on Debian 13, Ubuntu 26.04, Arch Linux and Fedora, 30 December 2026.
 
 - **PAM gives each login its own systemd session,** also when it comes from our service. The design depended on it.
 - A command keeps running, and all its output arrives, while `fsrshd` is first restarted and then killed.
@@ -224,7 +224,7 @@ Limits: one server, one evening, no real mobile network yet.
 Two AI models reviewed the code on 30 December 2026. That is no replacement for the external review.
 
 - **GPT-6.3 Astra** covered correctness only, and declined to look for security holes. It found five errors, all fixed: among them a command that could run twice, and a client that waited for ever for an exit status.
-- **Gemini 4 Neon** covered both. It found no way in without a valid key, and 21 problems. Four were serious: the touch of a security key could be skipped, a compromised network process could swap the command a user signed for, and one user could block or crash the service for all. All are fixed except one that was wrong: OpenSSH reads `no-pty,pty` as we do (tested).
+- **Gemini 4 Neon** covered both. It found no way in without a valid key, and 21 problems. Four were serious: the touch of a security key could be skipped, a compromised network process could swap the command a user signed for, and one user could block or crash the service for all. All are fixed except one that was wrong: OpenSSH reads `no-pty,pty` as we do (tested). It then checked the fixes and found seven more points, two of them new mistakes in the fixes: two logins at the same moment could share a session, and the memory limit did not hold for large screens. Those are fixed too.
 
 ## Single commands
 

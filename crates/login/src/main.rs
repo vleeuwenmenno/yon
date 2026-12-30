@@ -16,8 +16,8 @@ use fsrsh_local::{Answer, MAX_LOGIN, Request, Settings, Setup, helper, log, rece
 use fsrsh_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
 use fsrsh_wire::proof::{self, HostKey, Purpose, Statement};
 use keys::Allowed;
-use nix::unistd::geteuid;
-use sessions::{Owner, REMEMBERED, Sessions};
+use nix::unistd::{alarm, geteuid};
+use sessions::{Claim, Owner, REMEMBERED, Sessions};
 use ssh_key::HashAlg;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -29,6 +29,10 @@ use std::time::Duration;
 
 /// A little more than the network process gives a client.
 const PATIENCE: Duration = Duration::from_secs(130);
+/// Time for reading a user's files. The user can make them slow on purpose.
+const READING: u32 = 10;
+/// Since the client said how long ago it first asked, it may have waited for a passphrase or touch.
+const SIGNING: Duration = PATIENCE;
 const MAX_LANGUAGE: usize = 32;
 
 /// What this server serves.
@@ -58,8 +62,6 @@ fn main() {
 fn run() -> Result<()> {
     let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     socket.set_read_timeout(Some(PATIENCE)).context("started by hand? fsrshd starts this program")?;
-    // Reading a user's files can take for ever if the user wants it to. This ends the process.
-    nix::unistd::alarm::set(PATIENCE.as_secs() as u32 * MAX_ATTEMPTS as u32);
     let server = Server::find()?;
     for _ in 0..MAX_ATTEMPTS {
         let mut challenge = [0; 32];
@@ -163,19 +165,25 @@ impl Server {
         let place = |file: &PathBuf| account.home.join(file.to_string_lossy().replace("%u", &account.name));
         let files: Vec<PathBuf> = self.settings.authorized_keys.iter().map(place).collect();
         let client = request.client.ip().to_canonical();
+        alarm::set(READING); // ends this process
         let found = account
             .with_its_rights(|| keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &files, &account.home, account.uid, client)?))))?;
+        alarm::cancel();
         Ok(found.map(|(proof, key, allowed)| {
             log(&format!("{}: {} logged in with {}", request.client, account.name, key.fingerprint(HashAlg::Sha256)));
             Guest { account, allowed, proof }
         }))
     }
 
+    fn too_many(&self, account: &Account) -> String {
+        format!("{} already has {} sessions", account.name, self.settings.sessions_per_user)
+    }
+
     /// Whether a session that is not there may have been: it ended, or we cannot know, because the
     /// machine started since the client first asked, or that is too long ago.
     fn may_have_run(&self, session: &SessionId, ago: u32) -> bool {
-        let ago = Duration::from_secs(ago.into()) + Duration::from_secs(60);
-        self.sessions.owner(session).is_none() && (self.sessions.has_ended(session) || ago > REMEMBERED || system::uptime() < ago)
+        let ago = Duration::from_secs(ago.into()) + SIGNING;
+        self.sessions.owner(session).is_none() && (self.sessions.may_have_ended(session) || ago > REMEMBERED || system::uptime() < ago)
     }
 
     /// Starts a session and waits until it ends.
@@ -192,12 +200,11 @@ impl Server {
         if let Some(known) = self.sessions.owner(session) {
             return if known == owner { self.connect(socket, request, proof) } else { Ok(send(socket, &Answer::Gone)?) };
         }
-        nix::unistd::alarm::cancel();
         let mut refusal = None;
         if start.terminal.is_some() && !allowed.terminal {
             refusal = Some("this key may not have a terminal; give a command".into());
         } else if self.sessions.count(&account.name) >= self.settings.sessions_per_user.into() {
-            refusal = Some(format!("{} already has {} sessions", account.name, self.settings.sessions_per_user));
+            refusal = Some(self.too_many(&account));
         }
         if let Some(why) = refusal {
             return Ok(send(socket, &Answer::Failed(why))?);
@@ -225,9 +232,12 @@ impl Server {
                 }
             }
         }
-        let Some((place, listener, mut first)) = self.sessions.claim(session, &owner)? else {
-            // The same client asked twice at the same time, and the other one won.
-            return self.connect(socket, request, proof);
+        let (place, listener, mut first) = match self.sessions.claim(session, &owner, self.settings.sessions_per_user.into())? {
+            Claim::Made(place, listener, first) => (place, listener, first),
+            // Someone else was faster. Most likely it is the same client, asking twice.
+            Claim::Exists if self.sessions.owner(session) == Some(owner) => return self.connect(socket, request, proof),
+            Claim::Exists => return Ok(send(socket, &Answer::Gone)?),
+            Claim::Full => return Ok(send(socket, &Answer::Failed(self.too_many(&account)))?),
         };
 
         let mut start = start.clone();

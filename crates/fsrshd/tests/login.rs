@@ -60,7 +60,7 @@ impl Server {
     }
 
     fn sessions(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(self.home.join("fsrshd")).into_iter().flatten().map(|e| e.unwrap().path()).collect()
+        std::fs::read_dir(self.home.join("fsrshd")).into_iter().flatten().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect()
     }
 
     async fn connect(&self) -> Client {
@@ -244,7 +244,7 @@ async fn sessions_survive_the_server() {
     }
     assert_eq!(server.sessions().len(), 1);
     client.say(&ToServer::Close).await;
-    while server.sessions().iter().any(|s| s.is_dir()) {
+    while !server.sessions().is_empty() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -353,7 +353,7 @@ async fn a_command_never_runs_twice() {
         if starts {
             assert_eq!(client.output().await.1, 0);
             client.connection.close(Close::Done.into(), b"");
-            while server.sessions().iter().any(|s| s.is_dir()) {
+            while !server.sessions().is_empty() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -441,6 +441,70 @@ async fn a_session_belongs_to_the_client_that_started_it() {
     owner.watch(|s| s.meta.seen == 1).await;
 }
 
+/// Two clients that pick the same number at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_race_has_one_winner() {
+    let server = Arc::new(Server::start("race", &[1]));
+    for round in 0..10 {
+        let mut clients = Vec::new();
+        for return_seed in 20..26 {
+            clients.push((return_seed, server.connect().await));
+        }
+        let start = Arc::new(tokio::sync::Barrier::new(clients.len()));
+        let mut answers = tokio::task::JoinSet::new();
+        for (return_seed, mut client) in clients {
+            let (server, start) = (server.clone(), start.clone());
+            answers.spawn(async move {
+                let login = client.login(&server.user, [round; 16], (1, Purpose::Login), run(return_seed, "sleep 1"));
+                start.wait().await;
+                let answer = client.log_in(login).await;
+                client.connection.close(Close::Done.into(), b"");
+                answer
+            });
+        }
+        let answers = answers.join_all().await;
+        assert_eq!(answers.iter().filter(|a| matches!(a, ToClient::Accepted { .. })).count(), 1, "{answers:?}");
+        assert!(answers.iter().all(|a| matches!(a, ToClient::Accepted { .. } | ToClient::Gone)), "{answers:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A session that its user has changed, and a client that does not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_cannot_fill_the_servers_memory() {
+    use fsrsh_local::{FromSession, send};
+    let server = Server::start("memory", &[1]);
+    let memory = || {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", server.process.id())).unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
+    };
+    // Our own process poses as the session: the network process trusts the directory.
+    let dir = server.home.join("fsrshd").join("0b".repeat(16));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(dir.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
+    let hex: String = return_key(2).iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(dir.join("owner"), format!("{hex} {}", server.user)).unwrap();
+
+    let mut client = server.connect().await;
+    let login = client.login(&server.user, [0x0b; 16], (2, Purpose::Return), RETURN);
+    assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    let before = memory();
+    let writing = tokio::task::spawn_blocking(move || {
+        let mut session = listener.accept().unwrap().0;
+        for _ in 0..64 {
+            send(&mut session, &FromSession::Update(vec![7; 4 << 20])).unwrap();
+        }
+        send(&mut session, &FromSession::Message(ToClient::Bell)).unwrap();
+        session
+    });
+    assert!(matches!(client.next().await, ToClient::Bell), "dropped updates do not disturb the rest");
+    let grown = memory().saturating_sub(before);
+    assert!(grown < 80, "grew by {grown} MB");
+    drop(writing.await.unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn strangers_get_little() {
     let server = Server::start("little", &[1]);
@@ -455,6 +519,18 @@ async fn strangers_get_little() {
     let small = input(0, &"x".repeat(1000));
     let flood = async { while message::send(&mut client.send, &small).await.is_ok() {} };
     tokio::time::timeout(Duration::from_secs(5), flood).await.expect("the server hangs up");
+
+    // A client that asks for a session that is not there, and then stops answering, still counts.
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        waiting.push(server.connect().await);
+    }
+    for client in &mut waiting {
+        let login = client.login(&server.user, [9; 16], (2, Purpose::Return), RETURN);
+        assert!(matches!(client.log_in(login).await, ToClient::Gone));
+    }
+    drop(waiting);
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     // Eight connections may wait to log in; the ninth is sent away until one leaves.
     let mut waiting = Vec::new();

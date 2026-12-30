@@ -67,7 +67,7 @@ impl Statement {
     /// worth protecting, and not known yet.
     pub fn new(challenge: &[u8; 32], unique: &[u8; 32], host: &HostKey, user: &str, session: &SessionId, open: &Open) -> Self {
         let start = match open {
-            Open::Start(start) => Some((&start.return_key, start.terminal.is_some(), &start.command)),
+            Open::Start(start) => Some((&start.return_key, start.terminal.is_some(), &start.command, start.asked_before)),
             Open::Return { .. } => None,
         };
         let wanted = postcard::to_stdvec(&(user, session, start)).expect("memory is the only thing that can run out");
@@ -145,6 +145,10 @@ mod tests {
         let key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
         let host = HostKey([1; 32]);
         let open = start("ls", false, 5);
+        let mut again = open.clone();
+        if let Open::Start(start) = &mut again {
+            start.asked_before = Some(1);
+        }
         let good = Statement::new(&[2; 32], &[3; 32], &host, "me", &[4; 16], &open);
         let proof = Proof::sign(&key, Purpose::Login, &good).unwrap();
         assert_eq!(proof.verify(Purpose::Login, &good).as_ref(), Some(key.public_key()));
@@ -158,6 +162,7 @@ mod tests {
             ("command", Statement::new(&[2; 32], &[3; 32], &host, "me", &[4; 16], &start("rm", false, 5))),
             ("kind of session", Statement::new(&[2; 32], &[3; 32], &host, "me", &[4; 16], &start("ls", true, 5))),
             ("return key", Statement::new(&[2; 32], &[3; 32], &host, "me", &[4; 16], &start("ls", false, 9))),
+            ("first time of asking", Statement::new(&[2; 32], &[3; 32], &host, "me", &[4; 16], &again)),
             ("request", Statement::new(&[2; 32], &[3; 32], &host, "me", &[4; 16], &Open::Return { lines: 0, output: Positions::default() })),
         ] {
             assert!(proof.verify(Purpose::Login, &other).is_none(), "another {what}");

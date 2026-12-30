@@ -96,7 +96,7 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 
 **Security keys must be touched** if they are of the `sk-ssh-ed25519` kind, as OpenSSH demands. The `sk-ecdsa` kind does not work yet, because of an error in the `ssh-key` library.
 
-**One user cannot lock out the others.** Each can have 50 sessions, of 512 in all. A login that takes longer than 6.5 minutes is ended.
+**One user cannot lock out the others.** Each can have 50 sessions, of 512 in all. A login process gives the user's files 10 seconds. It counts as a waiting connection until it ends.
 
 **Coming back needs no key.** For each session the client makes a key of its own, kept only in memory, and proves that one when it returns. Otherwise every lost connection would ask for a touch on a security key.
 

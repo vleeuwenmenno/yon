@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use fsrsh_wire::message::SessionId;
 use nix::unistd::geteuid;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -23,7 +23,9 @@ pub struct Sessions(PathBuf);
 
 /// How long an ended session is remembered, so that a client that never heard of its start does
 /// not start it again.
-pub const REMEMBERED: Duration = Duration::from_secs(3600);
+pub const REMEMBERED: Duration = Duration::from_secs(600);
+/// Most ended sessions remembered. With more, a client that asks again gets no new session.
+const MOST_REMEMBERED: usize = 4096;
 /// Added to the name of a session that has ended.
 const ENDED: &str = ".ended";
 
@@ -36,10 +38,27 @@ impl Drop for Place {
     }
 }
 
+/// The marks of ended sessions.
+fn ended(all: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    fs::read_dir(all).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ENDED))
+}
+
 /// Removes a session, but remembers that it was there.
 fn forget(dir: &Path) {
-    let _ = fs::write(dir.with_extension(&ENDED[1..]), "");
+    // A user can start and end many sessions, and these files belong to root.
+    let is_room = dir.parent().is_some_and(|all| ended(all).count() < MOST_REMEMBERED);
+    let _ = is_room.then(|| fs::write(dir.with_extension(&ENDED[1..]), ""));
     let _ = fs::remove_dir_all(dir);
+}
+
+/// What became of the wish for a session.
+pub enum Claim {
+    /// Its place, the socket to give to it, and the first connection to that.
+    Made(Place, UnixListener, UnixStream),
+    /// It is there already, and may be someone else's.
+    Exists,
+    /// This user has too many.
+    Full,
 }
 
 impl Sessions {
@@ -82,30 +101,40 @@ impl Sessions {
 
     /// How many sessions this user has.
     pub fn count(&self, user: &str) -> usize {
-        let owners = fs::read_dir(&self.0).into_iter().flatten().flatten().filter_map(|e| fs::read_to_string(e.path().join("owner")).ok());
+        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
+        let sessions = entries.filter(|e| !e.file_name().to_string_lossy().ends_with(ENDED));
+        let owners = sessions.filter_map(|e| fs::read_to_string(e.path().join("owner")).ok());
         owners.filter(|text| text.split_once(' ').is_some_and(|(_, u)| u == user)).count()
     }
 
-    /// Whether this session was there and has ended, not too long ago.
-    pub fn has_ended(&self, session: &SessionId) -> bool {
-        self.dir(session).with_extension(&ENDED[1..]).exists()
+    /// Whether this session was there and has ended not too long ago, or may have.
+    pub fn may_have_ended(&self, session: &SessionId) -> bool {
+        self.dir(session).with_extension(&ENDED[1..]).exists() || ended(&self.0).count() >= MOST_REMEMBERED
     }
 
     fn clean_up(&self) {
-        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+        for entry in ended(&self.0) {
             let is_old = || entry.metadata().ok()?.modified().ok()?.elapsed().ok().map(|age| age > REMEMBERED);
-            if entry.file_name().to_string_lossy().ends_with(ENDED) && is_old() == Some(true) {
+            if is_old() == Some(true) {
                 let _ = fs::remove_file(entry.path());
             }
         }
     }
 
-    /// Makes room for a session: its place, the socket to give to it, and the first connection to
-    /// that. `None` if it exists already.
-    pub fn claim(&self, session: &SessionId, owner: &Owner) -> Result<Option<(Place, UnixListener, UnixStream)>> {
+    /// Makes room for a session, if its owner has fewer than `most`.
+    pub fn claim(&self, session: &SessionId, owner: &Owner, most: usize) -> Result<Claim> {
+        // One at a time, or two logins could both take the last place. Closing the file unlocks it.
+        let lock = File::options().write(true).create(true).truncate(false).open(self.0.join("lock"))?;
+        lock.lock()?;
         self.clean_up();
+        if self.dir(session).exists() {
+            return Ok(Claim::Exists);
+        }
+        if self.count(&owner.user) >= most {
+            return Ok(Claim::Full);
+        }
         // It appears complete, with our own connection first in line, or not at all.
-        let dir = self.0.join(format!("new-{}", std::process::id()));
+        let dir = self.0.join("new");
         let _ = fs::remove_dir_all(&dir);
         DirBuilder::new().mode(0o700).create(&dir)?;
         let made = || -> std::io::Result<_> {
@@ -117,16 +146,8 @@ impl Sessions {
         };
         let (listener, first) = made().context("making a session's socket")?;
         let place = self.dir(session);
-        match fs::rename(&dir, &place) {
-            Ok(()) => Ok(Some((Place(place), listener, first))),
-            Err(e) => {
-                let _ = fs::remove_dir_all(&dir);
-                match e.kind() {
-                    ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists => Ok(None),
-                    _ => Err(e).context("making a session's directory"),
-                }
-            }
-        }
+        fs::rename(&dir, &place).context("making a session's directory")?;
+        Ok(Claim::Made(Place(place), listener, first))
     }
 }
 
@@ -154,16 +175,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fsrshd-sessions-{}", std::process::id()));
         let sessions = Sessions::open(dir.clone()).unwrap();
         let owner = Owner { user: "me and more".into(), return_key: [0xab; 32] };
-        let new = sessions.claim(&[7; 16], &owner).unwrap().unwrap();
+        let Claim::Made(new, _listener, _first) = sessions.claim(&[7; 16], &owner, 1).unwrap() else { panic!() };
         assert_eq!(sessions.owner(&[7; 16]), Some(owner.clone()));
-        assert!(sessions.claim(&[7; 16], &owner).unwrap().is_none(), "exists");
+        assert!(matches!(sessions.claim(&[7; 16], &owner, 9).unwrap(), Claim::Exists));
+        assert!(matches!(sessions.claim(&[8; 16], &owner, 1).unwrap(), Claim::Full));
         assert!(sessions.connect(&[7; 16]).unwrap().is_some());
         assert_eq!((sessions.count("me and more"), sessions.count("me")), (1, 0));
-        assert!(!sessions.has_ended(&[7; 16]));
+        assert!(!sessions.may_have_ended(&[7; 16]));
         drop(new);
-        assert!(sessions.has_ended(&[7; 16]) && !sessions.has_ended(&[8; 16]));
+        assert!(sessions.may_have_ended(&[7; 16]) && !sessions.may_have_ended(&[8; 16]));
         assert_eq!(sessions.owner(&[7; 16]), None);
         assert!(sessions.connect(&[7; 16]).unwrap().is_none());
+        for n in 0..MOST_REMEMBERED {
+            fs::write(dir.join(format!("{n}{ENDED}")), "").unwrap();
+        }
+        assert!(sessions.may_have_ended(&[8; 16]), "too many to know");
+        drop(sessions.claim(&[9; 16], &owner, 1).unwrap());
+        assert!(!dir.join(hex(&[9; 16])).with_extension("ended").exists(), "no more marks than that");
         fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         assert!(Sessions::open(dir.clone()).is_err(), "others can enter");
         fs::remove_dir_all(dir).unwrap();

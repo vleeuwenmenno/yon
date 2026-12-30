@@ -13,7 +13,7 @@ use std::os::fd::OwnedFd;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::io::{BufReader, Interest};
+use tokio::io::{AsyncWriteExt, BufReader, Interest};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -25,8 +25,14 @@ const MAX_STRANGERS: usize = 64;
 const MAX_STRANGERS_PER_ADDRESS: usize = 8;
 /// What a client may send for each login attempt, with keystrokes.
 const MAX_PER_ATTEMPT: usize = 2 * MAX_BEFORE_LOGIN;
-/// Bytes from one session that wait for its client.
+/// Bytes from one session that wait for its client: messages and scrollback, and separately
+/// updates, because those may be dropped and must not get in the way of the rest.
 const MAX_HELD: usize = 16 << 20;
+const MAX_HELD_UPDATES: usize = 8 << 20;
+/// Updates too large for a packet that may be under way at once.
+const LARGE_UPDATES: usize = 4;
+/// Time for a login process to end. It gives a user's files less than this.
+const LOGIN_ENDS: Duration = Duration::from_secs(15);
 /// Time for the last messages to arrive.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
@@ -138,10 +144,11 @@ impl Server {
             Ok((connection, _)) => connection,
             Err(connecting) => connecting.await?,
         };
+        let mut decider = self.logins.ask().await?;
         let login = tokio::time::timeout(LOGIN_TIME, async {
             let (send, receive) = connection.open_bi().await?;
             let mut channel = Channel { connection: connection.clone(), send, receive };
-            let outcome = self.log_in(&mut channel, port).await?;
+            let outcome = self.log_in(&mut channel, &mut decider, port).await?;
             Ok((channel, outcome))
         });
         let (mut channel, outcome) = match login.await.unwrap_or_else(|_| Err(anyhow!("did not log in in time"))) {
@@ -150,12 +157,16 @@ impl Server {
                 // The client leaving is not worth a line in the log.
                 let e = connection.close_reason().map_or(e, Into::into);
                 connection.close(Close::Refused.into(), b"");
+                // The client counts until the root process it caused is gone, or many clients that
+                // leave at once could take all places for logins.
+                let _ = decider.shutdown().await;
+                let _ = tokio::time::timeout(LOGIN_ENDS, tokio::io::copy(&mut decider, &mut tokio::io::sink())).await;
                 return Err(e);
             }
         };
-        drop(stranger);
         match outcome {
             Ok(accepted) => {
+                drop(stranger);
                 quic::trust_client(&connection);
                 message::send(&mut channel.send, &ToClient::Accepted { proof: accepted.proof }).await?;
                 relay(channel, accepted).await
@@ -169,16 +180,15 @@ impl Server {
     }
 
     /// Lets the login process and the client talk, until the first has decided.
-    async fn log_in(&self, channel: &mut Channel, port: u16) -> Result<Result<Accepted, ToClient>> {
-        let mut decider = self.logins.ask().await?;
+    async fn log_in(&self, channel: &mut Channel, decider: &mut UnixStream, port: u16) -> Result<Result<Accepted, ToClient>> {
         let connection = &channel.connection;
         let server = SocketAddr::new(connection.local_ip().unwrap_or(Ipv4Addr::UNSPECIFIED.into()), port);
         let mut wanted = (0, Positions::default());
         loop {
-            match message::receive(&mut decider, MAX_LOGIN).await.context("no key was accepted")? {
+            match message::receive(decider, MAX_LOGIN).await.context("no key was accepted")? {
                 Answer::Challenge(challenge) => message::send(&mut channel.send, &ToClient::Challenge(challenge)).await?,
                 Answer::Accepted(proof) => {
-                    let session = decider.async_io(Interest::READABLE, || receive_file(&decider)).await.context("no way to the session")?;
+                    let session = decider.async_io(Interest::READABLE, || receive_file(&*decider)).await.context("no way to the session")?;
                     let session = std::os::unix::net::UnixStream::from(session);
                     session.set_nonblocking(true)?;
                     let (lines, output) = wanted;
@@ -201,7 +211,7 @@ impl Server {
             }
             let unique = quic::unique(&channel.connection).context("no handshake")?;
             let client = channel.connection.remote_address();
-            message::send(&mut decider, &Request { login, unique, client, server }).await?;
+            message::send(decider, &Request { login, unique, client, server }).await?;
         }
     }
 }
@@ -302,10 +312,11 @@ async fn read_session(
     updates: mpsc::Sender<Held<Vec<u8>>>,
     scrollback: mpsc::Sender<Held<Vec<u8>>>,
 ) -> Result<()> {
-    let memory = Arc::new(Semaphore::new(MAX_HELD));
+    let (memory, memory_for_updates) = (Arc::new(Semaphore::new(MAX_HELD)), Arc::new(Semaphore::new(MAX_HELD_UPDATES)));
     while let Ok(bytes) = message::receive_bytes(&mut session, MAX_FRAME).await {
-        let room = memory.clone().try_acquire_many_owned(bytes.len() as u32);
-        let is_allowed = match (message::decode(&bytes)?, room) {
+        let frame = message::decode(&bytes)?;
+        let memory = if matches!(frame, FromSession::Update(_)) { &memory_for_updates } else { &memory };
+        let is_allowed = match (frame, memory.clone().try_acquire_many_owned(bytes.len() as u32)) {
             (FromSession::Message(contents), Ok(_room)) => messages.try_send(Held { contents, _room }).is_ok(),
             (FromSession::Lines(contents), Ok(_room)) => scrollback.try_send(Held { contents, _room }).is_ok(),
             // If there is no room it is lost, as in the network. A newer one follows.
@@ -344,13 +355,18 @@ async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<He
 
 /// Screens go in packets that may get lost, except those that do not fit in one.
 async fn send_updates(connection: &Connection, mut updates: mpsc::Receiver<Held<Vec<u8>>>) -> Result<()> {
+    let slots = Arc::new(Semaphore::new(LARGE_UPDATES));
     while let Some(update) = updates.recv().await {
         if connection.max_datagram_size().is_some_and(|max| update.contents.len() <= max) {
             connection.send_datagram(update.contents.into())?;
             continue;
         }
+        // Without a slot it is lost. The session notices, and sends the newest screen instead.
+        let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
         let connection = connection.clone();
         tokio::spawn(async move {
+            let _slot = slot;
+            let update = update; // all of it, or it would no longer count as held
             let mut stream = connection.open_uni().await?;
             stream.set_priority(1)?;
             // An empty message first: this is not scrollback.

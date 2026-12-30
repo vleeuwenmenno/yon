@@ -132,7 +132,7 @@ struct Connector {
     events: mpsc::Sender<Event>,
     session: SessionId,
     return_key: PrivateKey,
-    start: Option<Start>,
+    size: Option<Size>,
     /// When a login that could start the session was first sent.
     asked: Option<Instant>,
     host: Option<HostKey>,
@@ -162,7 +162,7 @@ impl Connector {
             events,
             session,
             return_key,
-            start: None,
+            size: None,
             asked: None,
             host: None,
             keys: None,
@@ -284,6 +284,8 @@ impl Connector {
     }
 
     async fn log_in(&mut self, connection: &Connection) -> Result<Active, Failure> {
+        self.number += 1;
+        let number = self.number;
         let (send, mut receive) = in_time(connection.accept_bi()).await?;
         let mut challenge = next_challenge(&mut receive).await?;
         let (to_server, messages) = mpsc::unbounded_channel();
@@ -291,23 +293,22 @@ impl Connector {
         tasks.spawn(send_messages(send, messages));
         let link = Link { connection: connection.clone(), to_server };
         let host = self.host.context("the host key comes first")?;
-        self.number += 1;
-        let number = self.number;
         for _ in 0..MAX_ATTEMPTS {
             let unique = quic::unique(connection).context("no handshake")?;
-            let open = if self.logged_in { Open::Return { lines: 0, output: Positions::default() } } else { Open::Start(self.start_with(None)?) };
+            // What is missing or not final is not signed. The user interface fills in what it has.
+            let mut open = Open::Return { lines: 0, output: Positions::default() };
+            if !self.logged_in {
+                open = Open::Start(self.start()?);
+            }
             let statement = Statement::new(&challenge, &unique, &host, &self.target.user, &self.session, &open);
-            let (proofs, prints, open) = if self.logged_in {
-                // What is missing is filled in by the user interface, which knows.
-                (
-                    vec![Proof::sign(&self.return_key, Purpose::Return, &statement).context("signing")?],
-                    Vec::new(),
-                    Open::Return { lines: 0, output: Positions::default() },
-                )
+            let (proofs, prints) = if self.logged_in {
+                (vec![Proof::sign(&self.return_key, Purpose::Return, &statement).context("signing")?], Vec::new())
             } else {
-                let (proofs, prints) = self.prove(&statement).await?;
-                (proofs, prints, Open::Start(self.prepare().await?))
+                self.prove(&statement).await?
             };
+            if let Open::Start(Start { terminal: Some(size), .. }) = &mut open {
+                *size = self.size().await?;
+            }
             let login = Login { user: self.target.user.clone(), session: self.session, proofs, open };
             self.tell(Event::Up { number, login, link: link.clone() }).await?;
             let asked_before = self.asked;
@@ -391,33 +392,28 @@ impl Connector {
         Ok((proofs, prints))
     }
 
-    /// What to ask of the server. Without a size yet, it is good enough to sign.
-    fn start_with(&self, size: Option<Size>) -> Result<Start> {
-        let size = size.unwrap_or(Size { cols: 80, rows: 24, cursor_row: 0 });
+    /// What to ask of the server, except for the size of the terminal.
+    fn start(&self) -> Result<Start> {
         Ok(Start {
             return_key: self.return_key.public_key().key_data().ed25519().context("an Ed25519 key")?.0,
-            terminal: self.wanted.terminal.then_some(size),
+            terminal: self.wanted.terminal.then_some(Size { cols: 80, rows: 24, cursor_row: 0 }),
             command: self.wanted.command.clone(),
-            asked_before: None,
+            asked_before: self.asked.map(|at| at.elapsed().as_secs() as u32),
             language: std::env::vars().filter(|(name, _)| name == "LANG" || name.starts_with("LC_")).collect(),
         })
     }
 
-    /// Size and place of the terminal are asked once: a second request for the same session must
-    /// not differ from the first.
-    async fn prepare(&mut self) -> Result<Start> {
-        if self.start.is_none() {
-            let mut size = None;
-            if self.wanted.terminal {
-                let (answer, wait) = oneshot::channel();
-                self.tell(Event::Prepare(answer)).await?;
-                size = Some(wait.await?);
-            }
-            self.start = Some(self.start_with(size)?);
+    /// Size and place of the terminal, asked once: a second request for the same session must not
+    /// differ from the first.
+    async fn size(&mut self) -> Result<Size> {
+        if let Some(size) = self.size {
+            return Ok(size);
         }
-        let mut start = self.start.clone().context("just set")?;
-        start.asked_before = self.asked.map(|at| at.elapsed().as_secs() as u32);
-        Ok(start)
+        let (answer, wait) = oneshot::channel();
+        self.tell(Event::Prepare(answer)).await?;
+        let size = wait.await?;
+        self.size = Some(size);
+        Ok(size)
     }
 
     fn refused(&self) -> anyhow::Error {
