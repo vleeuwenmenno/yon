@@ -40,8 +40,10 @@ pub struct Offer {
 }
 
 fn dir() -> Option<PathBuf> {
-    // Only its owner can enter this directory, which protects the socket.
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("yon"))
+    // Only its owner can enter this directory, which protects the socket. On macOS that is what
+    // TMPDIR is for.
+    let name = if cfg!(target_os = "macos") { "TMPDIR" } else { "XDG_RUNTIME_DIR" };
+    std::env::var_os(name).map(|d| PathBuf::from(d).join("yon"))
 }
 
 impl Offer {
@@ -89,7 +91,7 @@ impl Drop for Offer {
 
 /// `yon stat`: shows every session of this user, once a second.
 pub fn show(json: bool) -> Result<()> {
-    let dir = dir().context("XDG_RUNTIME_DIR is not set")?;
+    let dir = dir().context("there is no private directory for sockets: XDG_RUNTIME_DIR is not set")?;
     loop {
         let mut sessions = Vec::new();
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {

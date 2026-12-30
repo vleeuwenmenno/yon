@@ -33,11 +33,17 @@ yon keeps a copy of the screen on both ends and sends only the difference. If th
 
 ## Install
 
-Linux on both sides. Build a package:
+Linux on the server, Linux or macOS on your side. Build a package:
 
 ```sh
 cd packaging/arch && makepkg -si                  # Arch Linux
 packaging/debian/build.sh && sudo apt install ./yon_*.deb    # Debian 13, Ubuntu 25.04 or later; needs docker
+```
+
+**macOS,** client only and not tried on a real Mac yet: `cargo install --path crates/yon`, or build one file for both kinds of Mac on Linux, with Zig and `cargo-zigbuild`:
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=11.0 cargo zigbuild --release -p yon --target universal2-apple-darwin
 ```
 
 On a server, set `listen` in `/etc/yon/yond.toml` to its VPN address, then:
