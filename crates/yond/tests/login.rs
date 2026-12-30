@@ -6,6 +6,7 @@ use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -34,7 +35,13 @@ impl Server {
     fn with_keys(name: &str, keys: &str) -> Self {
         let home = std::env::temp_dir().join(format!("yond-{name}-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        std::fs::write(home.join(".ssh/authorized_keys"), keys).unwrap();
+        // Where new directories are open to the group, the keys in them would rightly not count.
+        for dir in [&home, &home.join(".ssh")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let file = home.join(".ssh/authorized_keys");
+        std::fs::write(&file, keys).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (process, user, address) = Self::run(&home, "127.0.0.1:0");
         Self { process, home, address, user }
     }
@@ -169,6 +176,15 @@ fn start(return_seed: u8) -> Open {
 fn run(return_seed: u8, command: &str) -> Open {
     Open::Start(Start { return_key: return_key(return_seed), terminal: None, command: Some(command.into()), asked_before: None, language: vec![] })
 }
+/// Waits, but not for ever.
+async fn until(done: impl Fn() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, wait).await.expect("it never happened");
+}
 fn input(at: usize, text: &str) -> ToServer {
     ToServer::Input { at: at as u64, bytes: text.into() }
 }
@@ -187,9 +203,7 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
     let login = client.login(&server.user, [7; 16], (1, Purpose::Login), start(2));
     client.say(&ToServer::Login(login)).await;
     client.say(&input(0, first)).await;
-    while ran() != "a" {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until(|| ran() == "a").await;
     client.connection.close(Close::Replaced.into(), b"");
 
     // Asking again gets the same session. It skips what it has, and takes what is new.
@@ -244,9 +258,7 @@ async fn sessions_survive_the_server() {
     }
     assert_eq!(server.sessions().len(), 1);
     client.say(&ToServer::Close).await;
-    while !server.sessions().is_empty() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until(|| server.sessions().is_empty()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -353,9 +365,7 @@ async fn a_command_never_runs_twice() {
         if starts {
             assert_eq!(client.output().await.1, 0);
             client.connection.close(Close::Done.into(), b"");
-            while !server.sessions().is_empty() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            until(|| server.sessions().is_empty()).await;
         }
     }
     assert_eq!(std::fs::read_to_string(server.home.join("ran")).unwrap(), "ran\nran\n");
@@ -370,9 +380,7 @@ async fn leaving_ends_a_command() {
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     assert!(matches!(client.next().await, ToClient::Output { .. }));
     client.connection.close(Close::Done.into(), b"");
-    while !server.home.join("hup").exists() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until(|| server.home.join("hup").exists()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -482,7 +490,7 @@ async fn a_session_cannot_fill_the_servers_memory() {
     // Our own process poses as the session: the network process trusts the directory.
     let dir = server.home.join("yond").join("0b".repeat(16));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(dir.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(dir.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
     let hex: String = return_key(2).iter().map(|b| format!("{b:02x}")).collect();
     std::fs::write(dir.join("owner"), format!("{hex} {}", server.user)).unwrap();
