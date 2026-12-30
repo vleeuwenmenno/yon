@@ -1,6 +1,6 @@
 [package]
-name = "fsrshd"
-description = "The fsrsh server."
+name = "yond"
+description = "The yon server."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,14 +12,14 @@ workspace = true
 [dependencies]
 anyhow = "1"
 aws-lc-rs = "1"
-fsrsh-local = { path = "../local" }
-fsrsh-wire = { path = "../wire" }
+yon-local = { path = "../local" }
+yon-wire = { path = "../wire" }
 lexopt = "0.3"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rustix = { version = "1", features = ["net"] }
 tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
-fsrsh-screen = { path = "../screen" }
+yon-screen = { path = "../screen" }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519"] }

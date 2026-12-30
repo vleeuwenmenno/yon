@@ -4,7 +4,7 @@ Version 1. Code: [crates/wire](../crates/wire). Reasons are in [design.md](desig
 
 ## Connection
 
-QUIC v1 with TLS 1.3 and the protocol name `fsrsh/1`. Key exchange is X25519MLKEM768 only. Session tickets and early data are off.
+QUIC v1 with TLS 1.3 and the protocol name `yon/1`. Key exchange is X25519MLKEM768 only. Session tickets and early data are off.
 
 The server shows its bare Ed25519 host key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), without a certificate: there is nothing else to check, and it saves bytes. The fingerprint is written as in SSH: `SHA256:` and the base64 hash of the public key in SSH format.
 
@@ -29,10 +29,10 @@ client                                          server
 
 An unknown user, a wrong key and a blocked account look the same.
 
-A key proof is an OpenSSH `SSHSIG` signature with namespace `fsrsh-login-1` over:
+A key proof is an OpenSSH `SSHSIG` signature with namespace `yon-login-1` over:
 
 - the challenge
-- 32 bytes exported from the TLS connection, label `fsrsh login 1`
+- 32 bytes exported from the TLS connection, label `yon login 1`
 - the hash in the host key's fingerprint
 - the user name, the session number, and for a new session its return key, its command, whether it has a terminal, and whether the client asked before
 
@@ -42,7 +42,7 @@ The last line keeps a network process in the wrong hands from asking for somethi
 
 ## Returning to a session
 
-The client picks a random 16-byte session number, and makes an Ed25519 key for this session only. It sends the public half when it starts the session. To return, it proves that key, with namespace `fsrsh-return-1`, instead of the user's own. Reconnecting then never needs a passphrase or a touch on a security key, and nothing secret is ever sent.
+The client picks a random 16-byte session number, and makes an Ed25519 key for this session only. It sends the public half when it starts the session. To return, it proves that key, with namespace `yon-return-1`, instead of the user's own. Reconnecting then never needs a passphrase or a touch on a security key, and nothing secret is ever sent.
 
 The number comes from the client because a connection can die just before the server's answer arrives. The client then starts the same session again and gets the one that already runs. With a number from the server, there would be two, and the keystrokes would run in both.
 
@@ -70,7 +70,7 @@ Titles and clipboard text come from programs on the server. The client strips co
 
 ## Commands
 
-`fsrsh HOST COMMAND` starts no terminal and sends no screens. Input and output travel on the control stream as plain bytes, each piece with its position, so binary data survives. The exit status, repeated on every new connection, follows once the command and everything it started have closed their output, as in SSH. It is 255 if fsrsh itself failed.
+`yon HOST COMMAND` starts no terminal and sends no screens. Input and output travel on the control stream as plain bytes, each piece with its position, so binary data survives. The exit status, repeated on every new connection, follows once the command and everything it started have closed their output, as in SSH. It is 255 if yon itself failed.
 
 Losing the connection does not stop the command. The client reconnects and says how much output it has; the server says how much input the command took. At most 4 MB of output, of each kind, and 1 MB of input wait to be confirmed. Beyond that, the command waits.
 

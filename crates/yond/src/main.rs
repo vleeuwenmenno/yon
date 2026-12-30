@@ -1,13 +1,10 @@
-//! The fsrsh server: the process that faces the network.
+//! The yon server: the process that faces the network.
 
 mod server;
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::Ed25519KeyPair;
-use fsrsh_local::{Settings, address, log};
-use fsrsh_wire::proof::HostKey;
-use fsrsh_wire::quic::{self, Close};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, sockopt};
 use server::{Logins, Server};
 use std::fs::OpenOptions;
@@ -20,26 +17,29 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use yon_local::{Settings, address, log};
+use yon_wire::proof::HostKey;
+use yon_wire::quic::{self, Close};
 
 /// Used without root, which port 444 needs.
 const USER_PORT: u16 = 4440;
 /// The directory of the system service's settings and host key.
-const SYSTEM: &str = "/etc/fsrsh";
+const SYSTEM: &str = "/etc/yon";
 /// Time to tell clients that the server stops.
 const GOODBYE: Duration = Duration::from_secs(1);
 const HELP: &str = "\
-The fsrsh server.
+The yon server.
 
-usage: fsrshd                    the system service, for all accounts; systemd starts it
-       fsrshd --user --listen ADDRESS[:PORT]... [--authorized-keys FILE]...
-       fsrshd --make-host-key    make /etc/fsrsh/host_key, unless it exists
+usage: yond                    the system service, for all accounts; systemd starts it
+       yond --user --listen ADDRESS[:PORT]... [--authorized-keys FILE]...
+       yond --make-host-key    make /etc/yon/host_key, unless it exists
 
   --user                    serve only the account that starts it, without root
   --listen ADDRESS[:PORT]   where to listen; the port is 4440 unless given. Name both the IPv4
                             and IPv6 address if a server has both
   --authorized-keys FILE    who may log in, besides ~/.ssh/authorized_keys
 
-The settings of the system service are in /etc/fsrsh/fsrshd.toml. Until fsrsh has been reviewed,
+The settings of the system service are in /etc/yon/yond.toml. Until yon has been reviewed,
 listen on a private network only, such as a VPN.";
 
 enum Task {
@@ -51,7 +51,7 @@ enum Task {
 
 fn main() {
     if let Err(e) = run() {
-        log(&format!("fsrshd: {e:#}"));
+        log(&format!("yond: {e:#}"));
         std::process::exit(1);
     }
 }
@@ -152,7 +152,7 @@ fn task() -> Result<Task> {
             Long("authorized-keys") => authorized_keys.push(parser.value()?.into()),
             Long("make-host-key") => return Ok(Task::MakeHostKey),
             Short('h') | Long("help") => return Ok(Task::Print(HELP.into())),
-            Short('V') | Long("version") => return Ok(Task::Print(format!("fsrshd {}", env!("CARGO_PKG_VERSION")))),
+            Short('V') | Long("version") => return Ok(Task::Print(format!("yond {}", env!("CARGO_PKG_VERSION")))),
             _ => return Err(arg.unexpected().into()),
         }
     }
@@ -167,7 +167,7 @@ fn task() -> Result<Task> {
 fn state_dir() -> Result<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let home = || std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"));
-    let dir = state.or_else(home).context("HOME is not set")?.join("fsrsh");
+    let dir = state.or_else(home).context("HOME is not set")?.join("yon");
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     Ok(dir)
 }

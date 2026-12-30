@@ -14,7 +14,7 @@ A change that breaks a rule does not merge. To change a rule, edit this file in 
 8. Every parser that reads network or program output is fuzzed.
 9. A changed server key always stops the connection. No flag skips the check.
 10. Login is by key only, never by password.
-11. An `authorized_keys` entry with a restriction fsrsh does not enforce is refused, never treated as unrestricted.
+11. An `authorized_keys` entry with a restriction yon does not enforce is refused, never treated as unrestricted.
 
 ## Bandwidth and latency
 
@@ -32,7 +32,7 @@ A change that breaks a rule does not merge. To change a rule, edit this file in 
 
 ## Scope and writing
 
-20. fsrsh does interactive terminals and single commands. File copies and forwarding stay with SSH.
+20. yon does interactive terminals and single commands. File copies and forwarding stay with SSH.
 21. Installing a package never opens a port. Starting the server is the administrator's choice.
 22. Docs describe what exists. Anything planned is marked as planned.
 23. Each fact lives in one file; other files link to it.

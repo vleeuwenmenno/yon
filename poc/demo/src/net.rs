@@ -22,7 +22,7 @@ pub enum ToClient {
     Title(String), Bell, Clip(String), Exit(i32),
 }
 
-const LABEL: &[u8] = b"fsrsh-demo login";
+const LABEL: &[u8] = b"yon-demo login";
 fn provider() -> Arc<CryptoProvider> { Arc::new(CryptoProvider { kx_groups: vec![lc::kx_group::X25519MLKEM768], ..lc::default_provider() }) }
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
@@ -43,10 +43,10 @@ impl ServerCertVerifier for Pinned {
 
 pub fn listen(ip: std::net::IpAddr, ports: std::ops::RangeInclusive<u16>) -> Result<(Endpoint, Vec<u8>)> {
     let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
-    let cert = rcgen::CertificateParams::new(vec!["fsrsh".into()])?.self_signed(&k)?.der().clone();
+    let cert = rcgen::CertificateParams::new(vec!["yon".into()])?.self_signed(&k)?.der().clone();
     let mut tls = rustls::ServerConfig::builder_with_provider(provider()).with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth().with_single_cert(vec![cert.clone()], PrivateKeyDer::try_from(k.serialize_der()).map_err(anyhow::Error::msg)?)?;
-    tls.alpn_protocols = vec![b"fsrsh-demo".to_vec()];
+    tls.alpn_protocols = vec![b"yon-demo".to_vec()];
     let mut sc = quinn::ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(tls)?));
     sc.transport_config(transport());
     for p in ports { if let Ok(ep) = Endpoint::server(sc.clone(), SocketAddr::new(ip, p)) { return Ok((ep, cert.to_vec())) } }
@@ -73,7 +73,7 @@ pub fn endpoint(cert: Vec<u8>, v6: bool) -> Result<Endpoint> {
     let p = provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(p.clone()).with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous().with_custom_certificate_verifier(Arc::new(Pinned(cert.into(), p))).with_no_client_auth();
-    tls.alpn_protocols = vec![b"fsrsh-demo".to_vec()];
+    tls.alpn_protocols = vec![b"yon-demo".to_vec()];
     let mut cc = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls)?));
     cc.transport_config(transport());
     let mut ep = Endpoint::client(if v6 { "[::]:0" } else { "0.0.0.0:0" }.parse()?)?;
@@ -81,7 +81,7 @@ pub fn endpoint(cert: Vec<u8>, v6: bool) -> Result<Endpoint> {
     Ok(ep)
 }
 pub async fn dial(ep: &Endpoint, addr: SocketAddr, key: &Ed25519KeyPair) -> Result<(Connection, SendStream, RecvStream)> {
-    let conn = ep.connect(addr, "fsrsh")?.await.context("handshake")?;
+    let conn = ep.connect(addr, "yon")?.await.context("handshake")?;
     let nonce = conn.accept_uni().await?.read_to_end(32).await?;
     let (mut tx, rx) = conn.open_bi().await?;
     tx.write_all(key.sign(&transcript(&conn, &nonce)?).as_ref()).await?;

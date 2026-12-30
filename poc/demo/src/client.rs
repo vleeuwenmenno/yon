@@ -176,7 +176,7 @@ pub async fn run(o: Opts, key: Ed25519KeyPair, boot: tokio::task::JoinHandle<Res
     if first_paint.is_some() { let _ = write!(tty.out, "\x1b[0m\x1b[{};1H", now.m.cy + 1); if now.m.cx > 0 { tty.out.push_str("\r\n") } } else { tty.out.push_str("\x1b[0m\r\n") }
     tty.flush();
     if let Some((c, _)) = &link { c.close(0u8.into(), b"bye"); tokio::time::sleep(ms(50)).await }
-    if std::env::var_os("FSRSH_QUIET").is_none() { summary(&p, total, first_paint, t0) }
+    if std::env::var_os("YON_QUIET").is_none() { summary(&p, total, first_paint, t0) }
     code
 }
 fn input_idle(t: &Tty) -> bool { t.out.len() < 1 << 16 }
@@ -228,14 +228,14 @@ async fn connections(addr: SocketAddr, cert: Vec<u8>, key: Ed25519KeyPair, ev: m
 fn pct(v: &[f32], q: f32) -> f32 { let mut v = v.to_vec(); v.sort_by(f32::total_cmp); v.get(((v.len() as f32 * q) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(0.) }
 fn summary(p: &Predictor, t: (u64, u64), first: Option<Duration>, t0: Instant) {
     let d = &p.delays;
-    eprintln!("fsrsh demo: {:.0} s, first screen after {:.2} s, {:.1} KB sent, {:.1} KB received", t0.elapsed().as_secs_f32(), first.unwrap_or_default().as_secs_f32(), t.0 as f32 / 1024., t.1 as f32 / 1024.);
+    eprintln!("yon demo: {:.0} s, first screen after {:.2} s, {:.1} KB sent, {:.1} KB received", t0.elapsed().as_secs_f32(), first.unwrap_or_default().as_secs_f32(), t.0 as f32 / 1024., t.1 as f32 / 1024.);
     if !d.is_empty() { eprintln!("letters: {}, key to screen {:.0} ms median, {:.0} ms p95; guessed {}, jumped {}, wrong {}", d.len(), pct(d, 0.5), pct(d, 0.95), p.judged, p.jumped, p.wrong) }
 }
-/// Numbers for `fsrsh-demo stat`: never any content.
+/// Numbers for `yon-demo stat`: never any content.
 struct Stat { path: Option<std::path::PathBuf>, host: String }
 impl Stat {
     fn new(host: &str) -> Self {
-        let path = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("fsrsh-demo")).filter(|d| std::fs::create_dir_all(d).is_ok()).map(|d| d.join(std::process::id().to_string()));
+        let path = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("yon-demo")).filter(|d| std::fs::create_dir_all(d).is_ok()).map(|d| d.join(std::process::id().to_string()));
         Stat { path, host: host.into() }
     }
     fn write(&self, t: (u64, u64), rate: (f64, f64), c: &Connection, p: &Predictor, late: Duration, drawn: u64) {

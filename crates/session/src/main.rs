@@ -1,12 +1,9 @@
 //! Runs one session, as the user who logged in. It keeps going when the network process stops,
 //! and waits for the client to come back through another one.
 //!
-//! `fsrshd-login` starts it, with a socket to listen on as standard input. Only root can reach
+//! `yond-login` starts it, with a socket to listen on as standard input. Only root can reach
 //! that socket.
 
-use fsrsh_local::{FromSession, LINES_AHEAD, MAX_FRAME, MESSAGES_AHEAD, Setup, ToSession};
-use fsrsh_session::{Account, Command, Link, Session};
-use fsrsh_wire::message::{self, ToClient};
 use std::io::{Error, Result};
 use std::os::fd::AsFd;
 use std::sync::Arc;
@@ -16,6 +13,9 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
+use yon_local::{FromSession, LINES_AHEAD, MAX_FRAME, MESSAGES_AHEAD, Setup, ToSession};
+use yon_session::{Account, Command, Link, Session};
+use yon_wire::message::{self, ToClient};
 
 /// After the session is over, the last words have this long to leave.
 const LAST_WORDS: Duration = Duration::from_secs(5);

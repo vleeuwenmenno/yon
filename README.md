@@ -1,14 +1,14 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# fsrsh
+# yon
 
-**Fast Secure Remote Shell**: a remote terminal for bad connections.
+A fast, secure remote terminal for bad connections. *Yon* is an old word for "over there".
 
 > **Status: being built.** Terminals, single commands and the system service work: see [Install](#install). [docs/plan.md](docs/plan.md) shows what is left. Nobody outside the project has reviewed its security, so let it listen only on a private network or VPN.
 
 SSH forwards every byte a program prints. A full-screen program that repaints 60 times a second costs about 700 KB/s over SSH, even when almost nothing on screen changes. When a packet is lost, everything behind it waits.
 
-fsrsh keeps a copy of the screen on both ends and sends only the difference. If the link is slow, it skips straight to the newest screen instead of working through a backlog.
+yon keeps a copy of the screen on both ends and sends only the difference. If the link is slow, it skips straight to the newest screen instead of working through a backlog.
 
 ## Goals
 
@@ -29,7 +29,7 @@ fsrsh keeps a copy of the screen on both ends and sends only the difference. If 
 
 - Replacing SSH for file copies or port forwarding. Keep using SSH for those.
 - Replacing tmux. No panes, no windows.
-- Beating the speed of light. fsrsh can hide round-trip time by predicting keystrokes; it cannot reduce it.
+- Beating the speed of light. yon can hide round-trip time by predicting keystrokes; it cannot reduce it.
 
 ## Install
 
@@ -37,26 +37,26 @@ Linux on both sides. Build a package:
 
 ```sh
 cd packaging/arch && makepkg -si                  # Arch Linux
-packaging/debian/build.sh && sudo apt install ./fsrsh_*.deb    # Debian 13, Ubuntu 25.04 or later; needs docker
+packaging/debian/build.sh && sudo apt install ./yon_*.deb    # Debian 13, Ubuntu 25.04 or later; needs docker
 ```
 
-On a server, set `listen` in `/etc/fsrsh/fsrshd.toml` to its VPN address, then:
+On a server, set `listen` in `/etc/yon/yond.toml` to its VPN address, then:
 
 ```sh
-sudo systemctl enable --now fsrshd                # all accounts, UDP port 444
-ssh-keygen -lf /etc/fsrsh/host_key.pub            # the fingerprint that clients will ask about
+sudo systemctl enable --now yond                # all accounts, UDP port 444
+ssh-keygen -lf /etc/yon/host_key.pub            # the fingerprint that clients will ask about
 ```
 
-Logins use the same keys as SSH, from `~/.ssh/authorized_keys`, and the system's own account rules (PAM). Root cannot log in unless the settings allow it. Restarting or upgrading `fsrshd` does not end sessions; rebooting the machine does.
+Logins use the same keys as SSH, from `~/.ssh/authorized_keys`, and the system's own account rules (PAM). Root cannot log in unless the settings allow it. Restarting or upgrading `yond` does not end sessions; rebooting the machine does.
 
 ## Use
 
 ```sh
-fsrsh myserver                       # a terminal; names from ~/.ssh/config work
-fsrsh myserver uptime                # one command
-tar c . | fsrsh myserver 'tar x -C /srv'
-fsrsh -t myserver htop               # one command that needs a terminal
-fsrsh stat                           # live bandwidth and latency of running sessions
+yon myserver                       # a terminal; names from ~/.ssh/config work
+yon myserver uptime                # one command
+tar c . | yon myserver 'tar x -C /srv'
+yon -t myserver htop               # one command that needs a terminal
+yon stat                           # live bandwidth and latency of running sessions
 ```
 
 The first time, it asks:
@@ -64,13 +64,13 @@ The first time, it asks:
 ```
 myserver ([10.0.0.7]:444) is not known yet. Its key is
   SHA256:…
-Compare it with the server's own: ssh-keygen -lf /etc/fsrsh/host_key.pub
+Compare it with the server's own: ssh-keygen -lf /etc/yon/host_key.pub
 Is it the same, and do you want to go on? (yes/no)
 ```
 
 Enter `~.` leaves at once and ends the session. If the connection is lost, or you move from Wi-Fi to mobile or to a cable, it continues by itself.
 
-Settings are optional, in `~/.config/fsrsh/config.toml`:
+Settings are optional, in `~/.config/yon/config.toml`:
 
 ```toml
 port = 4440                 # for every server
@@ -81,10 +81,10 @@ user = "me"
 key = "~/.ssh/id_ed25519"
 ```
 
-**Without root,** `fsrshd --user --listen ADDRESS` serves your own account on port 4440. To keep it running:
+**Without root,** `yond --user --listen ADDRESS` serves your own account on port 4440. To keep it running:
 
 ```sh
-systemd-run --user --unit fsrshd -p KillMode=process fsrshd --user --listen ADDRESS
+systemd-run --user --unit yond -p KillMode=process yond --user --listen ADDRESS
 ```
 
 ## Documents

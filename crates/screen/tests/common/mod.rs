@@ -1,9 +1,9 @@
 //! A server and a client joined by a bad link, for tests.
 #![allow(dead_code, missing_docs)]
 
-use fsrsh_screen::{Batch, Painter, Predictor, Program, Receiver, Screen, Sender, Terminal, View};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use yon_screen::{Batch, Painter, Predictor, Program, Receiver, Screen, Sender, Terminal, View};
 
 pub const ROUND_TRIP: Duration = Duration::from_millis(100);
 const HALF: Duration = Duration::from_millis(50);
@@ -177,6 +177,6 @@ impl Session {
     }
 }
 
-pub fn show(row: &[fsrsh_screen::Cell]) -> String {
+pub fn show(row: &[yon_screen::Cell]) -> String {
     row.iter().map(|c| c.c).collect::<String>().trim_end().to_owned()
 }

@@ -1,8 +1,8 @@
-# Settings of the fsrsh server. After a change: systemctl restart fsrshd
+# Settings of the yon server. After a change: systemctl restart yond
 # Running sessions continue.
 
 # Where to listen. The port is 444 unless given, as in "10.0.0.1:4440" or "[fd00::1]:4440".
-# Until fsrsh has been reviewed, use a private network only, such as a VPN.
+# Until yon has been reviewed, use a private network only, such as a VPN.
 #listen = ["10.0.0.1"]
 
 # Who may log in. If either list is set, all others are refused.

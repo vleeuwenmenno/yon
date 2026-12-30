@@ -50,8 +50,8 @@ pub enum Purpose {
 impl Purpose {
     fn namespace(self) -> &'static str {
         match self {
-            Self::Login => "fsrsh-login-1",
-            Self::Return => "fsrsh-return-1",
+            Self::Login => "yon-login-1",
+            Self::Return => "yon-return-1",
         }
     }
 }
@@ -202,7 +202,7 @@ mod tests {
         let key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
         let statement = Statement::new(&[2; 32], &[3; 32], &HostKey([1; 32]), "me", &[4; 16], &start("ls", false, 5));
         // What `ssh-keygen -Y sign` makes for files, git commits and so on.
-        for namespace in ["file", "git", "fsrsh-login-2"] {
+        for namespace in ["file", "git", "yon-login-2"] {
             let other = Proof::pack(&key.sign(namespace, HASH, &statement.0).unwrap()).unwrap();
             assert!(other.verify(Purpose::Login, &statement).is_none(), "{namespace}");
         }

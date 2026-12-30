@@ -1,15 +1,15 @@
 post_install() {
-  echo 'To let others connect: set listen in /etc/fsrsh/fsrshd.toml, then systemctl enable --now fsrshd'
+  echo 'To let others connect: set listen in /etc/yon/yond.toml, then systemctl enable --now yond'
 }
 
 # Sessions run on; clients come back by themselves.
 post_upgrade() {
   [ -d /run/systemd/system ] || return 0
   systemctl daemon-reload
-  systemctl try-restart fsrshd.service
+  systemctl try-restart yond.service
 }
 
 pre_remove() {
   [ -d /run/systemd/system ] || return 0
-  systemctl disable --now fsrshd.service fsrshd-login.socket
+  systemctl disable --now yond.service yond-login.socket
 }

@@ -7,11 +7,11 @@ use crate::target::Target;
 use crate::terminal::Prompt;
 use crate::ui::say_goodbye;
 use anyhow::{Context, Result, bail, ensure};
-use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Positions, ToClient, ToServer};
 use std::io::{IsTerminal, Read, Write};
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
+use yon_wire::message::{MAX_WAITING_INPUT, Open, Positions, ToClient, ToServer};
 
 const TICK: Duration = Duration::from_millis(500);
 /// Time after which the user is told what we are waiting for.
@@ -82,7 +82,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 Some(Event::Ask { question, hidden, answer }) => {
                     let mut prompt = match Prompt::start(&question, hidden) {
                         Ok(prompt) => prompt,
-                        Err(e) => break Err(e.context(format!("cannot ask you this without a terminal; run fsrsh {name} by hand once"))),
+                        Err(e) => break Err(e.context(format!("cannot ask you this without a terminal; run yon {name} by hand once"))),
                     };
                     tokio::select! {
                         text = prompt.answer() => match text {
@@ -147,7 +147,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 if waiting.as_ref().is_some_and(|(_, since)| since.elapsed() > TELL_AFTER) && std::io::stderr().is_terminal()
                     && let Some((status, _)) = waiting.take()
                 {
-                    eprintln!("fsrsh: {status}; still trying (Ctrl-C stops)");
+                    eprintln!("yon: {status}; still trying (Ctrl-C stops)");
                 }
                 // A command that does not read may leave input waiting; that is no reason to reconnect.
                 let silence = pulse.silence(job.link.as_ref().map(|(_, l)| l), !job.log.bytes.is_empty());
@@ -163,7 +163,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     say_goodbye(connector, job.link.as_ref().map(|(_, l)| l), job.exit.is_some()).await;
     if options.summary {
         let (sent, received) = (traffic.sent.total as f64, traffic.received.total as f64);
-        eprintln!("fsrsh: {:.2} s, {} sent, {} received", started.elapsed().as_secs_f64(), bytes(sent), bytes(received));
+        eprintln!("yon: {:.2} s, {} sent, {} received", started.elapsed().as_secs_f64(), bytes(sent), bytes(received));
     }
     end
 }

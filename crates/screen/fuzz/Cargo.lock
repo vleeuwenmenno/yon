@@ -482,18 +482,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "fsrsh-local"
+name = "yon-local"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "fsrsh-wire",
+ "yon-wire",
  "rustix",
  "serde",
  "toml",
 ]
 
 [[package]]
-name = "fsrsh-screen"
+name = "yon-screen"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
@@ -504,17 +504,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "fsrsh-screen-fuzz"
+name = "yon-screen-fuzz"
 version = "0.0.0"
 dependencies = [
- "fsrsh-local",
- "fsrsh-screen",
- "fsrsh-wire",
+ "yon-local",
+ "yon-screen",
+ "yon-wire",
  "libfuzzer-sys",
 ]
 
 [[package]]
-name = "fsrsh-wire"
+name = "yon-wire"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",

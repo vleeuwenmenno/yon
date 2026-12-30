@@ -1,9 +1,9 @@
 //! Hostile messages and login proofs: refused, but never a crash, and never a way in.
 #![no_main]
 
-use fsrsh_local::{Answer, FromSession, Request, ToSession};
-use fsrsh_wire::message::{Open, Positions, ToClient, ToServer, decode};
-use fsrsh_wire::proof::{HostKey, Proof, Purpose, Statement};
+use yon_local::{Answer, FromSession, Request, ToSession};
+use yon_wire::message::{Open, Positions, ToClient, ToServer, decode};
+use yon_wire::proof::{HostKey, Proof, Purpose, Statement};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -17,7 +17,7 @@ fuzz_target!(|data: &[u8]| {
             let _ = proof.verify(Purpose::Login, &statement);
         }
     }
-    let proof = fsrsh_wire::message::encode(&data);
+    let proof = yon_wire::message::encode(&data);
     if let Ok(proof) = decode::<Proof>(&proof[4..]) {
         let _ = proof.verify(Purpose::Return, &statement);
     }

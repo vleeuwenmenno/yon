@@ -10,7 +10,7 @@ pub fn base64(b: &[u8]) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     b.chunks(3).flat_map(|c| { let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32; (0..4).map(move |i| if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }) }).collect()
 }
-const HELP: &str = "fsrsh-demo [--no-predict] [--addr IP] [--ssh 'ssh OPTIONS'] HOST [-- COMMAND]\nfsrsh-demo time [-n TIMES] HOST [-- COMMAND]   how long one command takes, against SSH\nfsrsh-demo stat      live numbers of running sessions\nInside a session, Enter ~ . quits at once.";
+const HELP: &str = "yon-demo [--no-predict] [--addr IP] [--ssh 'ssh OPTIONS'] HOST [-- COMMAND]\nyon-demo time [-n TIMES] HOST [-- COMMAND]   how long one command takes, against SSH\nyon-demo stat      live numbers of running sessions\nInside a session, Enter ~ . quits at once.";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -21,7 +21,7 @@ fn main() {
         None | Some("-h" | "--help") => { println!("{HELP}"); Ok(0) }
         _ => connect(a),
     };
-    match r { Ok(c) => std::process::exit(c), Err(e) => { eprintln!("fsrsh demo: {e:#}"); std::process::exit(255) } }
+    match r { Ok(c) => std::process::exit(c), Err(e) => { eprintln!("yon demo: {e:#}"); std::process::exit(255) } }
 }
 /// On the server, run by ssh: starts the session in the background and prints how to reach it.
 fn start(a: &[String]) -> Result<()> {
@@ -69,22 +69,22 @@ fn bootstrap(ssh: &[String], host: &str, args: &str) -> Result<(std::net::Socket
         if let Some(b) = input { let _ = c.stdin.take().unwrap().write_all(b); }
         Ok(c.wait_with_output()?)
     };
-    let path = format!("$HOME/.cache/fsrsh-demo/{id}"); let go = format!("[ -x \"{path}\" ] || {{ echo MISSING; exit 0; }}; exec \"{path}\" start {args}");
+    let path = format!("$HOME/.cache/yon-demo/{id}"); let go = format!("[ -x \"{path}\" ] || {{ echo MISSING; exit 0; }}; exec \"{path}\" start {args}");
     let mut out = ssh(go.clone(), None)?;
     if String::from_utf8_lossy(&out.stdout).contains("MISSING") {
         let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::best()); z.write_all(&exe)?; let z = z.finish()?;
-        let up = ssh(format!("umask 077; mkdir -p \"$HOME/.cache/fsrsh-demo\" && find \"$HOME/.cache/fsrsh-demo\" -type f -mmin +5 -delete; gzip -d > \"{path}.$$\" && chmod 700 \"{path}.$$\" && mv \"{path}.$$\" \"{path}\""), Some(&z))?;
+        let up = ssh(format!("umask 077; mkdir -p \"$HOME/.cache/yon-demo\" && find \"$HOME/.cache/yon-demo\" -type f -mmin +5 -delete; gzip -d > \"{path}.$$\" && chmod 700 \"{path}.$$\" && mv \"{path}.$$\" \"{path}\""), Some(&z))?;
         if !up.status.success() { bail!("copying the demo failed: {}", String::from_utf8_lossy(&up.stderr).trim()) }
         out = ssh(go, None)?;
     }
     let s = String::from_utf8_lossy(&out.stdout).to_string();
-    let l = s.lines().find(|l| l.starts_with("FSRSH ")).with_context(|| format!("ssh: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
+    let l = s.lines().find(|l| l.starts_with("YON ")).with_context(|| format!("ssh: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
     let mut w = l.split(' ').skip(1); Ok((w.next().context("address")?.parse()?, unhex(w.next().context("certificate")?)?))
 }
 fn stat() -> Result<i32> {
-    let d = std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR")?).join("fsrsh-demo");
+    let d = std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR")?).join("yon-demo");
     loop {
-        let mut s = String::from("\x1b[H\x1b[2Jfsrsh demo sessions, IP bytes both ways (Ctrl-C to leave)\n\n"); let mut n = 0;
+        let mut s = String::from("\x1b[H\x1b[2Jyon demo sessions, IP bytes both ways (Ctrl-C to leave)\n\n"); let mut n = 0;
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             if !std::path::Path::new("/proc").join(e.file_name()).exists() { let _ = std::fs::remove_file(e.path()); continue }
             if let Ok(l) = std::fs::read_to_string(e.path()) { s += &l; s.push('\n'); n += 1 }

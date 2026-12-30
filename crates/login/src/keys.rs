@@ -1,7 +1,6 @@
 //! Which keys may log in: OpenSSH's `authorized_keys` files, read strictly.
 
 use crate::system::{local_time, universal_time};
-use fsrsh_local::log;
 use nix::unistd::Uid;
 use ssh_key::{HashAlg, PublicKey};
 use std::fs::{Metadata, OpenOptions};
@@ -10,8 +9,9 @@ use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use yon_local::log;
 
-/// Options about what fsrsh does not have.
+/// Options about what yon does not have.
 const HARMLESS: [&str; 11] = [
     "agent-forwarding",
     "no-agent-forwarding",
@@ -98,7 +98,7 @@ fn read_options(options: &[&str], client: IpAddr) -> std::result::Result<Allowed
                 }
             }
             (name, _) if HARMLESS.contains(&name) => {}
-            _ => return Err(format!("fsrsh does not support its option {name}")),
+            _ => return Err(format!("yon does not support its option {name}")),
         }
     }
     Ok(allowed)
@@ -116,7 +116,7 @@ fn is_from(list: &str, client: IpAddr) -> std::result::Result<bool, String> {
         // An address of IPv6 can be written in many ways, so a pattern may miss some.
         let is_exact = literal.is_some() || pattern.contains('/') || !pattern.contains(':');
         if forbids && !(is_address && is_exact) {
-            return Err(format!("fsrsh cannot forbid {pattern}; use an address or a network"));
+            return Err(format!("yon cannot forbid {pattern}; use an address or a network"));
         }
         let is_match = match pattern.split_once('/') {
             Some((network, length)) => {
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_file_others_can_write_is_not_used() {
-        let dir = std::env::temp_dir().join(format!("fsrshd-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yond-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         mode(&dir, 0o700);

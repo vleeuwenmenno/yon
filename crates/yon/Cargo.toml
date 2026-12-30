@@ -1,5 +1,5 @@
 [package]
-name = "fsrsh"
+name = "yon"
 description = "A remote terminal for slow and unreliable links."
 version.workspace = true
 edition.workspace = true
@@ -12,8 +12,8 @@ workspace = true
 [dependencies]
 anyhow = "1"
 aws-lc-rs = "1"
-fsrsh-screen = { path = "../screen" }
-fsrsh-wire = { path = "../wire" }
+yon-screen = { path = "../screen" }
+yon-wire = { path = "../wire" }
 lexopt = "0.3"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rustix = { version = "1", features = ["net", "process", "stdio", "termios"] }

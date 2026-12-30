@@ -1,11 +1,11 @@
 [Unit]
-Description=Login through fsrsh
+Description=Login through yon
 After=nss-user-lookup.target
 CollectMode=inactive-or-failed
 
 # Whatever is set here also holds for the user's session, so there is little.
 [Service]
-ExecStart=-/usr/lib/fsrsh/fsrshd-login
+ExecStart=-/usr/lib/yon/yond-login
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal

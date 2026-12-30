@@ -1,6 +1,6 @@
 [package]
-name = "fsrsh-wire"
-description = "What an fsrsh client and server say to each other: messages, login proofs and QUIC setup."
+name = "yon-wire"
+description = "What a yon client and server say to each other: messages, login proofs and QUIC setup."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

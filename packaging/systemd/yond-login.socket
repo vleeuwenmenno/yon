@@ -1,11 +1,11 @@
 [Unit]
-Description=Logins of the fsrsh server
+Description=Logins of the yon server
 
 [Socket]
-ListenStream=/run/fsrsh/login
+ListenStream=/run/yon/login
 Accept=yes
 # Only the network process may ask for a login.
-SocketGroup=fsrsh
+SocketGroup=yon
 SocketMode=0660
 # Each session counts for as long as it lasts.
 MaxConnections=512

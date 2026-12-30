@@ -36,7 +36,7 @@ A real 37-second session in full-screen mode, 135×71, short prompt and answer, 
 |---|---|---|---|
 | KB/s | 0.70 | 0.59 | 0.47 |
 
-The program itself wrote 0.41 KB/s; screen differences, compressed separately, came to 0.14 KB/s before packet headers. Claude Code already sends only what changes, so **bandwidth is not the reason to use fsrsh with it**. Loss, latency and lost connections are. Packet headers are most of the cost: 5 packets a second over SSH.
+The program itself wrote 0.41 KB/s; screen differences, compressed separately, came to 0.14 KB/s before packet headers. Claude Code already sends only what changes, so **bandwidth is not the reason to use yon with it**. Loss, latency and lost connections are. Packet headers are most of the cost: 5 packets a second over SSH.
 
 One short session. Long answers and Claude Code's non-full-screen mode may behave differently.
 
@@ -162,7 +162,7 @@ One user, laptop in Japan to a server in Germany, about 260 ms: "much snappier t
 
 ### One command
 
-`fsrsh-demo time HOST`, running `true`, median of 10 (SSH: 5). Real links.
+`yon-demo time HOST`, running `true`, median of 10 (SSH: 5). Real links.
 
 | | Desktop to Japan, 266 ms | Laptop in Japan to Germany, 266 ms |
 |---|---|---|
@@ -175,13 +175,13 @@ One user, laptop in Japan to a server in Germany, about 260 ms: "much snappier t
 
 ## The real thing
 
-The first real version, `fsrshd --user` and `fsrsh`, on 30 December 2026.
+The first real version, `yond --user` and `yon`, on 30 December 2026.
 
 **Real link,** Europe to Japan, 266 ms, over a VPN, with a key on a security key: first screen after 0.68–0.70 s in three tries, against 3.4 s for SSH and a budget of 0.8 s. A whole session of login banner, one command and exit took about 11 KB.
 
 **Simulated links,** the demo's tests (`poc/feel.sh`). 266 ms unless noted:
 
-| | fsrsh | demo |
+| | yon | demo |
 |---|---|---|
 | Letters in a shell, commands in a row, after Tab, in vim and nano, p95 | 0 ms | 0 ms |
 | Tab to completed name | 275 ms | 275 ms |
@@ -203,7 +203,7 @@ Limits: one server, one evening, no real mobile network yet.
 `tests/service.sh` installs the service in a container with systemd and logs in from outside. All 29 checks pass on Debian 13, Ubuntu 26.04, Arch Linux and Fedora, 30 December 2026.
 
 - **PAM gives each login its own systemd session,** also when it comes from our service. The design depended on it.
-- A command keeps running, and all its output arrives, while `fsrshd` is first restarted and then killed.
+- A command keeps running, and all its output arrives, while `yond` is first restarted and then killed.
 - Refused as intended: a wrong key, an unknown account, root, an expired account, an account the settings leave out, a link to another user's keys, any login while the settings contain a typo, a 51st session (tested with a limit of 2), and a pipe in place of `authorized_keys`.
 - The Fedora container has no SELinux, so that is untested.
 
@@ -214,8 +214,8 @@ Limits: one server, one evening, no real mobile network yet.
 | From one network to the other | 1.0 s |
 | Both networks up | 0.5 s |
 | Nothing for 3 s, then another network | 1.0 s |
-| `fsrshd` restarted | 2.3 s |
-| `fsrshd` crashed and started again | 0.5 s |
+| `yond` restarted | 2.3 s |
+| `yond` crashed and started again | 0.5 s |
 
 **Splitting the server costs little.** Letters still appear at once. Ctrl-C during endless output takes 0.41 s instead of 0.28 s.
 
@@ -228,9 +228,9 @@ Two AI models reviewed the code on 30 December 2026. That is no replacement for 
 
 ## Single commands
 
-`fsrsh HOST true`, a new connection each time:
+`yon HOST true`, a new connection each time:
 
-| Link | fsrsh | SSH |
+| Link | yon | SSH |
 |---|---|---|
 | Real, Europe to Japan over a VPN, key on a security key | 0.71 s | 3.1 s |
 | Simulated, 266 ms | 0.59 s | – |
@@ -330,9 +330,9 @@ From their own documentation; only mosh was tested.
 
 ### koh
 
-The closest project to fsrsh. We read the source of 0.21.1 (MIT, December 2026) and measured [how it feels](#how-typing-feels). It has one maintainer, started in June 2026, and has had no external audit. It was rewritten from about 22,000 lines to about 3,150.
+The closest project to yon. We read the source of 0.21.1 (MIT, December 2026) and measured [how it feels](#how-typing-feels). It has one maintainer, started in June 2026, and has had no external audit. It was rewritten from about 22,000 lines to about 3,150.
 
-| Topic | koh 0.21.1 | fsrsh plan |
+| Topic | koh 0.21.1 | yon plan |
 |---|---|---|
 | Screen model on the server | Yes, for named sessions only | Always |
 | Screen updates | One reliable QUIC stream: skips stale screens, but a lost packet still stalls it | Datagrams, so a lost update is replaced |

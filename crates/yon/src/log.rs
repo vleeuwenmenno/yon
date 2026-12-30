@@ -1,7 +1,7 @@
 //! Keeps input until it has arrived.
 
-use fsrsh_wire::message::{MAX_INPUT, ToServer};
 use std::collections::VecDeque;
+use yon_wire::message::{MAX_INPUT, ToServer};
 
 /// Most input sent along with a login, which the server may not accept.
 const EARLY: usize = 4 * MAX_INPUT;

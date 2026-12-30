@@ -58,12 +58,12 @@ transport)
 terminals)
   (cd "$P/terminals" && cargo build --release -q); mkdir -p raw; python3 "$P/terminals/prepare.py" rec raw; cd raw
   n=$(ls | grep -vE '\.(tmux|ghostty|alacritty|size)$'); "$P/terminals/target/release/terminals" $n; export LC_ALL=C.UTF-8
-  for f in $n; do tmux -L fsrshpoc -f /dev/null new-session -d -x $(cut -d' ' -f1 $f.size) -y $(cut -d' ' -f2 $f.size) "stty raw -echo; tmux -L fsrshpoc set -g status off; sleep .3; cat $f; sleep 8"
-    sleep 3; tmux -L fsrshpoc capture-pane -p > $f.tmux; tmux -L fsrshpoc kill-server; done
+  for f in $n; do tmux -L yonpoc -f /dev/null new-session -d -x $(cut -d' ' -f1 $f.size) -y $(cut -d' ' -f2 $f.size) "stty raw -echo; tmux -L yonpoc set -g status off; sleep .3; cat $f; sleep 8"
+    sleep 3; tmux -L yonpoc capture-pane -p > $f.tmux; tmux -L yonpoc kill-server; done
   python3 "$P/terminals/compare.py" . $n ;;
 scrollback)
-  export LC_ALL=C.UTF-8; tmux -L fsrshpoc -f /dev/null new-session -d -x 80 -y 24 "tmux -L fsrshpoc set -g status off; sleep .3; python3 $P/scrollback.py"
-  sleep 2; tmux -L fsrshpoc capture-pane -p -S - | sed 's/ *$//' > sb; tmux -L fsrshpoc kill-server
+  export LC_ALL=C.UTF-8; tmux -L yonpoc -f /dev/null new-session -d -x 80 -y 24 "tmux -L yonpoc set -g status off; sleep .3; python3 $P/scrollback.py"
+  sleep 2; tmux -L yonpoc capture-pane -p -S - | sed 's/ *$//' > sb; tmux -L yonpoc kill-server
   diff sb <(seq -f 'old %g' 0 136; seq -f 'live row %g' 0 23) && echo "scrollback and screen exactly right" ;;
 feel)
   "$P/feel-all.sh" japan "delay 133ms limit 5000" shell cmds pause vim claude

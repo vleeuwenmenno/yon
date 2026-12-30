@@ -5,7 +5,7 @@
 set -euo pipefail
 h=$1; P=$(cd "$(dirname "$0")" && pwd); W=$(mktemp -d); SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ControlPath=none"
 (cd "$P/transport" && cargo build --release -q); B=$P/transport/target/release/transport; cd "$W"
-key=$("$B" key); D=$($SSH "$h" mktemp -d /tmp/fsrsh-poc.XXXXXX)
+key=$("$B" key); D=$($SSH "$h" mktemp -d /tmp/yon-poc.XXXXXX)
 trap '$SSH "$h" "rm -r $D; pkill -f $D/transport" 2>/dev/null || true; rm -r "$W"' EXIT
 gzip -c "$B" | $SSH "$h" "gzip -d > $D/transport; chmod +x $D/transport"
 ip=${2:-$($SSH "$h" "ip -4 -o addr show wt0" | grep -oE 'inet [0-9.]+' | cut -d' ' -f2)}

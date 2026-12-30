@@ -1,7 +1,7 @@
 //! A hostile program: any output must give a screen that survives the trip to the client.
 #![no_main]
 
-use fsrsh_screen::{Program, Receiver, Sender, Terminal};
+use yon_screen::{Program, Receiver, Sender, Terminal};
 use libfuzzer_sys::fuzz_target;
 use std::time::{Duration, Instant};
 

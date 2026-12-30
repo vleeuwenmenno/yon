@@ -19,7 +19,7 @@ Three things follow:
 - **Loss does not stall.** Each update builds on a screen the client confirmed. A lost update is replaced by a newer one, not resent.
 - **Slow links skip.** The server sends as often as the link allows, always from the newest screen.
 
-Mosh proved this design in 2012, and already meets most of the bandwidth goal. fsrsh exists to add what mosh lacks: **typing that stays instant when commands follow each other**, **connecting in half a second instead of four**, **proper scrollback** and **live bandwidth stats**. It is not expected to use noticeably less bandwidth than mosh.
+Mosh proved this design in 2012, and already meets most of the bandwidth goal. yon exists to add what mosh lacks: **typing that stays instant when commands follow each other**, **connecting in half a second instead of four**, **proper scrollback** and **live bandwidth stats**. It is not expected to use noticeably less bandwidth than mosh.
 
 ## Settled
 
@@ -56,7 +56,7 @@ An update larger than one packet, such as the first paint, gets a stream of its 
 
 ## The server
 
-`fsrshd` is a systemd service listening on one UDP port. It is split so that code facing the internet has no privileges:
+`yond` is a systemd service listening on one UDP port. It is split so that code facing the internet has no privileges:
 
 | Process | Runs as | Job |
 |---|---|---|
@@ -68,29 +68,29 @@ The login process does not take the network process's word for who is connecting
 
 The host key is made and kept by root; systemd hands the network process a copy. The login process reads the public half itself. If the network process could tell it another host key, it could pass on a proof that a user made for another server.
 
-Sessions live outside the service's control group, so restarting or upgrading `fsrshd` does not kill them. Before it stops, it tells clients to come back. After a crash, the next server recognises their packets, because it derives the same secrets from the host key, and tells them that the connection is gone. Nothing survives a reboot of the machine.
+Sessions live outside the service's control group, so restarting or upgrading `yond` does not kill them. Before it stops, it tells clients to come back. After a crash, the next server recognises their packets, because it derives the same secrets from the host key, and tells them that the connection is gone. Nothing survives a reboot of the machine.
 
-**Starting a session.** The login process runs the PAM account and session rules under the service name `fsrsh`. PAM's systemd module then gives the session its own scope, as it does for `sshd`. The login process stays until the session ends, to close it properly. The session process runs as the user from its first instruction. It listens on a socket under `/run/fsrsh/sessions/`, which only root can enter; the login process passes a connected socket to the network process after a successful login.
+**Starting a session.** The login process runs the PAM account and session rules under the service name `yon`. PAM's systemd module then gives the session its own scope, as it does for `sshd`. The login process stays until the session ends, to close it properly. The session process runs as the user from its first instruction. It listens on a socket under `/run/yon/sessions/`, which only root can enter; the login process passes a connected socket to the network process after a successful login.
 
-Without root, `fsrshd --user` starts the same login program itself, as the same user, and skips PAM.
+Without root, `yond --user` starts the same login program itself, as the same user, and skips PAM.
 
 **The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client, and `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
 
-**Settings** are in `/etc/fsrsh/fsrshd.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, and session lifetime. There is no default address until the security review. An address may appear later than the service starts, as with a VPN. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
+**Settings** are in `/etc/yon/yond.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, and session lifetime. There is no default address until the security review. An address may appear later than the service starts, as with a VPN. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
 
 ## Packages
 
-One package holds the client, `fsrshd` and its systemd unit. The service stays off until enabled, including on Debian, where packages normally start their services.
+One package holds the client, `yond` and its systemd unit. The service stays off until enabled, including on Debian, where packages normally start their services.
 
 Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 
 ## Security
 
-**Why not log in through SSH?** Mosh does, and it is safer: no new daemon, no new login code. We chose our own service because it works without SSH running, uses one fixed port, reconnects without a new login, and is managed like any other service. The price is that fsrsh becomes a security-critical program exposed to the network. That is why the server is split up, and why an external review comes before we recommend it to others.
+**Why not log in through SSH?** Mosh does, and it is safer: no new daemon, no new login code. We chose our own service because it works without SSH running, uses one fixed port, reconnects without a new login, and is managed like any other service. The price is that yon becomes a security-critical program exposed to the network. That is why the server is split up, and why an external review comes before we recommend it to others.
 
-**Trusting the server.** Each server gets its own key at first start. The client shows the fingerprint of an unknown server and asks before continuing, then remembers it in `~/.config/fsrsh/known_hosts`. If the key later changes, the connection stops. The key is separate from the SSH host key, so a flaw in fsrsh does not expose the server's SSH identity.
+**Trusting the server.** Each server gets its own key at first start. The client shows the fingerprint of an unknown server and asks before continuing, then remembers it in `~/.config/yon/known_hosts`. If the key later changes, the connection stops. The key is separate from the SSH host key, so a flaw in yon does not expose the server's SSH identity.
 
-**Trusting the user.** Existing SSH keys work, directly or through `ssh-agent`, and the server reads `~/.ssh/authorized_keys`. The client signs the login process's challenge together with a value unique to this connection, so a proof cannot be reused elsewhere. The signature uses OpenSSH's `SSHSIG` format with fsrsh's own namespace, so it can never pass as an SSH login.
+**Trusting the user.** Existing SSH keys work, directly or through `ssh-agent`, and the server reads `~/.ssh/authorized_keys`. The client signs the login process's challenge together with a value unique to this connection, so a proof cannot be reused elsewhere. The signature uses OpenSSH's `SSHSIG` format with yon's own namespace, so it can never pass as an SSH login.
 
 **A locked password does not block keys,** as with OpenSSH and PAM: many cloud images lock it on purpose. To block an account, let it expire (`usermod -e 1`). Existing sessions continue, as with SSH.
 
@@ -102,13 +102,13 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 
 **Which key.** A server that rejects a key costs a round trip, so the client sends up to three proofs at once. It starts with the key that worked last time. A key that needs a touch or a passphrase is used only if it is the configured one or no other key works.
 
-**Names from `~/.ssh/config` work.** The client asks `ssh -G HOST` for the address, user and key files. The SSH port is ignored. A host behind `ProxyJump` or `ProxyCommand` is refused with an explanation. Hosts can be overridden in `~/.config/fsrsh/config.toml`.
+**Names from `~/.ssh/config` work.** The client asks `ssh -G HOST` for the address, user and key files. The SSH port is ignored. A host behind `ProxyJump` or `ProxyCommand` is refused with an explanation. Hosts can be overridden in `~/.config/yon/config.toml`.
 
 Rules for sharing `authorized_keys`:
 
 - Entries can carry limits such as `command="backup"` or `from="10.0.0.0/8"`. Ignoring one would turn a backup key into a full shell.
-- `from`, `expiry-time`, `command`, `no-pty`, `pty` and `restrict` are enforced. Host names in `from` are not looked up, so they never match. Options about forwarding are accepted, since fsrsh has none. Any other refuses the key.
-- Limits in `sshd_config`, such as `AllowUsers`, do not apply to fsrsh. It needs its own settings. Root login is off by default.
+- `from`, `expiry-time`, `command`, `no-pty`, `pty` and `restrict` are enforced. Host names in `from` are not looked up, so they never match. Options about forwarding are accepted, since yon has none. Any other refuses the key.
+- Limits in `sshd_config`, such as `AllowUsers`, do not apply to yon. It needs its own settings. Root login is off by default.
 
 **Post-quantum** (also called quantum-safe) covers two separate parts:
 
@@ -119,7 +119,7 @@ Rules for sharing `authorized_keys`:
 
 **Compression** is limited to a single update at a time. This gives up some savings, but avoids history shared across updates. One leak remains: attacker-controlled text and a secret can appear in the same update. See the open questions.
 
-**Timing.** Packet timing can reveal typing rhythm. OpenSSH hides it with extra packets, which cost bandwidth. fsrsh does not hide it. **Planned:** a setting that does.
+**Timing.** Packet timing can reveal typing rhythm. OpenSSH hides it with extra packets, which cost bandwidth. yon does not hide it. **Planned:** a setting that does.
 
 ## Typing on a slow link
 
@@ -140,12 +140,12 @@ Limits:
 
 ## Typing before the connection is ready
 
-With SSH you can type a command while it is still connecting, and it runs once the shell appears. That is a side effect: the local terminal holds the text until `ssh` starts reading it. fsrsh makes it a feature.
+With SSH you can type a command while it is still connecting, and it runs once the shell appears. That is a side effect: the local terminal holds the text until `ssh` starts reading it. yon makes it a feature.
 
-- **Typing works from the first moment.** `fsrsh` reads the keyboard as soon as it starts, and the text goes into the same input log as everything else.
+- **Typing works from the first moment.** `yon` reads the keyboard as soon as it starts, and the text goes into the same input log as everything else.
 - **Nothing is sent until the server has proved its key** and the login is under way.
-- **If the connection fails, the text is dropped, and fsrsh says so.** With SSH, it falls through to the local shell and runs on your own machine ([test](research.md#connecting)).
-- **Early text never answers a question.** If fsrsh has to ask about a fingerprint or a key passphrase, text typed before the question is kept for the shell, not used as the answer.
+- **If the connection fails, the text is dropped, and yon says so.** With SSH, it falls through to the local shell and runs on your own machine ([test](research.md#connecting)).
+- **Early text never answers a question.** If yon has to ask about a fingerprint or a key passphrase, text typed before the question is kept for the shell, not used as the answer.
 - **Early text is visible.** The client cannot know that a password prompt is coming. Do not type a `sudo` password ahead.
 
 **Connecting should take about two round trips.** SSH took about twelve in our test. An [experiment](research.md#transport-experiment) to a real server in Japan took 0.53 s, against 3.14 s for SSH. In QUIC, the first round trip agrees on keys, proves the server's identity and delivers the login challenge. The client answers with its key proof and everything typed so far. The second round trip brings back the first screen. This needs no replayable early data.
@@ -163,7 +163,7 @@ Lines that scroll off the server's screen are numbered and sent in order on a lo
 
 ## Single commands
 
-`fsrsh HOST COMMAND` runs a command without a terminal, with separate output and error streams and the command's exit status, so it works in scripts and pipes. Unlike SSH, it survives a lost connection. If the user stops it with Ctrl-C, the command gets a hangup; SSH leaves it running. A command that is meant to go on needs `nohup`, as in a terminal.
+`yon HOST COMMAND` runs a command without a terminal, with separate output and error streams and the command's exit status, so it works in scripts and pipes. Unlike SSH, it survives a lost connection. If the user stops it with Ctrl-C, the command gets a hangup; SSH leaves it running. A command that is meant to go on needs `nohup`, as in a terminal.
 
 A question, about a fingerprint or a passphrase, goes to the terminal even if input and output are pipes. Without a terminal, the command fails with an explanation.
 
@@ -189,7 +189,7 @@ SSH sends nothing at all when idle. It cannot notice a dead link either.
 
 ## Measuring
 
-Each client opens a Unix socket in `$XDG_RUNTIME_DIR/fsrsh/`. `fsrsh stat` connects to it and shows, live:
+Each client opens a Unix socket in `$XDG_RUNTIME_DIR/yon/`. `yon stat` connects to it and shows, live:
 
 - bytes per second each way, and in total
 - round-trip time and packet loss
@@ -197,13 +197,13 @@ Each client opens a Unix socket in `$XDG_RUNTIME_DIR/fsrsh/`. `fsrsh stat` conne
 
 **Planned:** bytes split into screen, input, keep-alive and overhead, and compared with what the program wrote.
 
-The same socket offers line-delimited JSON, so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check fsrsh's own accounting.
+The same socket offers line-delimited JSON, so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check yon's own accounting.
 
 ## Budgets
 
 Targets, not results. Measured at 266 ms round trip on a 200×50 terminal, after the first second.
 
-| Workload | SSH today | mosh today | fsrsh target |
+| Workload | SSH today | mosh today | yon target |
 |---|---|---|---|
 | Full repaint at 60 fps | 697 KB/s | 1.51 KB/s | ≤ 1.5 KB/s |
 | btop | 16.4 KB/s | 1.16 KB/s | ≤ 1.2 KB/s |

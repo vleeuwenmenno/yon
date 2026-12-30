@@ -61,10 +61,10 @@ fn start(tune: Tune) -> Result<World> {
 }
 fn listen(addr: SocketAddr, tune: Tune, allowed: Vec<u8>) -> Result<(CertificateDer<'static>, Arc<Session>, Sent)> {
     let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
-    let cert = rcgen::CertificateParams::new(vec!["fsrsh".into()])?.self_signed(&k)?.der().clone();
+    let cert = rcgen::CertificateParams::new(vec!["yon".into()])?.self_signed(&k)?.der().clone();
     let mut tls = rustls::ServerConfig::builder_with_provider(provider(true)).with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth().with_single_cert(vec![cert.clone()], PrivateKeyDer::try_from(k.serialize_der()).map_err(anyhow::Error::msg)?)?;
-    tls.alpn_protocols = vec![b"fsrsh-poc".to_vec()];
+    tls.alpn_protocols = vec![b"yon-poc".to_vec()];
     let mut sc = quinn::ServerConfig::with_crypto(Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(tls)?));
     sc.transport_config(tune.cfg());
     let ep = Endpoint::server(sc, addr)?;
@@ -84,8 +84,8 @@ fn unhex(s: &str) -> Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 
 
 fn transcript(conn: &Connection, nonce: &[u8]) -> Result<Vec<u8>> {
     let mut x = [0u8; 32];
-    conn.export_keying_material(&mut x, b"fsrsh-poc proof", b"").map_err(|_| anyhow::anyhow!("exporter"))?;
-    Ok([b"fsrsh-poc".as_slice(), nonce, &x].concat())
+    conn.export_keying_material(&mut x, b"yon-poc proof", b"").map_err(|_| anyhow::anyhow!("exporter"))?;
+    Ok([b"yon-poc".as_slice(), nonce, &x].concat())
 }
 
 async fn serve(inc: quinn::Incoming, session: Arc<Session>, allowed: Vec<u8>, sent: Sent) -> Result<()> {
@@ -175,12 +175,12 @@ async fn dial(w: &World, tune: Tune, pq: bool, mode: u8, extra: &[u8]) -> Result
     let p = provider(pq);
     let mut tls = rustls::ClientConfig::builder_with_provider(p.clone()).with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous().with_custom_certificate_verifier(Arc::new(Pinned(w.cert.clone(), p))).with_no_client_auth();
-    tls.alpn_protocols = vec![b"fsrsh-poc".to_vec()];
+    tls.alpn_protocols = vec![b"yon-poc".to_vec()];
     let mut cc = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls)?));
     cc.transport_config(tune.cfg());
     let mut ep = Endpoint::client("0.0.0.0:0".parse::<SocketAddr>()?)?;
     ep.set_default_client_config(cc);
-    let conn = ep.connect(w.addr, "fsrsh")?.await?;
+    let conn = ep.connect(w.addr, "yon")?.await?;
     let nonce = conn.accept_uni().await?.read_to_end(32).await?;
     let (mut tx, rx) = conn.open_bi().await?;
     let sig = w.user.sign(&transcript(&conn, &nonce)?);

@@ -7,7 +7,6 @@ mod settings;
 
 pub use settings::{Settings, address};
 
-use fsrsh_wire::message::{Login, Positions, Start, ToClient, ToServer, decode, encode};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, recvmsg, sendmsg};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Error, ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};
@@ -15,11 +14,12 @@ use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use yon_wire::message::{Login, Positions, Start, ToClient, ToServer, decode, encode};
 
 /// Where the login service listens.
-pub const LOGIN_SOCKET: &str = "/run/fsrsh/login";
+pub const LOGIN_SOCKET: &str = "/run/yon/login";
 /// Longest message to and from a login process.
-pub const MAX_LOGIN: usize = fsrsh_wire::message::MAX_BEFORE_LOGIN + 1024;
+pub const MAX_LOGIN: usize = yon_wire::message::MAX_BEFORE_LOGIN + 1024;
 /// Longest message to and from a session: a whole screen.
 pub const MAX_FRAME: usize = 5 << 20;
 /// Messages, and batches of scrollback, that a session may send before it hears that earlier
@@ -151,7 +151,7 @@ pub fn receive_file(socket: impl AsFd) -> Result<OwnedFd> {
 pub fn helper(name: &str) -> Result<PathBuf> {
     let me = std::env::current_exe()?;
     let dir = me.parent().unwrap_or(Path::new("/"));
-    let places = [dir.join(name), dir.join("../lib/fsrsh").join(name)];
+    let places = [dir.join(name), dir.join("../lib/yon").join(name)];
     places.into_iter().find(|p| p.is_file()).ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{name} is not installed")))
 }
 

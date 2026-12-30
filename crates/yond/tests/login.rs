@@ -1,10 +1,6 @@
 //! Tries to get into a real server on this machine, in ways that should and should not work.
 #![allow(missing_docs)]
 
-use fsrsh_screen::{Receiver, Screen};
-use fsrsh_wire::message::{self, Login, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
-use fsrsh_wire::proof::{HostKey, Proof, Purpose, Statement};
-use fsrsh_wire::quic::{self, Close, SERVER_NAME};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
@@ -14,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
+use yon_screen::{Receiver, Screen};
+use yon_wire::message::{self, Login, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
+use yon_wire::proof::{HostKey, Proof, Purpose, Statement};
+use yon_wire::quic::{self, Close, SERVER_NAME};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -32,7 +32,7 @@ impl Server {
     }
 
     fn with_keys(name: &str, keys: &str) -> Self {
-        let home = std::env::temp_dir().join(format!("fsrshd-{name}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("yond-{name}-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/authorized_keys"), keys).unwrap();
         let (process, user, address) = Self::run(&home, "127.0.0.1:0");
@@ -40,7 +40,7 @@ impl Server {
     }
 
     fn run(home: &Path, listen: &str) -> (Child, String, SocketAddr) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fsrshd"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_yond"));
         command.args(["--user", "--listen", listen]).env("HOME", home).env("XDG_RUNTIME_DIR", home).env_remove("XDG_STATE_HOME");
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut lines = BufReader::new(process.stderr.take().unwrap()).lines();
@@ -60,7 +60,7 @@ impl Server {
     }
 
     fn sessions(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(self.home.join("fsrshd")).into_iter().flatten().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect()
+        std::fs::read_dir(self.home.join("yond")).into_iter().flatten().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect()
     }
 
     async fn connect(&self) -> Client {
@@ -472,7 +472,7 @@ async fn a_race_has_one_winner() {
 /// A session that its user has changed, and a client that does not read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_cannot_fill_the_servers_memory() {
-    use fsrsh_local::{FromSession, send};
+    use yon_local::{FromSession, send};
     let server = Server::start("memory", &[1]);
     let memory = || {
         let status = std::fs::read_to_string(format!("/proc/{}/status", server.process.id())).unwrap();
@@ -480,7 +480,7 @@ async fn a_session_cannot_fill_the_servers_memory() {
         line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
     };
     // Our own process poses as the session: the network process trusts the directory.
-    let dir = server.home.join("fsrshd").join("0b".repeat(16));
+    let dir = server.home.join("yond").join("0b".repeat(16));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::set_permissions(dir.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
@@ -558,7 +558,7 @@ async fn there_is_no_connection_without_post_quantum() {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Anyone))
             .with_no_client_auth();
-        tls.alpn_protocols = vec![b"fsrsh/1".to_vec()];
+        tls.alpn_protocols = vec![b"yon/1".to_vec()];
         let config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap()));
         let endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
         let result = endpoint.connect_with(config, server.address, SERVER_NAME).unwrap().await;

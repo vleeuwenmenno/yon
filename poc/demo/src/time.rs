@@ -1,4 +1,4 @@
-//! `fsrsh-demo time HOST`: what a single command costs over SSH, and over a direct connection as a service would offer it.
+//! `yon-demo time HOST`: what a single command costs over SSH, and over a direct connection as a service would offer it.
 use crate::{hex, net::{self, ToClient, ToServer}, screen::{self, Frame, Screen}};
 use anyhow::{Context, Result, bail};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};

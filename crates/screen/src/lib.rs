@@ -1,4 +1,4 @@
-//! The terminal screen fsrsh keeps on both ends of a connection.
+//! The terminal screen yon keeps on both ends of a connection.
 //!
 //! On the server, [`Terminal`] turns a program's output into a [`Screen`], and [`Sender`] sends
 //! the difference from the last screen the client confirmed. On the client, [`Receiver`] rebuilds

@@ -1,20 +1,20 @@
 # Demo
 
-A try-out of how fsrsh should feel. Not the product: there is no daemon, no login of its own, and no review.
+A try-out of how yon should feel. Not the product: there is no daemon, no login of its own, and no review.
 
 ```sh
 cd poc/demo && cargo build --release
-target/release/fsrsh-demo HOST             # like: ssh HOST
-target/release/fsrsh-demo --no-predict HOST # the same without instant typing, to compare
-target/release/fsrsh-demo stat             # in another terminal: live bandwidth, delay, loss
-target/release/fsrsh-demo time HOST        # how long one command takes, against SSH; add -- COMMAND
+target/release/yon-demo HOST             # like: ssh HOST
+target/release/yon-demo --no-predict HOST # the same without instant typing, to compare
+target/release/yon-demo stat             # in another terminal: live bandwidth, delay, loss
+target/release/yon-demo time HOST        # how long one command takes, against SSH; add -- COMMAND
 ```
 
 Works with any host where `ssh HOST` logs in with a key and without questions. **Enter ~ .** quits at once.
 
 **How it logs in.** Through your normal `ssh`, so with your existing keys and `known_hosts`. SSH then hands over a one-time key and the server's certificate for the direct connection.
 
-**What it does to the server.** It copies itself to `~/.cache/fsrsh-demo/`, runs as you, and listens on one UDP port from 47433 to 47533, on the NetBird address if there is one. A session whose client vanished ends after an hour. To remove everything: `pkill -f fsrsh-demo; rm -r ~/.cache/fsrsh-demo`.
+**What it does to the server.** It copies itself to `~/.cache/yon-demo/`, runs as you, and listens on one UDP port from 47433 to 47533, on the NetBird address if there is one. A session whose client vanished ends after an hour. To remove everything: `pkill -f yon-demo; rm -r ~/.cache/yon-demo`.
 
 **What to look for**
 

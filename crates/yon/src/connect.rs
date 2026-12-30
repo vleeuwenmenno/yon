@@ -5,10 +5,6 @@ use crate::keys::Keys;
 use crate::network;
 use crate::target::Target;
 use anyhow::{Context, Result, anyhow, bail};
-use fsrsh_screen::Batch;
-use fsrsh_wire::message::{self, Login, MAX_ATTEMPTS, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
-use fsrsh_wire::proof::{HostKey, Proof, Purpose, Statement};
-use fsrsh_wire::quic::{self, Close, SERVER_NAME};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
@@ -17,6 +13,10 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+use yon_screen::Batch;
+use yon_wire::message::{self, Login, MAX_ATTEMPTS, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
+use yon_wire::proof::{HostKey, Proof, Purpose, Statement};
+use yon_wire::quic::{self, Close, SERVER_NAME};
 
 /// Another attempt starts after this time while earlier ones continue: soon if there are more
 /// addresses to try, and otherwise in case the first packets were lost.
@@ -217,7 +217,7 @@ impl Connector {
             self.tell(Event::Status(format!("connecting to {address}"))).await?;
             let connection = tokio::time::timeout(FIRST_ANSWER, dial(address, *port, &mut self.network)).await;
             let blocked =
-                || anyhow!("no answer from {address} on UDP port {port}. Is fsrshd running there, and is the port open? If this network blocks UDP, use ssh");
+                || anyhow!("no answer from {address} on UDP port {port}. Is yond running there, and is the port open? If this network blocks UDP, use ssh");
             connection.map_err(|_| blocked())??
         } else {
             // It worked before, so any failure is the network's, such as a name server away. Look
@@ -230,9 +230,7 @@ impl Connector {
         self.check_host(&connection).await?;
         match self.log_in(&connection).await {
             Ok(active) => Ok(active),
-            Err(Failure::Temporary) if was_refused(&connection) => {
-                Err(anyhow!("{} ended the login; the log of fsrshd there tells why", self.target.name).into())
-            }
+            Err(Failure::Temporary) if was_refused(&connection) => Err(anyhow!("{} ended the login; the log of yond there tells why", self.target.name).into()),
             Err(Failure::Temporary) => {
                 self.tell(Event::Down(self.number)).await?;
                 connection.close(Close::Replaced.into(), b"");
@@ -266,7 +264,7 @@ impl Connector {
             Known::No => {
                 let mut question = format!(
                     "{name} ({known_as}) is not known yet. Its key is\r\n  {print}\r\n\
-                     Compare it with the server's own: ssh-keygen -lf /etc/fsrsh/host_key.pub\r\n\
+                     Compare it with the server's own: ssh-keygen -lf /etc/yon/host_key.pub\r\n\
                      Is it the same, and do you want to go on? (yes/no) "
                 );
                 loop {
@@ -560,8 +558,8 @@ async fn dial(host: &str, port: u16, network: &mut watch::Receiver<u32>) -> Resu
                     Ok(Ok(connection)) => return Ok(connection),
                     Ok(Err(e)) => match e {
                         ConnectionError::ConnectionClosed(close) if u64::from(close.error_code) == OTHER_VERSION =>
-                            bail!("{host} runs a version of fsrshd that this fsrsh does not understand; update the older one"),
-                        ConnectionError::TransportError(e) => bail!("{host} on UDP port {port} does not speak fsrsh: {e}"),
+                            bail!("{host} runs a version of yond that this yon does not understand; update the older one"),
+                        ConnectionError::TransportError(e) => bail!("{host} on UDP port {port} does not speak yon: {e}"),
                         _ => {} // the next attempt may do better
                     },
                     Err(e) => return Err(e.into()),

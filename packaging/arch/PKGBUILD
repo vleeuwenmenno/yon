@@ -1,5 +1,5 @@
 # Builds the working copy it is in: cd packaging/arch && makepkg -si
-pkgname=fsrsh
+pkgname=yon
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='A remote terminal for slow and unreliable links'
@@ -8,9 +8,9 @@ license=(GPL-3.0-only)
 depends=(glibc gcc-libs pam systemd)
 makedepends=(cargo)
 optdepends=('openssh: names from ~/.ssh/config')
-backup=(etc/fsrsh/fsrshd.toml etc/pam.d/fsrsh)
+backup=(etc/yon/yond.toml etc/pam.d/yon)
 options=(!lto !debug)
-install=fsrsh.install
+install=yon.install
 
 build() {
   cd "$startdir/../.."

@@ -1,10 +1,10 @@
 //! The accounts of this machine.
 
 use anyhow::{Context, Result};
-use fsrsh_local::Settings;
 use nix::unistd::{Gid, Group, Uid, User, geteuid, getgrouplist, getgroups, initgroups, setegid, seteuid, setgroups};
 use std::ffi::CString;
 use std::path::PathBuf;
+use yon_local::Settings;
 
 /// An account, as the system describes it.
 #[derive(Debug)]

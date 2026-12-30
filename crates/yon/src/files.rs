@@ -2,11 +2,11 @@
 
 use crate::target::{config_dir, state_dir};
 use anyhow::{Context, Result};
-use fsrsh_wire::proof::HostKey;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use yon_wire::proof::HostKey;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Known {
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn hosts_are_remembered_and_changes_noticed() {
-        let file = std::env::temp_dir().join(format!("fsrsh-test-{}/known_hosts", std::process::id()));
+        let file = std::env::temp_dir().join(format!("yon-test-{}/known_hosts", std::process::id()));
         let (a, b) = (HostKey([1; 32]), HostKey([2; 32]));
         assert_eq!(check_host(&file, "[x]:444", &a).unwrap(), Known::No);
         remember_host(&file, "[x]:444", &a).unwrap();

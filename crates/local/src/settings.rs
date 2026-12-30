@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Port of the system service. An ordinary user cannot take over a port this low.
 const PORT: u16 = 444;
 
-/// `/etc/fsrsh/fsrshd.toml`. An unknown setting is an error, so that a typo cannot weaken it.
+/// `/etc/yon/yond.toml`. An unknown setting is an error, so that a typo cannot weaken it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
@@ -42,7 +42,7 @@ impl Default for Settings {
 
 impl Settings {
     /// Where the system service keeps them.
-    pub const FILE: &str = "/etc/fsrsh/fsrshd.toml";
+    pub const FILE: &str = "/etc/yon/yond.toml";
 
     /// Reads and checks them.
     pub fn read(file: &Path) -> Result<Self> {

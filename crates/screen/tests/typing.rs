@@ -268,7 +268,7 @@ fn hidden_input_of_an_unknown_command_is_not_shown() {
 #[test]
 fn without_prediction_nothing_is_guessed() {
     let mut t = Typist::new(Shell::default(), 0);
-    t.session.predictor = fsrsh_screen::Predictor::new(false);
+    t.session.predictor = yon_screen::Predictor::new(false);
     t.press(b"q");
     assert!(!t.sees("q"));
     t.wait(Duration::from_millis(200));

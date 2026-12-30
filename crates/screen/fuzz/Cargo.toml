@@ -1,5 +1,5 @@
 [package]
-name = "fsrsh-screen-fuzz"
+name = "yon-screen-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
@@ -11,9 +11,9 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-fsrsh-local = { path = "../../local" }
-fsrsh-wire = { path = "../../wire" }
-fsrsh-screen = { path = ".." }
+yon-local = { path = "../../local" }
+yon-wire = { path = "../../wire" }
+yon-screen = { path = ".." }
 libfuzzer-sys = "0.4"
 
 [[bin]]

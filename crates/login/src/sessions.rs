@@ -2,7 +2,6 @@
 //! is. Only root can enter, or for a server without root, the account that runs it.
 
 use anyhow::{Context, Result, bail};
-use fsrsh_wire::message::SessionId;
 use nix::unistd::geteuid;
 use std::fs::{self, DirBuilder, File};
 use std::io::ErrorKind;
@@ -10,6 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use yon_wire::message::SessionId;
 
 /// Whose a session is.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn a_session_is_claimed_once_and_forgotten_when_it_ends() {
-        let dir = std::env::temp_dir().join(format!("fsrshd-sessions-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yond-sessions-{}", std::process::id()));
         let sessions = Sessions::open(dir.clone()).unwrap();
         let owner = Owner { user: "me and more".into(), return_key: [0xab; 32] };
         let Claim::Made(new, _listener, _first) = sessions.claim(&[7; 16], &owner, 1).unwrap() else { panic!() };

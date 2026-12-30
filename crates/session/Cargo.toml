@@ -1,16 +1,16 @@
 [package]
-name = "fsrsh-session"
-description = "One session on an fsrsh server: a program, its screen, and what the client still has to see."
+name = "yon-session"
+description = "One session on a yon server: a program, its screen, and what the client still has to see."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "fsrsh_session"
+name = "yon_session"
 
 [[bin]]
-name = "fsrsh-session"
+name = "yon-session"
 path = "src/main.rs"
 
 # As in the workspace, except that src/pty.rs may be unsafe.
@@ -21,9 +21,9 @@ missing_docs = "warn"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
-fsrsh-local = { path = "../local" }
-fsrsh-screen = { path = "../screen" }
-fsrsh-wire = { path = "../wire", default-features = false }
+yon-local = { path = "../local" }
+yon-screen = { path = "../screen" }
+yon-wire = { path = "../wire", default-features = false }
 rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 

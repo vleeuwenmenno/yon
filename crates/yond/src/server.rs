@@ -2,9 +2,6 @@
 //! them and run their sessions. It has no rights of its own.
 
 use anyhow::{Context, Result, anyhow, ensure};
-use fsrsh_local::{Answer, FromSession, LINES_AHEAD, LOGIN_SOCKET, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, helper, log, receive_file};
-use fsrsh_wire::message::{self, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, ToClient, ToServer};
-use fsrsh_wire::quic::{self, Close};
 use quinn::{Connection, ConnectionError, Endpoint, Incoming, RecvStream, SendStream};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -17,6 +14,9 @@ use tokio::io::{AsyncWriteExt, BufReader, Interest};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use yon_local::{Answer, FromSession, LINES_AHEAD, LOGIN_SOCKET, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, helper, log, receive_file};
+use yon_wire::message::{self, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, ToClient, ToServer};
+use yon_wire::quic::{self, Close};
 
 /// Time to log in; leaves a person time to compare a fingerprint.
 const LOGIN_TIME: Duration = Duration::from_secs(120);
@@ -52,9 +52,9 @@ impl Logins {
             Self::Own(arguments) => {
                 let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
                 ours.set_nonblocking(true)?;
-                let mut command = tokio::process::Command::new(helper("fsrshd-login")?);
+                let mut command = tokio::process::Command::new(helper("yond-login")?);
                 command.args(arguments).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
-                command.spawn().context("cannot start fsrshd-login")?;
+                command.spawn().context("cannot start yond-login")?;
                 Ok(UnixStream::from_std(ours)?)
             }
         }

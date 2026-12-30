@@ -1,6 +1,6 @@
 # Handbook
 
-How we work. What must hold is in [RULES.md](RULES.md); how fsrsh works is in [docs/design.md](docs/design.md).
+How we work. What must hold is in [RULES.md](RULES.md); how yon works is in [docs/design.md](docs/design.md).
 
 ## Stages
 
@@ -13,7 +13,7 @@ Each stage ends with an answer, not a date.
 | 3. Prove the feel | Done with the [demo](poc/demo/README.md): on a real 260 ms link it felt much snappier than SSH. Left: a bad mobile link |
 | 4. Build it | The steps in [docs/plan.md](docs/plan.md) |
 
-Until the security review, run `fsrshd` only where a firewall or VPN limits who can reach it.
+Until the security review, run `yond` only where a firewall or VPN limits who can reach it.
 
 ## Experiments
 
@@ -48,7 +48,7 @@ python3 tests/same_terminal.py                         # leaves the same termina
 packaging/debian/build.sh target/packages               # needed by the next one
 tests/service.sh debian                                # the system service in a container; or ubuntu, arch, fedora
 tests/moving.sh poc/out/venv/bin/python                # another network, and a server that restarts or crashes
-cd poc/out && ../feel.sh fsrsh cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
+cd poc/out && ../feel.sh yon cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
 ```
 
 ## Decisions

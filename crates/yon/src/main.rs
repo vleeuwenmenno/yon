@@ -1,4 +1,4 @@
-//! fsrsh: a remote terminal for slow and unreliable links.
+//! yon: a remote terminal for slow and unreliable links.
 
 mod command;
 mod connect;
@@ -18,10 +18,10 @@ use target::{Options, Target};
 const HELP: &str = "\
 A remote terminal for slow and unreliable links.
 
-usage: fsrsh [OPTIONS] [USER@]HOST [COMMAND...]
-       fsrsh stat [--json]           live numbers of running sessions
+usage: yon [OPTIONS] [USER@]HOST [COMMAND...]
+       yon stat [--json]           live numbers of running sessions
 
-  -p, --port PORT    UDP port of fsrshd (444 unless set)
+  -p, --port PORT    UDP port of yond (444 unless set)
   -l, --login USER   account on the server
   -i, --key FILE     use only this key
   -t                 run COMMAND in a terminal, for programs such as htop
@@ -29,8 +29,8 @@ usage: fsrsh [OPTIONS] [USER@]HOST [COMMAND...]
       --no-predict   show only what the server has confirmed
       --stats        print a summary at the end
 
-HOST can be a name from ~/.ssh/config. Settings are in ~/.config/fsrsh/config.toml.
-Inside a session, Enter ~ . leaves at once. Like ssh, fsrsh ends with the status of COMMAND, or 255.";
+HOST can be a name from ~/.ssh/config. Settings are in ~/.config/yon/config.toml.
+Inside a session, Enter ~ . leaves at once. Like ssh, yon ends with the status of COMMAND, or 255.";
 
 enum Task {
     Terminal(Options, ui::Options),
@@ -43,7 +43,7 @@ fn main() {
     let code = match run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("fsrsh: {}", format!("{e:#}").replace('\r', ""));
+            eprintln!("yon: {}", format!("{e:#}").replace('\r', ""));
             255
         }
     };
@@ -86,7 +86,7 @@ fn task() -> Result<Task> {
             Short('t') => terminal = true,
             Short('n') => input = false,
             Short('h') | Long("help") => return Ok(Task::Print(HELP.into())),
-            Short('V') | Long("version") => return Ok(Task::Print(format!("fsrsh {}", env!("CARGO_PKG_VERSION")))),
+            Short('V') | Long("version") => return Ok(Task::Print(format!("yon {}", env!("CARGO_PKG_VERSION")))),
             Value(value) if host.is_none() => host = Some(value.string()?),
             // The rest is the command, with its own options.
             Value(word) => {

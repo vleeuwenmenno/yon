@@ -2,12 +2,12 @@
 
 use crate::pty::{Account, hang_up, start_plain};
 use crate::{Command, Link, exit_code};
-use fsrsh_wire::message::{MAX_OUTPUT, MAX_WAITING_INPUT, MAX_WAITING_OUTPUT, Positions, ToClient, ToServer};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
+use yon_wire::message::{MAX_OUTPUT, MAX_WAITING_INPUT, MAX_WAITING_OUTPUT, Positions, ToClient, ToServer};
 
 /// One kind of output that the client may still have to get.
 struct Flow<R> {

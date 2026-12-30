@@ -1,4 +1,4 @@
-//! Live numbers about running sessions, for `fsrsh stat` and for scripts. Never any content.
+//! Live numbers about running sessions, for `yon stat` and for scripts. Never any content.
 
 use crate::connect::Link;
 use anyhow::{Context, Result};
@@ -41,7 +41,7 @@ pub struct Offer {
 
 fn dir() -> Option<PathBuf> {
     // Only its owner can enter this directory, which protects the socket.
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("fsrsh"))
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("yon"))
 }
 
 impl Offer {
@@ -87,7 +87,7 @@ impl Drop for Offer {
     }
 }
 
-/// `fsrsh stat`: shows every session of this user, once a second.
+/// `yon stat`: shows every session of this user, once a second.
 pub fn show(json: bool) -> Result<()> {
     let dir = dir().context("XDG_RUNTIME_DIR is not set")?;
     loop {

@@ -33,7 +33,7 @@ pub struct Target {
     pub agent: Option<PathBuf>,
 }
 
-/// `~/.config/fsrsh/config.toml`. A typo is an error, not a setting that silently does nothing.
+/// `~/.config/yon/config.toml`. A typo is an error, not a setting that silently does nothing.
 #[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -83,7 +83,7 @@ impl Target {
         for key in ["proxyjump", "proxycommand"] {
             if let Some(proxy) = one(key).filter(|v| needs_address && *v != "none") {
                 bail!(
-                    "SSH reaches {name} through another machine ({key} {proxy}), which fsrsh cannot do; use ssh, or set its address in {}",
+                    "SSH reaches {name} through another machine ({key} {proxy}), which yon cannot do; use ssh, or set its address in {}",
                     config_path().display()
                 );
             }
@@ -149,7 +149,7 @@ pub fn state_dir() -> PathBuf {
 }
 fn base_dir(variable: &str, default: &str) -> PathBuf {
     let dir = std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute());
-    dir.unwrap_or_else(|| home().join(default)).join("fsrsh")
+    dir.unwrap_or_else(|| home().join(default)).join("yon")
 }
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()

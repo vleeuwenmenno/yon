@@ -2,14 +2,14 @@
 
 use crate::target::Target;
 use anyhow::{Context, Result, bail};
-use fsrsh_wire::message::MAX_PROOFS;
-use fsrsh_wire::proof::{Proof, Purpose, Statement};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use yon_wire::message::MAX_PROOFS;
+use yon_wire::proof::{Proof, Purpose, Statement};
 
 /// Longest answer of an agent.
 const MAX_ANSWER: usize = 256 << 10;
@@ -129,7 +129,7 @@ impl Keys {
             // down wrongly.
             let supported = matches!(key.public.algorithm(), Algorithm::Ed25519 | Algorithm::SkEd25519 | Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 });
             if !supported {
-                problems.push(format!("fsrsh does not support {} keys", key.public.algorithm()));
+                problems.push(format!("yon does not support {} keys", key.public.algorithm()));
             }
             supported
         });
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_key_of_last_time_goes_first_and_locked_keys_last() {
-        let dir = std::env::temp_dir().join(format!("fsrsh-keys-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yon-keys-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut prints = Vec::new();
         for n in 0..5u8 {

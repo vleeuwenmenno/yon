@@ -570,106 +570,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fsrsh"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "aws-lc-rs",
- "fsrsh-screen",
- "fsrsh-wire",
- "lexopt",
- "quinn",
- "rustix",
- "serde",
- "serde_json",
- "ssh-key",
- "tokio",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
-name = "fsrsh-local"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "fsrsh-wire",
- "rustix",
- "serde",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "fsrsh-screen"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "flate2",
- "postcard",
- "serde",
- "serde_json",
- "unicode-width",
-]
-
-[[package]]
-name = "fsrsh-session"
-version = "0.1.0"
-dependencies = [
- "fsrsh-local",
- "fsrsh-screen",
- "fsrsh-wire",
- "rustix",
- "tokio",
-]
-
-[[package]]
-name = "fsrsh-wire"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "postcard",
- "quinn",
- "quinn-proto",
- "rustls",
- "serde",
- "sha2",
- "signature",
- "ssh-encoding",
- "ssh-key",
- "tokio",
-]
-
-[[package]]
-name = "fsrshd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "aws-lc-rs",
- "fsrsh-local",
- "fsrsh-screen",
- "fsrsh-wire",
- "lexopt",
- "quinn",
- "rustix",
- "rustls",
- "ssh-key",
- "tokio",
-]
-
-[[package]]
-name = "fsrshd-login"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "fsrsh-local",
- "fsrsh-wire",
- "getrandom 0.3.4",
- "lexopt",
- "libc",
- "nix",
- "ssh-key",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2171,6 +2071,106 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "yon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "lexopt",
+ "quinn",
+ "rustix",
+ "serde",
+ "serde_json",
+ "ssh-key",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "yon-screen",
+ "yon-wire",
+]
+
+[[package]]
+name = "yon-local"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+ "yon-wire",
+]
+
+[[package]]
+name = "yon-screen"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "flate2",
+ "postcard",
+ "serde",
+ "serde_json",
+ "unicode-width",
+]
+
+[[package]]
+name = "yon-session"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tokio",
+ "yon-local",
+ "yon-screen",
+ "yon-wire",
+]
+
+[[package]]
+name = "yon-wire"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "postcard",
+ "quinn",
+ "quinn-proto",
+ "rustls",
+ "serde",
+ "sha2",
+ "signature",
+ "ssh-encoding",
+ "ssh-key",
+ "tokio",
+]
+
+[[package]]
+name = "yond"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "lexopt",
+ "quinn",
+ "rustix",
+ "rustls",
+ "ssh-key",
+ "tokio",
+ "yon-local",
+ "yon-screen",
+ "yon-wire",
+]
+
+[[package]]
+name = "yond-login"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "lexopt",
+ "libc",
+ "nix",
+ "ssh-key",
+ "yon-local",
+ "yon-wire",
+]
 
 [[package]]
 name = "zerocopy"

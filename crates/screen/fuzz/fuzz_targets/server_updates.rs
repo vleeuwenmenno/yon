@@ -1,7 +1,7 @@
 //! A hostile server: no update may crash the client or put a terminal command on its screen.
 #![no_main]
 
-use fsrsh_screen::{Batch, Painter, Predictor, Receiver, Screen};
+use yon_screen::{Batch, Painter, Predictor, Receiver, Screen};
 use libfuzzer_sys::fuzz_target;
 use std::sync::Arc;
 use std::time::Instant;

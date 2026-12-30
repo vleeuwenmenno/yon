@@ -1,6 +1,6 @@
 [package]
-name = "fsrsh-screen"
-description = "The terminal screen fsrsh keeps on both ends: model, updates, prediction and drawing."
+name = "yon-screen"
+description = "The terminal screen yon keeps on both ends: model, updates, prediction and drawing."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

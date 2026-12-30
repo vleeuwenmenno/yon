@@ -1,6 +1,6 @@
 """Does the demo leave the same terminal behind as running the program directly? Compares screen and scrollback in tmux."""
 import subprocess as sp,time,sys,os,tempfile
-D=os.path.dirname(os.path.abspath(__file__)); exe=D+'/target/release/fsrsh-demo'; L='fsrshchk'
+D=os.path.dirname(os.path.abspath(__file__)); exe=D+'/target/release/yon-demo'; L='yonchk'
 rc=tempfile.NamedTemporaryFile('w',suffix='rc',delete=False); rc.write("PS1='$ '\nunset HISTFILE\n"); rc.close()
 W=tempfile.mkdtemp(); shell=f'exec bash --noprofile --rcfile {rc.name} -i'
 for n,c in (('direct',shell),('demo',f"{exe} --addr 127.0.0.1 --ssh {D}/fakessh x -- '{shell}'")): open(f'{W}/{n}','w').write('#!/bin/bash\n'+c+'\n'); os.chmod(f'{W}/{n}',0o755)
@@ -24,7 +24,7 @@ cases={
  'fast flood':['seq 1 6000',2,'echo done'],
 }
 bad=0
-os.environ['FSRSH_QUIET']='1'
+os.environ['YON_QUIET']='1'
 for n,s in cases.items():
     a,ae=play(W+'/direct',s+['exit']); b,be=play(W+'/demo',s+['exit'])
     cut=lambda t:[l.rstrip() for l in t.rstrip().split('\n') if W not in l]

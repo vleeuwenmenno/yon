@@ -9,8 +9,6 @@ mod pty;
 
 pub use pty::Account;
 
-use fsrsh_screen::{Event, Program, Screen, Sender, Terminal};
-use fsrsh_wire::message::{MAX_WAITING_INPUT, Positions, Size, Start, ToClient, ToServer};
 use job::Job;
 use pty::Pty;
 use std::collections::VecDeque;
@@ -18,6 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::mpsc;
+use yon_screen::{Event, Program, Screen, Sender, Terminal};
+use yon_wire::message::{MAX_WAITING_INPUT, Positions, Size, Start, ToClient, ToServer};
 
 /// If the last screen does not get through in this time, tell the exit status anyway.
 const LAST_SCREEN: Duration = Duration::from_secs(10);

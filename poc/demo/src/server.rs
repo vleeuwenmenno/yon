@@ -85,7 +85,7 @@ struct Sent { id: u64, s: Arc<Screen>, at: Instant }
 
 async fn session(a: Args, fd: OwnedFd, pid: i32) -> Result<()> {
     let (ep, cert) = net::listen(a.ip, 47433..=47533)?;
-    println!("FSRSH {} {}", ep.local_addr()?, crate::hex(&cert)); // the caller reads this one line
+    println!("YON {} {}", ep.local_addr()?, crate::hex(&cert)); // the caller reads this one line
     { use std::io::Write; std::io::stdout().flush()?; }
     unsafe { let n = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR); libc::dup2(n, 1); libc::dup2(n, 2); } // lets ssh finish
 

@@ -2,7 +2,7 @@
 Only runs echo, ls, true and similar harmless commands."""
 import sys,os,pty,time,select,random,re,struct,fcntl,termios,signal,pyte
 host,tool=sys.argv[1:3]; D=os.path.dirname(os.path.abspath(__file__)); W,H=120,40
-argv={'demo':[D+'/target/release/fsrsh-demo',host],'demo-np':[D+'/target/release/fsrsh-demo','--no-predict',host],'ssh':['ssh','-o','ControlPath=none',host],'mosh':['mosh',host]}[tool]
+argv={'demo':[D+'/target/release/yon-demo',host],'demo-np':[D+'/target/release/yon-demo','--no-predict',host],'ssh':['ssh','-o','ControlPath=none',host],'mosh':['mosh',host]}[tool]
 sc=pyte.Screen(W,H); st=pyte.ByteStream(sc); raw=[]
 t0=time.monotonic(); pid,fd=pty.fork()
 if pid==0: time.sleep(.05); os.environ['TERM']='xterm-256color'; os.execvp(argv[0],argv)
@@ -43,5 +43,5 @@ for n,a,b in groups:
     if k: print(f'  {n:30} key to screen ms: p50 {l[k//2]:4.0f}  p95 {l[int(k*.95)]:4.0f}  under 50 ms {sum(x<50 for x in l)*100//(b-a)}%')
 if '-v' in sys.argv: print('\n'.join(l.rstrip() for l in rows() if l.strip()))
 os.write(fd,b' exit\r'); pump(time.monotonic()+3); 
-if tool.startswith('demo'): print('\n'.join('  '+l.strip() for l in rows() if 'fsrsh demo' in l or 'letters:' in l))
+if tool.startswith('demo'): print('\n'.join('  '+l.strip() for l in rows() if 'yon demo' in l or 'letters:' in l))
 if alive: os.kill(pid,signal.SIGKILL)

@@ -3,7 +3,7 @@ import fcntl, os, pty, re, select, shutil, struct, subprocess, tempfile, termios
 import pyte
 
 BIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/target/release/"
-tmp = tempfile.mkdtemp(prefix="fsrsh-moving.")
+tmp = tempfile.mkdtemp(prefix="yon-moving.")
 enter = ["nsenter", "-t", os.environ["CLIENT"], "-n"]
 env = {k: v for k, v in os.environ.items() if k not in ("SSH_AUTH_SOCK", "XDG_STATE_HOME", "XDG_CONFIG_HOME")}
 env.update(HOME=tmp, XDG_RUNTIME_DIR=tmp, TERM="xterm-256color", PATH=tmp + "/bin:" + env["PATH"])
@@ -17,7 +17,7 @@ shutil.copy(tmp + "/k.pub", tmp + "/.ssh/authorized_keys")
 
 
 def serve():
-    process = subprocess.Popen([BIN + "fsrshd", "--user", "--listen", "10.9.0.1"], env=env, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen([BIN + "yond", "--user", "--listen", "10.9.0.1"], env=env, stderr=subprocess.DEVNULL)
     time.sleep(0.4)
     return process
 
@@ -27,7 +27,7 @@ def client(sh):
 
 
 server = serve()
-command = [*enter, BIN + "fsrsh", "-p", "4440", "-i", tmp + "/k"]
+command = [*enter, BIN + "yon", "-p", "4440", "-i", tmp + "/k"]
 pid, fd = pty.fork()
 if pid == 0:
     time.sleep(0.1)

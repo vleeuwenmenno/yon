@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Name of this version of the protocol.
-const PROTOCOL: &[u8] = b"fsrsh/1";
+const PROTOCOL: &[u8] = b"yon/1";
 /// Sent instead of the real name, which anyone on the way could read.
-pub const SERVER_NAME: &str = "fsrsh";
+pub const SERVER_NAME: &str = "yon";
 /// Routers forget a quiet UDP connection after 30 seconds or more.
 const KEEP_ALIVE: Duration = Duration::from_secs(25);
 /// Two keep-alives missed.
@@ -70,7 +70,7 @@ impl HostKey {
 /// A value both ends of a connection know, and nobody else. Only after the handshake.
 pub fn unique(connection: &Connection) -> Option<[u8; 32]> {
     let mut unique = [0; 32];
-    connection.export_keying_material(&mut unique, b"fsrsh login 1", b"").ok()?;
+    connection.export_keying_material(&mut unique, b"yon login 1", b"").ok()?;
     Some(unique)
 }
 
@@ -118,7 +118,7 @@ pub fn server(key: &[u8]) -> Result<(quinn::ServerConfig, HostKey), Error> {
 /// that their connections are gone, because it derives the same secret from the host key.
 pub fn endpoint(key: &[u8]) -> Result<quinn::EndpointConfig, Error> {
     let failed = |_| Error::General("deriving a key".into());
-    let secret = hkdf::Salt::new(hkdf::HKDF_SHA256, b"fsrsh reset 1").extract(key);
+    let secret = hkdf::Salt::new(hkdf::HKDF_SHA256, b"yon reset 1").extract(key);
     let derive = |name: &[u8]| -> Result<[u8; 32], aws_lc_rs::error::Unspecified> {
         let mut bytes = [0; 32];
         secret.expand(&[name], hkdf::HKDF_SHA256)?.fill(&mut bytes)?;

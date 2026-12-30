@@ -1,0 +1,8 @@
+[Unit]
+Description=Make the host key of the yon server
+ConditionPathExists=|!/etc/yon/host_key
+ConditionPathExists=|!/etc/yon/host_key.pub
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/yond --make-host-key

@@ -1,4 +1,4 @@
-//! Decides about one connection to `fsrshd`: who is there, and what they may do. Then it starts
+//! Decides about one connection to `yond`: who is there, and what they may do. Then it starts
 //! their session, or connects them to the one they had, and stays until the session it started
 //! has ended.
 //!
@@ -12,9 +12,6 @@ mod system;
 
 use account::Account;
 use anyhow::{Context, Result, ensure};
-use fsrsh_local::{Answer, MAX_LOGIN, Request, Settings, Setup, helper, log, receive, send, send_file};
-use fsrsh_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
-use fsrsh_wire::proof::{self, HostKey, Purpose, Statement};
 use keys::Allowed;
 use nix::unistd::{alarm, geteuid};
 use sessions::{Claim, Owner, REMEMBERED, Sessions};
@@ -26,6 +23,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use yon_local::{Answer, MAX_LOGIN, Request, Settings, Setup, helper, log, receive, send, send_file};
+use yon_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
+use yon_wire::proof::{self, HostKey, Purpose, Statement};
 
 /// A little more than the network process gives a client.
 const PATIENCE: Duration = Duration::from_secs(130);
@@ -61,7 +61,7 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-    socket.set_read_timeout(Some(PATIENCE)).context("started by hand? fsrshd starts this program")?;
+    socket.set_read_timeout(Some(PATIENCE)).context("started by hand? yond starts this program")?;
     let server = Server::find()?;
     for _ in 0..MAX_ATTEMPTS {
         let mut challenge = [0; 32];
@@ -95,7 +95,7 @@ fn run() -> Result<()> {
 impl Server {
     fn find() -> Result<Self> {
         use lexopt::prelude::*;
-        let (mut user, mut settings, mut host) = (false, Settings::default(), PathBuf::from("/etc/fsrsh/host_key.pub"));
+        let (mut user, mut settings, mut host) = (false, Settings::default(), PathBuf::from("/etc/yon/host_key.pub"));
         let mut parser = lexopt::Parser::from_env();
         while let Some(arg) = parser.next()? {
             match arg {
@@ -110,13 +110,13 @@ impl Server {
             // Ctrl-C, or stopping the server, must not end sessions.
             let _ = nix::unistd::setsid();
             let own = Account::own()?;
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("fsrshd"));
-            let dir = runtime.unwrap_or_else(|| own.home.join(".local/state/fsrsh/sessions"));
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("yond"));
+            let dir = runtime.unwrap_or_else(|| own.home.join(".local/state/yon/sessions"));
             (Some(own), dir)
         } else {
             ensure!(geteuid().is_root(), "the system service must run as root");
             settings = Settings::read(Path::new(Settings::FILE))?;
-            (None, "/run/fsrsh/sessions".into())
+            (None, "/run/yon/sessions".into())
         };
         let text = std::fs::read_to_string(&host).with_context(|| host.display().to_string())?;
         let host = HostKey::from_openssh(&text).with_context(|| format!("{} is not an Ed25519 key", host.display()))?;
@@ -251,13 +251,13 @@ impl Server {
         let abandoned = u64::from(self.settings.abandoned_days) * 24 * 3600;
         let setup = Setup { shell: account.shell.clone(), home: account.home.clone(), environment, start, greeting, abandoned };
 
-        let mut command = Command::new(helper("fsrsh-session")?);
+        let mut command = Command::new(helper("yon-session")?);
         command.env_clear().current_dir("/").stdin(OwnedFd::from(listener.try_clone()?)).stdout(Stdio::null());
         if self.own.is_none() {
             command.stderr(Stdio::null()); // or users could write to the log in our name
         }
         system::run_as(&mut command, account.uid, account.gid);
-        let mut child = command.spawn().context("cannot start fsrsh-session")?;
+        let mut child = command.spawn().context("cannot start yon-session")?;
         // systemd ends a session by asking all its processes to stop. Ours goes last, to clean up.
         system::ignore_requests_to_stop();
         if let Err(e) = send(&mut first, &setup).map_err(Into::into).and_then(|()| accept(socket, proof, &first)) {

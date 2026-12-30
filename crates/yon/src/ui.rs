@@ -6,13 +6,13 @@ use crate::stats::{Offer, Stats, Traffic, bytes};
 use crate::target::Target;
 use crate::terminal::{self, Escape, RawMode};
 use anyhow::{Result, bail};
-use fsrsh_screen::{Counters, Painter, Predictor, Receiver, Screen};
-use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient, ToServer};
-use fsrsh_wire::quic::Close;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
+use yon_screen::{Counters, Painter, Predictor, Receiver, Screen};
+use yon_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient, ToServer};
+use yon_wire::quic::Close;
 
 const TICK: Duration = Duration::from_millis(500);
 /// Silence after which the user is told, and after which another connection is tried.
@@ -398,7 +398,7 @@ impl Ui {
             return;
         }
         // Without guesses and notes: what stays on the screen is what really happened.
-        self.painter.paint(&self.screen, &fsrsh_screen::View::exact(&self.screen), None);
+        self.painter.paint(&self.screen, &yon_screen::View::exact(&self.screen), None);
         self.painter.leave(&self.screen);
         self.flush();
     }
@@ -429,7 +429,7 @@ impl Ui {
     fn print_summary(&self) {
         let s = self.stats();
         eprintln!(
-            "fsrsh: {} s, first screen after {:.2} s, {} sent, {} received, {} of {} packets lost, keys shown after {:.0} ms, {} of {} guesses wrong",
+            "yon: {} s, first screen after {:.2} s, {} sent, {} received, {} of {} packets lost, keys shown after {:.0} ms, {} of {} guesses wrong",
             s.seconds,
             self.first_screen.unwrap_or_default().as_secs_f64(),
             bytes(s.sent as f64),
@@ -483,7 +483,7 @@ fn starting_screen(row: u16) -> Arc<Screen> {
 }
 
 fn confirmation(screen: u64) -> Vec<u8> {
-    fsrsh_wire::message::encode(&screen)[4..].to_vec()
+    yon_wire::message::encode(&screen)[4..].to_vec()
 }
 
 fn base64(bytes: &[u8]) -> String {

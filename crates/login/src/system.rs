@@ -69,7 +69,7 @@ impl Pam {
         let mut handle = null_mut();
         // SAFETY: the strings and `handle` are valid during the call. `conversation` and what it
         // points to are boxed, so they stay in place, and live until `drop` has ended PAM.
-        let status = unsafe { pam_start(c"fsrsh".as_ptr(), user.as_ptr(), &raw const *conversation, &raw mut handle) };
+        let status = unsafe { pam_start(c"yon".as_ptr(), user.as_ptr(), &raw const *conversation, &raw mut handle) };
         if status != SUCCESS || handle.is_null() {
             return Err("PAM does not start".into());
         }

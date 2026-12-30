@@ -1,6 +1,6 @@
 [package]
-name = "fsrshd-login"
-description = "Decides who may log in to an fsrsh server, and starts their sessions."
+name = "yond-login"
+description = "Decides who may log in to a yon server, and starts their sessions."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,8 +15,8 @@ all = { level = "warn", priority = -1 }
 
 [dependencies]
 anyhow = "1"
-fsrsh-local = { path = "../local" }
-fsrsh-wire = { path = "../wire", default-features = false }
+yon-local = { path = "../local" }
+yon-wire = { path = "../wire", default-features = false }
 getrandom = { version = "0.3", features = ["std"] }
 lexopt = "0.3"
 libc = "0.2"

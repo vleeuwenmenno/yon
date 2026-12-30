@@ -3,7 +3,7 @@
 
 mod common;
 use common::{Random, Session};
-use fsrsh_screen::{Program, Terminal};
+use yon_screen::{Program, Terminal};
 
 /// Output a program might produce, including nonsense.
 fn some_output(random: &mut Random) -> Vec<u8> {
