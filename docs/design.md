@@ -1,0 +1,204 @@
+# Design
+
+Planned, except for what the [demo](../poc/demo/README.md) shows. Evidence is in [research.md](research.md), messages are in [protocol.md](protocol.md), and the order of work is in [plan.md](plan.md).
+
+## The idea
+
+```
+ server                                                client
+ program → PTY → screen model ── screen updates ──→ screen model → your terminal
+                     ↑                                   │
+                     └────────── keystrokes ─────────────┘
+```
+
+The server runs a terminal emulator with no display. Programs draw into it at any speed they like. The client reports the last screen it received, and the server sends the difference between that screen and the current one.
+
+Three things follow:
+
+- **Redrawing is free.** Repainting identical cells produces no difference, so nothing is sent.
+- **Loss does not stall.** Each update builds on a screen the client confirmed. A lost update is replaced by a newer one, not resent.
+- **Slow links skip.** The server sends as often as the link allows, always from the newest screen.
+
+Mosh proved this design in 2012, and already meets most of the bandwidth goal. fsrsh exists to add what mosh lacks: **typing that stays instant when commands follow each other**, **connecting in half a second instead of four**, **proper scrollback** and **live bandwidth stats**. It is not expected to use noticeably less bandwidth than mosh.
+
+## Settled
+
+- **Build our own** instead of extending mosh or koh. koh is closest, but differs in transport, login and encryption ([comparison](research.md#koh)).
+- **Rust**, for memory safety in code that faces the network, and for its QUIC (`quinn`) and TLS (`rustls`) libraries.
+- **A systemd service with its own login**, not a helper started through SSH. Reasons and price under [Security](#security).
+- **QUIC**, through `quinn`. The [experiment](research.md#transport-experiment) met our needs for connecting, encryption, idle cost and outages.
+- **`alacritty_terminal`** as the terminal emulator. It displayed a real Claude Code session correctly, agreed with `libghostty-vt` in [our test](research.md#terminal-libraries), is memory-safe Rust, and builds with `cargo` alone, which makes distribution packages much easier.
+- **Scrollback in the terminal's own history**, not in a separate viewer. See [Scrollback](#scrollback).
+- **Single commands are included**, because connecting is the largest gain we measured: 0.54 s against 4.15 s ([test](research.md#one-command)). See [Single commands](#single-commands).
+- **UDP port 22** by default. It is easy to remember, and on Linux an ordinary user cannot take it over while the service is stopped. Networks that block it need another port, such as 443.
+- **No TCP fallback.** If UDP is blocked, the client says so and suggests SSH.
+- **Abandoned sessions** end after 3 days, which survives a weekend. Only the client that started a session returns to it; moving between machines is tmux's job.
+- **Linux first**, on both sides.
+- **GPL-3.0-only.** Anyone who distributes a changed version must share its source.
+
+## Transport: QUIC over UDP
+
+UDP itself is not faster: with no packet loss, TCP and UDP delivered updates equally fast in our test. UDP wins under loss, because newer data need not wait for older data.
+
+Plain QUIC streams have TCP's problem within each stream, so the kind of data decides the channel:
+
+| Data | Channel | Why |
+|---|---|---|
+| Screen updates | QUIC datagrams (unreliable) | The next update replaces a lost one |
+| Keystrokes, resize | QUIC stream (reliable) | Must arrive once and in order |
+| Scrollback, clipboard | Separate low-priority streams | Large, and must not delay the screen |
+
+**Unconfirmed screens are limited.** The client confirms each screen, and the server keeps only a few on their way: more while delay stays low, fewer when it rises. Without this, an overloaded link fills with old screens that can no longer be replaced.
+
+QUIC also provides encryption, congestion control and changing networks mid-session. The alternative is a small custom protocol like mosh's: fewer header bytes, but we would own the security-critical parts.
+
+An update larger than one packet, such as the first paint, gets a stream of its own.
+
+## The server
+
+`fsrshd` is a systemd service listening on one UDP port. It is split so that code facing the internet has no privileges:
+
+| Process | Runs as | Job |
+|---|---|---|
+| Network | An unprivileged, sandboxed user | QUIC, the handshake, checking key proofs |
+| Login | root, no network access | Independently checks the key proof, applies account rules (PAM), starts the session |
+| Session | The user logging in | Owns the program, its screen and scrollback. One per session |
+
+The login process does not take the network process's word for who is connecting. Otherwise, breaking into the network process would be enough to become any user. It also issues its own one-time challenge for the client to sign, so a hijacked network process cannot replay an old login. A hijacked network process could still interfere with sessions connected through it.
+
+Sessions live outside the service's control group, so restarting or upgrading `fsrshd` does not kill them. Clients reconnect to them by themselves.
+
+**Starting a session.** The login process runs the PAM account and session rules under the service name `fsrsh`. PAM's systemd module then gives the session its own scope, as it does for `sshd`. A small root process stays with each session to close it properly. The session process has dropped all privileges before it starts the login shell. It listens on a socket under `/run/fsrsh/` that only root and its user can open; the login process passes the connected socket to the network process after a successful login.
+
+**The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client, and `SSH_CONNECTION` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
+
+**Settings** are in `/etc/fsrsh/fsrshd.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, and session lifetime. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
+
+## Packages
+
+One package holds the client, `fsrshd` and its systemd unit. The service stays off until enabled, including on Debian, where packages normally start their services.
+
+Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
+
+## Security
+
+**Why not log in through SSH?** Mosh does, and it is safer: no new daemon, no new login code. We chose our own service because it works without SSH running, uses one fixed port, reconnects without a new login, and is managed like any other service. The price is that fsrsh becomes a security-critical program exposed to the network. That is why the server is split up, and why an external review comes before we recommend it to others.
+
+**Trusting the server.** Each server gets its own key at first start. The client shows the fingerprint of an unknown server and asks before continuing, then remembers it in `~/.config/fsrsh/known_hosts`. If the key later changes, the connection stops. The key is separate from the SSH host key, so a flaw in fsrsh does not expose the server's SSH identity.
+
+**Trusting the user.** Existing SSH keys work, directly or through `ssh-agent`, and the server reads `~/.ssh/authorized_keys`. The client signs the login process's challenge together with a value unique to this connection, so a proof cannot be reused elsewhere. The signature uses OpenSSH's `SSHSIG` format with fsrsh's own namespace, so it can never pass as an SSH login.
+
+**Which key.** A server that rejects a key costs a round trip, so the client sends up to three proofs at once. It starts with the key that worked last time. A key that needs a touch or a passphrase is used only if it is the configured one or no other key works.
+
+**Names from `~/.ssh/config` work.** The client asks `ssh -G HOST` for the address, user and key files. The SSH port is ignored. A host behind `ProxyJump` or `ProxyCommand` is refused with an explanation. Hosts can be overridden in `~/.config/fsrsh/config.toml`.
+
+Rules for sharing `authorized_keys`:
+
+- Entries can carry limits such as `command="backup"` or `from="10.0.0.0/8"`. Ignoring one would turn a backup key into a full shell.
+- Of the restrictions, `from`, `expiry-time` and `command` are enforced. Those that forbid forwarding are accepted, since fsrsh has none. Any other refuses the key.
+- Limits in `sshd_config`, such as `AllowUsers`, do not apply to fsrsh. It needs its own settings. Root login is off by default.
+
+**Post-quantum** (also called quantum-safe) covers two separate parts:
+
+| Part | Threat | Plan |
+|---|---|---|
+| Key exchange | Traffic recorded today, decrypted later | Required from the first version: X25519 + ML-KEM-768 in the QUIC handshake |
+| Identity keys | Forged identity, which needs a quantum computer during login | Ed25519 first. ML-DSA + Ed25519 next: OpenSSH has it, and so does the Rust `ssh-key` library, still in preview |
+
+**Compression** is limited to a single update at a time. This gives up some savings, but avoids history shared across updates. One leak remains: attacker-controlled text and a secret can appear in the same update. See the open questions.
+
+**Timing.** Packet timing can reveal typing rhythm. OpenSSH hides it with extra packets, which cost bandwidth. fsrsh does not hide it by default, says so in its manual, and offers a setting that does.
+
+## Typing on a slow link
+
+Europe to Japan took 266 ms per round trip in our test. A geostationary satellite takes about 600 ms. No protocol changes that, so typing must not wait for it. Two mechanisms work together.
+
+**Prediction makes it feel instant.** The server marks each screen with the last keystroke it contains. The client draws that screen, then replays every later keystroke on top. Each new screen starts from the truth again, so a wrong guess cannot linger, and typing stays instant across Enter, where mosh falls back to a full round trip ([prototype](research.md#how-typing-feels)). The server also reports when a program has turned echo off, and the client then predicts nothing. After Enter, the client guesses the next prompt from earlier ones, but only when a shell is in the foreground, and never after commands such as `sudo` that may ask for a password. The [demo](research.md#demo) does all of this. Text typed ahead of the next prompt is faint until confirmed; other guesses look normal, because they were almost never wrong. This works for typing and editing a line. It cannot work for a command's output, or where the program does not echo, such as password prompts.
+
+**An input log makes it safe.** The client numbers every keystroke and keeps it until the session process confirms it. After a lost connection it resends what is unconfirmed, and the session skips what it already has. QUIC alone is not enough: it guarantees delivery only while its connection lives.
+
+So you can type a command, press Enter, type the next one, and lose signal in between. When the link returns, everything runs once, in order, and the screen jumps to the newest state.
+
+Limits:
+
+- If the server reboots, the session is gone. The client then says how many keystrokes were not delivered, and shows them only if asked, since they may include a password.
+- Keys typed ahead go to whatever program is running when they arrive, exactly as in SSH.
+- Programs can be slow to read. Input waits in the session process, because the kernel's own terminal buffer is small and would drop the excess.
+- The log has a size limit. When it is full, the client refuses more input visibly instead of dropping it.
+
+## Typing before the connection is ready
+
+With SSH you can type a command while it is still connecting, and it runs once the shell appears. That is a side effect: the local terminal holds the text until `ssh` starts reading it. fsrsh makes it a feature.
+
+- **Typing works from the first moment.** `fsrsh` reads the keyboard as soon as it starts, and the text goes into the same input log as everything else.
+- **Nothing is sent until the server has proved its key** and the login is under way.
+- **If the connection fails, the text is dropped, and fsrsh says so.** With SSH, it falls through to the local shell and runs on your own machine ([test](research.md#connecting)).
+- **Early text never answers a question.** If fsrsh has to ask about a fingerprint or a key passphrase, text typed before the question is kept for the shell, not used as the answer.
+- **Early text is visible.** The client cannot know that a password prompt is coming. Do not type a `sudo` password ahead.
+
+**Connecting should take about two round trips.** SSH took about twelve in our test. An [experiment](research.md#transport-experiment) to a real server in Japan took 0.53 s, against 3.14 s for SSH. In QUIC, the first round trip agrees on keys, proves the server's identity and delivers the login challenge. The client answers with its key proof and everything typed so far. The second round trip brings back the first screen. This needs no replayable early data.
+
+Post-quantum keys add to that on very slow links: ML-KEM-768 alone is about 2.3 KB, which takes 0.3 seconds at 64 kbit/s and about 2 seconds at 9.6 kbit/s.
+
+## Scrollback
+
+Lines that scroll off the server's screen are numbered and sent in order on a low-priority stream, so they never delay the screen or typing. The client adds them to the local terminal's own history ([tested](research.md#scrollback)), where the mouse wheel, search and copying work as usual.
+
+- **History can only grow at the end.** Terminals offer no way to insert older lines above existing ones, so lines are always sent in order, never "older ones later on request".
+- **Huge output is cut.** If a command prints more than the link can carry, the server keeps the newest lines up to a limit, and history shows how many were skipped.
+- **Reconnecting** continues from the last line the client confirmed.
+- **Full-screen programs** such as vim, and Claude Code in full-screen mode, keep their own history, exactly as over SSH. Scrolling inside them still takes a round trip.
+
+## Single commands
+
+`fsrsh HOST COMMAND` runs a command without a terminal, with separate output and error streams and the command's exit status, so it works in scripts and pipes. Unlike SSH, it survives a lost connection.
+
+Two round trips are the minimum for a new connection, because keystrokes and commands are never sent as replayable early data. To get to one, the client keeps a connection open in the background for 10 minutes after its last use. While it is open, any program running as you on your machine can use it without your key's passphrase, as with SSH's `ControlPersist`. It can be turned off.
+
+## Character widths
+
+The server's emulator and your terminal can disagree on how wide a character is, for example for flag emoji. The client therefore places text at explicit positions, so a disagreement cannot shift the rest of the line.
+
+**Same screen, not a new one.** A session continues in the user's terminal below what is already there, as SSH does. It never switches to a separate full screen the way mosh and tmux do, unless the program inside asks for one.
+
+## Idle sessions
+
+When nothing changes, only a keep-alive is sent. Its interval is set by routers, which forget quiet UDP connections: RFC 9000 suggests 30 seconds. We start at 25. That measured 8.4 B/s, or about 30 KB per hour.
+
+SSH sends nothing at all when idle. It cannot notice a dead link either.
+
+## Measuring
+
+Each client opens a Unix socket in `$XDG_RUNTIME_DIR/fsrsh/`. `fsrsh stat` connects to it and shows, live:
+
+- bytes and packets per second, each way, split into screen, input, keep-alive and overhead
+- round-trip time, loss, and age of the screen being shown
+- bytes the program wrote compared with bytes sent
+
+The same socket offers line-delimited JSON, so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check fsrsh's own accounting.
+
+## Budgets
+
+Targets, not results. Measured at 266 ms round trip on a 200×50 terminal, after the first second.
+
+| Workload | SSH today | mosh today | fsrsh target |
+|---|---|---|---|
+| Full repaint at 60 fps | 697 KB/s | 1.51 KB/s | ≤ 1.5 KB/s |
+| btop | 16.4 KB/s | 1.16 KB/s | ≤ 1.2 KB/s |
+| Shell output while typing | 0.94 KB/s | 1.08 KB/s | ≤ 0.9 KB/s |
+| Paging in vim | 7.85 KB/s | 3.11 KB/s | ≤ 3.1 KB/s |
+| Idle | 0 | 0.05 KB/s | ≤ 0.01 KB/s |
+| Update age, 2% loss, p99 | not measured | not measured | ≤ one-way delay + 100 ms |
+| Connect to first screen, known server | 3.4 s | 3.9 s | ≤ 0.8 s |
+| Single command, new connection | 3.1 s | – | ≤ 0.7 s |
+| Single command, open connection | 0.27 s | – | ≤ 0.35 s |
+| Keystroke shown, typing in one go | 277 ms | 0 ms | ≤ 20 ms |
+| Keystroke shown, commands in a row | 276 ms | 369 ms | ≤ 20 ms |
+| Ctrl-C during endless output, 1 Mbit/s | 8.6 s | 0.4 s | ≤ 0.6 s |
+| Keystrokes lost or repeated, satellite profile with outage | – | not measured | 0 |
+
+## Open questions
+
+Nothing on this list blocks writing code.
+
+1. **Secrets and compression.** Is padding updates to fixed sizes enough, and what does it cost?
