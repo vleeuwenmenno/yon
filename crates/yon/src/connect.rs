@@ -66,7 +66,8 @@ pub enum Event {
     /// The connection is gone; another is on its way.
     Down(u64),
     Update(u64, Vec<u8>),
-    Lines(u64, Batch),
+    /// Scrollback, and how many bytes it took.
+    Lines(u64, Batch, u64),
     Message(u64, ToClient),
     /// It will not work.
     Failed(anyhow::Error),
@@ -505,7 +506,7 @@ async fn read_stream(mut stream: RecvStream, number: u64, events: mpsc::Sender<E
             Event::Update(number, update)
         } else {
             let Ok(batch) = Batch::decode(&bytes) else { return };
-            Event::Lines(number, batch)
+            Event::Lines(number, batch, bytes.len() as u64)
         };
         if events.send(event).await.is_err() {
             return;

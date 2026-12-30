@@ -196,6 +196,8 @@ pub struct InTerminal {
     /// Nothing more will be shown.
     silent: bool,
     exit_told: bool,
+    /// Bytes the program printed.
+    printed: u64,
     abandoned: Duration,
 }
 
@@ -235,6 +237,7 @@ impl InTerminal {
             ended: None,
             silent: false,
             exit_told: false,
+            printed: 0,
             abandoned,
         })
     }
@@ -268,6 +271,7 @@ impl InTerminal {
                 }
                 Woken::Output(0) => self.silent = true,
                 Woken::Output(read) => {
+                    self.printed += read as u64;
                     let events = self.terminal.write(&buffer[..read]);
                     self.handle_events(events);
                     self.input.shown_after = self.input.given;
@@ -324,6 +328,9 @@ impl InTerminal {
                         self.terminal.history().confirm(client.lines_have);
                     }
                     ToServer::Close => return false,
+                    ToServer::HowMuch => {
+                        let _ = client.link.messages.try_send(ToClient::Printed(self.printed));
+                    }
                     ToServer::Login(_) | ToServer::InputEnd(_) | ToServer::HaveOutput(_) => {}
                 }
             }

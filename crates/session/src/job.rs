@@ -190,7 +190,7 @@ impl Job {
                 ToServer::InputEnd(at) => self.input.end = Some(at),
                 ToServer::HaveOutput(positions) => self.confirm(positions),
                 ToServer::Close => return false,
-                ToServer::Login(_) | ToServer::Resize { .. } | ToServer::HaveLines(_) => {}
+                ToServer::Login(_) | ToServer::Resize { .. } | ToServer::HaveLines(_) | ToServer::HowMuch => {}
             },
             Command::Detach(_) | Command::Message(..) | Command::Confirm(..) => {}
         }

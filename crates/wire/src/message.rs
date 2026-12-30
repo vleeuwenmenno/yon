@@ -53,6 +53,8 @@ pub enum ToServer {
     HaveLines(u64),
     /// The user is done; end the session.
     Close,
+    /// Someone looks at the statistics and wants to know how much the program printed.
+    HowMuch,
 }
 
 /// Who the client is and what it wants.
@@ -152,6 +154,8 @@ pub enum ToClient {
     HaveInput(u64),
     /// The program has ended with this status, and everything it showed has arrived.
     Exit(i32),
+    /// Bytes that the program printed so far.
+    Printed(u64),
 }
 
 /// A message ready to send.

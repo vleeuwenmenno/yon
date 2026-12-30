@@ -558,7 +558,7 @@ async fn there_is_no_connection_without_post_quantum() {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Anyone))
             .with_no_client_auth();
-        tls.alpn_protocols = vec![b"yon/1".to_vec()];
+        tls.alpn_protocols = vec![b"yon/2".to_vec()];
         let config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap()));
         let endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
         let result = endpoint.connect_with(config, server.address, SERVER_NAME).unwrap().await;

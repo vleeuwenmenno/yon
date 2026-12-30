@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Name of this version of the protocol.
-const PROTOCOL: &[u8] = b"yon/1";
+const PROTOCOL: &[u8] = b"yon/2";
 /// Sent instead of the real name, which anyone on the way could read.
 pub const SERVER_NAME: &str = "yon";
 /// Routers forget a quiet UDP connection after 30 seconds or more.

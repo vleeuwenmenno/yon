@@ -23,6 +23,8 @@ const STALLED_AGAIN: Duration = Duration::from_secs(5);
 /// Most time spent telling the server that we leave.
 const GOODBYE: Duration = Duration::from_secs(1);
 const CTRL_C: u8 = 3;
+/// How often to ask the server how much the program printed.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
 
 /// A question to the user, and the answer so far.
 struct Question {
@@ -51,6 +53,8 @@ struct Ui {
     traffic: Traffic,
     started: Instant,
     first_screen: Option<Duration>,
+    /// When the connection in use was ready.
+    connected_at: Option<Instant>,
     /// Whether the server may have something that was typed.
     sent: bool,
     /// Text typed before the first screen was shown in a place we could not know. Its end, and
@@ -94,6 +98,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let mut hung_up = signal(SignalKind::hangup())?;
     let mut tick = tokio::time::interval(TICK);
     let (mut last_stall, mut pulse) = (Instant::now(), Pulse::new());
+    let mut last_question = started;
     let mut end = ui.typed(early);
 
     while end.is_none() {
@@ -123,6 +128,11 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 ui.traffic.count(ui.link.as_ref());
                 if let Some(offer) = &offer {
                     offer.update(&ui.stats());
+                    // Only while someone looks, because the answer costs a packet.
+                    if offer.is_watched() && last_question.elapsed() > ASK_AGAIN && let Some((_, link)) = &ui.link {
+                        last_question = now;
+                        let _ = link.to_server.send(ToServer::HowMuch);
+                    }
                 }
                 // A program that does not read may leave keys waiting; that is no reason to reconnect.
                 let silence = pulse.silence(ui.link.as_ref().map(|(_, l)| l), ui.waiting() > Duration::ZERO);
@@ -197,6 +207,7 @@ impl Ui {
             traffic: Traffic::default(),
             started,
             first_screen: None,
+            connected_at: None,
             sent: false,
             early: None,
             early_guesses: Counters::default(),
@@ -235,6 +246,7 @@ impl Ui {
             self.predictor.paused(now);
         }
         self.log.bytes.extend(&keys);
+        self.traffic.typed += keys.len() as u64;
         self.send_input();
         None
     }
@@ -289,6 +301,8 @@ impl Ui {
             }
             Event::Refused => self.sent = false,
             Event::Ready => {
+                self.traffic.connections += 1;
+                self.connected_at = Some(Instant::now());
                 self.status = None;
                 self.log.ready();
                 self.send_input();
@@ -298,7 +312,7 @@ impl Ui {
                 self.link = None;
                 self.down = Some(Instant::now());
             }
-            Event::Update(number, update) if current == Some(number) => match self.receiver.receive(&update) {
+            Event::Update(number, update) if current == Some(number) => match self.count_update(&update).receive(&update) {
                 Ok(new) => {
                     if let Some(new) = new {
                         self.predictor.confirmed(&self.screen, &new);
@@ -318,7 +332,8 @@ impl Ui {
                 }
                 Err(e) => return Some(End::Failed(e.into())),
             },
-            Event::Lines(number, batch) if current == Some(number) => {
+            Event::Lines(number, batch, size) if current == Some(number) => {
+                self.traffic.history += size;
                 self.painter.add_lines(&batch);
                 if let Some((_, link)) = &self.link {
                     let _ = link.to_server.send(ToServer::HaveLines(self.painter.lines_received()));
@@ -327,6 +342,7 @@ impl Ui {
             Event::Message(number, message) if current == Some(number) => match message {
                 ToClient::Title(title) => self.painter.title(&title),
                 ToClient::Bell => self.painter.bell(),
+                ToClient::Printed(count) => self.traffic.printed = Some(count),
                 ToClient::Clipboard(text) => self.painter.clipboard(&base64(text.as_bytes())),
                 ToClient::Exit(code) => {
                     self.log.bytes.clear(); // the program is gone; what it did not read is lost, as in SSH
@@ -403,22 +419,45 @@ impl Ui {
         self.flush();
     }
 
+    fn count_update(&mut self, update: &[u8]) -> &mut Receiver {
+        self.traffic.screens += 1;
+        self.traffic.screen += update.len() as u64;
+        &mut self.receiver
+    }
+
     fn stats(&self) -> Stats {
-        let connection = self.link.as_ref().map(|(_, link)| link.connection.stats());
         let counters = self.predictor.counters();
         let mut delays: Vec<Duration> = self.predictor.delays().collect();
         delays.sort_unstable();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let delay = |part: usize| delays.get(delays.len() * part / 100).map_or(0.0, |d| ms(*d));
+        let traffic = &self.traffic;
         Stats {
             host: self.name.clone(),
+            address: self.link.as_ref().map_or(String::new(), |(_, link)| link.connection.remote_address().to_string()),
             seconds: self.started.elapsed().as_secs(),
-            sent: self.traffic.sent.total,
-            received: self.traffic.received.total,
-            sent_per_second: self.traffic.sent.rate,
-            received_per_second: self.traffic.received.rate,
-            packets: self.traffic.packets.total,
-            lost_packets: self.traffic.lost.total,
-            round_trip_ms: connection.map_or(0.0, |c| c.path.rtt.as_secs_f64() * 1000.0),
-            key_ms: delays.get(delays.len() / 2).map_or(0.0, |d| d.as_secs_f64() * 1000.0),
+            first_screen_ms: self.first_screen.map_or(0.0, ms),
+            connections: traffic.connections,
+            connected_seconds: self.connected_at.filter(|_| self.link.is_some()).map_or(0, |at| at.elapsed().as_secs()),
+            sent: traffic.sent.total,
+            received: traffic.received.total,
+            sent_per_second: traffic.sent.rate,
+            received_per_second: traffic.received.rate,
+            sent_history: traffic.minute.iter().map(|(sent, _)| *sent).collect(),
+            received_history: traffic.minute.iter().map(|(_, received)| *received).collect(),
+            typed: traffic.typed,
+            screens: traffic.screens,
+            screen_bytes: traffic.screen,
+            history_bytes: traffic.history,
+            printed: traffic.printed,
+            packets: traffic.packets.total,
+            lost_packets: traffic.lost.total,
+            packets_received: traffic.packets_received.total,
+            round_trip_ms: ms(traffic.round_trip),
+            round_trip_min_ms: ms(traffic.fastest.unwrap_or_default()),
+            round_trip_max_ms: ms(traffic.slowest),
+            key_ms: delay(50),
+            key_p95_ms: delay(95),
             waiting_ms: self.waiting().as_millis() as u64,
             guessed: counters.guessed - self.early_guesses.guessed,
             guessed_wrong: counters.wrong - self.early_guesses.wrong,

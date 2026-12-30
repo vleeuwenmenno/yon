@@ -19,7 +19,7 @@ const HELP: &str = "\
 A remote terminal for slow and unreliable links.
 
 usage: yon [OPTIONS] [USER@]HOST [COMMAND...]
-       yon stat [--json]           live numbers of running sessions
+       yon stat [-v|--json]        live numbers of running sessions; -v shows much more
 
   -p, --port PORT    UDP port of yond (444 unless set)
   -l, --login USER   account on the server
@@ -35,7 +35,7 @@ Inside a session, Enter ~ . leaves at once. Like ssh, yon ends with the status o
 enum Task {
     Terminal(Options, ui::Options),
     Command(Options, command::Options),
-    Stat { json: bool },
+    Stat(stats::Format),
     Print(String),
 }
 
@@ -53,7 +53,7 @@ fn main() {
 fn run() -> Result<i32> {
     match task()? {
         Task::Print(text) => println!("{text}"),
-        Task::Stat { json } => stats::show(json)?,
+        Task::Stat(format) => stats::show(format)?,
         Task::Terminal(options, ui) => return connect(options, |target| ui::run(target, ui)),
         Task::Command(options, command) => return connect(options, |target| command::run(target, command)),
     }
@@ -71,7 +71,7 @@ fn connect<F: Future<Output = Result<i32>>>(options: Options, run: impl FnOnce(T
 fn task() -> Result<Task> {
     use lexopt::prelude::*;
     let mut options = Options::default();
-    let (mut predict, mut summary, mut json) = (true, false, false);
+    let (mut predict, mut summary, mut format) = (true, false, stats::Format::Table);
     let (mut terminal, mut input) = (false, true);
     let (mut host, mut words) = (None::<String>, Vec::new());
     let mut parser = lexopt::Parser::from_env();
@@ -82,7 +82,8 @@ fn task() -> Result<Task> {
             Short('i') | Long("key") => options.key = Some(parser.value()?.into()),
             Long("no-predict") => predict = false,
             Long("stats") => summary = true,
-            Long("json") => json = true,
+            Long("json") => format = stats::Format::Json,
+            Short('v') | Long("verbose") => format = stats::Format::Detailed,
             Short('t') => terminal = true,
             Short('n') => input = false,
             Short('h') | Long("help") => return Ok(Task::Print(HELP.into())),
@@ -100,7 +101,7 @@ fn task() -> Result<Task> {
     }
     match host.as_deref() {
         None => Ok(Task::Print(HELP.into())),
-        Some("stat") => Ok(Task::Stat { json }),
+        Some("stat") => Ok(Task::Stat(format)),
         Some(host) => {
             // The last @, because user names can contain one.
             match host.rsplit_once('@') {
