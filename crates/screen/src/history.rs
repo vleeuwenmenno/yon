@@ -1,6 +1,8 @@
 //! Scrollback on its way to the client.
 
-use crate::update::Line;
+use crate::codec::{self, DecodeError};
+use crate::update::{Line, MAX_COUNT};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// Lines that scrolled off the screen, numbered from the start of the session. Holds the newest
@@ -13,7 +15,7 @@ pub struct History {
 }
 
 /// Consecutive lines for the client.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Batch {
     /// Number of the first line in `lines`.
     pub first: u64,
@@ -21,6 +23,23 @@ pub struct Batch {
     pub skipped: u64,
     /// The lines.
     pub lines: Vec<Line>,
+}
+
+impl Batch {
+    /// As bytes for the network.
+    pub fn encode(&self) -> Vec<u8> {
+        codec::encode(self)
+    }
+
+    /// Reads bytes from the network, trusting nothing in them.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let batch: Self = codec::decode(bytes)?;
+        if batch.first > MAX_COUNT || batch.skipped > batch.first {
+            return Err(DecodeError("impossible line number"));
+        }
+        batch.lines.iter().try_for_each(Line::check)?;
+        Ok(batch)
+    }
 }
 
 impl History {

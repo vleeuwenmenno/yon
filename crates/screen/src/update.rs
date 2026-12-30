@@ -12,7 +12,7 @@ pub(crate) const MAX_LINK: usize = 2048;
 pub(crate) const MAX_MARKS: usize = 64;
 
 /// No session gets this far, and adding to it cannot overflow.
-const MAX_COUNT: u64 = 1 << 62;
+pub(crate) const MAX_COUNT: u64 = 1 << 62;
 
 /// Neighbouring cells that look the same.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

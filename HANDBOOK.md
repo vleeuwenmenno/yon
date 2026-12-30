@@ -44,6 +44,8 @@ Report the median, p95 and p99. A median hides exactly the stalls this project i
 cargo test --release                                   # everything; also replays your recordings if there are any
 SEEDS=60000 cargo test --release --test bad_link       # the same with many more random programs, about 3 minutes
 cd crates/screen && cargo fuzz run program_output      # or server_updates; needs cargo-fuzz and nightly Rust
+python3 tests/same_terminal.py                         # leaves the same terminal behind as running directly; needs tmux
+cd poc/out && ../feel.sh fsrsh cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
 ```
 
 ## Decisions

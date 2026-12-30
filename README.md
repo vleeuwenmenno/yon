@@ -4,11 +4,11 @@
 
 **Fast Secure Remote Shell**: a remote terminal for bad connections.
 
-> **Status: being built.** There is nothing to install yet; [docs/plan.md](docs/plan.md) shows how far it is. To get an idea, there is a [demo](poc/demo/README.md) you can try over your existing SSH login.
+> **Status: being built.** Terminals work, for one account at a time and without root: see [Try it](#try-it). There are no packages, no system service and no single commands yet; [docs/plan.md](docs/plan.md) shows how far it is. Nobody outside the project has reviewed its security, so use it only on a private network or VPN.
 
 SSH forwards every byte a program prints. A full-screen program that repaints 60 times a second costs about 700 KB/s over SSH, even when almost nothing on screen changes. When a packet is lost, everything behind it waits.
 
-fsrsh will keep a copy of the screen on both ends and send only the difference. If the link is slow, it skips straight to the newest screen instead of working through a backlog.
+fsrsh keeps a copy of the screen on both ends and sends only the difference. If the link is slow, it skips straight to the newest screen instead of working through a backlog.
 
 ## Goals
 
@@ -31,27 +31,45 @@ fsrsh will keep a copy of the screen on both ends and send only the difference. 
 - Replacing tmux. No panes, no windows.
 - Beating the speed of light. fsrsh can hide round-trip time by predicting keystrokes; it cannot reduce it.
 
-## Planned use
+## Try it
+
+Needs Rust on the machine where you build, and Linux on both sides.
 
 ```sh
-# on the server, after installing the package
-sudo systemctl enable --now fsrshd
+cargo build --release      # makes target/release/fsrsh and target/release/fsrshd
+
+# on the server, as yourself; ADDRESS is its VPN address
+systemd-run --user --unit fsrshd ~/.local/bin/fsrshd --user --listen ADDRESS
+journalctl --user -u fsrshd          # shows the fingerprint of its key
 
 # on your machine
-fsrsh myserver          # connect with your existing SSH key
-fsrsh myserver uptime   # run one command
-fsrsh stat              # live bandwidth and latency of running sessions
+fsrsh -p 4440 myserver               # a name from ~/.ssh/config works
+fsrsh stat                           # live bandwidth and latency of running sessions
 ```
 
-The first connection to a server asks before trusting it:
+It uses your existing SSH keys and agent, and the server's `~/.ssh/authorized_keys`. The first time, it asks:
 
 ```
-The server 'myserver' is not known.
-Its ED25519 key fingerprint is SHA256:…
-Continue connecting (yes/no)?
+myserver ([10.0.0.7]:4440) is not known yet. Its key is
+  SHA256:…
+Compare it with the key fsrshd shows on the server when it starts.
+Is it the same, and do you want to go on? (yes/no)
 ```
 
-Packages are planned for Arch Linux first, then Debian and Fedora.
+Enter `~.` leaves at once and ends the session. Restarting `fsrshd` also ends its sessions; that changes with the system service. To keep it running after you log out, run `loginctl enable-linger`.
+
+Settings are optional, in `~/.config/fsrsh/config.toml`:
+
+```toml
+port = 4440                 # for every server
+
+[hosts.myserver]            # what differs from ~/.ssh/config
+address = "10.0.0.7"
+user = "me"
+key = "~/.ssh/id_ed25519"
+```
+
+**Planned:** `sudo systemctl enable --now fsrshd` for all accounts on port 444, `fsrsh myserver uptime` for one command, and packages for Arch Linux first, then Debian and Fedora.
 
 ## Documents
 

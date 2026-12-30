@@ -11,6 +11,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+fsrsh-wire = { path = "../../wire" }
 fsrsh-screen = { path = ".." }
 libfuzzer-sys = "0.4"
 
@@ -25,3 +26,10 @@ name = "server_updates"
 path = "fuzz_targets/server_updates.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "messages"
+path = "fuzz_targets/messages.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,23 @@
+[package]
+name = "fsrsh-wire"
+description = "What an fsrsh client and server say to each other: messages, login proofs and QUIC setup."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs = "1"
+postcard = { version = "1", features = ["use-std"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+ssh-encoding = { version = "0.2", features = ["std"] }
+ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519", "p256"] }
+tokio = { version = "1", features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

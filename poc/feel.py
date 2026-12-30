@@ -2,7 +2,7 @@
 Run inside shaped.sh from poc/out after `run.sh wire` made the keys. usage: feel.py TOOL PROGRAM KOH_BINARY"""
 import sys,os,pty,time,select,random,re,subprocess,tempfile,struct,fcntl,termios,shutil,signal
 import pyte
-tool,prog,koh=sys.argv[1:4]; O=os.getcwd(); W,H=200,50; tmp=tempfile.mkdtemp(prefix='feel.',dir='/tmp')
+tool,prog,koh=sys.argv[1:4]; ours=tool.startswith(('demo','fsrsh')); O=os.getcwd(); W,H=200,50; tmp=tempfile.mkdtemp(prefix='feel.',dir='/tmp')
 env={k:v for k,v in os.environ.items() if not re.match('CLAUDE(CODE|_CODE_|_PID|_AGENT|_CONFIG)',k)}
 env.update(TERM='xterm-256color',LC_ALL='C.UTF-8',KOH_CONFIG_DIR=tmp+'/koh',XDG_RUNTIME_DIR=tmp)
 os.mkdir(tmp+'/d'); [open(f'{tmp}/d/q{i:02}marine','w') for i in range(15)]; open(tmp+'/text','w').write(''.join(f'{i} some text here\n' for i in range(12)))
@@ -18,12 +18,12 @@ cmd,marker={'shell':(f'exec bash --noprofile --rcfile {tmp}/rc -i','READY$'),'fl
  'nano':('exec nano --ignorercfiles','GNU nano'),
  'nanomid':(f'exec nano --ignorercfiles {tmp}/text','GNU nano'),
  'vimlines':('exec vim -u NONE -N -n -c "set autoindent number"','~'),
- 'vim':('exec vim -u NONE -N -n '+('' if tool.startswith('demo') else '-c "set t_RV= t_u7=" ')+('' if tool.startswith('demo') else '-c startinsert'),'~' if tool.startswith('demo') else '-- INSERT --'),
+ 'vim':('exec vim -u NONE -N -n '+('' if ours else '-c "set t_RV= t_u7=" ')+('' if ours else '-c startinsert'),'~' if ours else '-- INSERT --'),
  'claude':(f'cd {os.path.dirname(os.path.dirname(O))}; exec claude --safe-mode --strict-mcp-config --tools ""','❯')}[prog.replace('fishenter','fishtab')]
 open(tmp+'/p','w').write('#!/bin/bash\n'+cmd+'\n'); os.chmod(tmp+'/p',0o755); procs=[]
 def bg(a,**k): p=subprocess.Popen(a,env={**env,**k},stdout=subprocess.DEVNULL,stderr=open(tmp+'/err','a'),start_new_session=True); procs.append(p); return p
 sshopt=['-F','none','-p','2222','-i',f'{O}/k','-o','StrictHostKeyChecking=no','-o',f'UserKnownHostsFile={tmp}/kh','-o','LogLevel=ERROR']
-if tool!='koh': bg([shutil.which('sshd'),'-D','-e','-f','sshd.conf'],LD_PRELOAD=O+'/shim.so'); time.sleep(1)
+if tool!='koh' and not tool.startswith('fsrsh'): bg([shutil.which('sshd'),'-D','-e','-f','sshd.conf'],LD_PRELOAD=O+'/shim.so'); time.sleep(1)
 if tool in('ssh','ssh-tuned','ssh-warm'):
     if tool!='ssh': sshopt+=['-o','ObscureKeystrokeTiming=no','-o','Ciphers=aes128-gcm@openssh.com','-o','GSSAPIAuthentication=no']
     if tool=='ssh-warm': sshopt+=['-o',f'ControlPath={tmp}/m']; bg(['ssh',*sshopt,'-o','ControlMaster=yes','-N','127.0.0.1']); time.sleep(12)
@@ -31,6 +31,11 @@ if tool in('ssh','ssh-tuned','ssh-warm'):
 elif tool.startswith('mosh'): argv=['mosh',*({'mosh-always':['--predict=always'],'mosh-exp':['--predict=experimental']}.get(tool,[])),'--experimental-remote-ip=local','--ssh=ssh '+' '.join(sshopt),'-p','60001','127.0.0.1','--',tmp+'/p']
 elif tool.startswith('demo'):
     argv=[os.path.dirname(O)+'/demo/target/release/fsrsh-demo',*(['--no-predict'] if tool=='demo-np' else []),'--addr','127.0.0.1','--ssh','ssh '+' '.join(sshopt),'127.0.0.1','--',tmp+'/p']
+elif tool.startswith('fsrsh'):
+    root=os.path.dirname(os.path.dirname(O)); env.pop('SSH_AUTH_SOCK',None); env.update(HOME=tmp,XDG_CONFIG_HOME=tmp+'/c',XDG_STATE_HOME=tmp+'/s'); shutil.copy(O+'/ak',tmp+'/ak'); os.chmod(tmp+'/ak',0o600)
+    os.mkdir(tmp+'/bin'); open(tmp+'/bin/ssh','w').write('#!/bin/sh\necho hostname 127.0.0.1; echo user $USER\n'); os.chmod(tmp+'/bin/ssh',0o755); env['PATH']=tmp+'/bin:'+env['PATH']   # the sandbox cannot read the real settings
+    bg([root+'/target/release/fsrshd','--user','--listen','127.0.0.1:47433','--authorized-keys',tmp+'/ak']); time.sleep(.5)
+    argv=[root+'/target/release/fsrsh','--stats','-p','47433','-i',O+'/k',*(['--no-predict'] if tool=='fsrsh-np' else []),'127.0.0.1']
 elif tool=='koh':
     ids=[subprocess.run([koh,'id',*x],env=env,capture_output=True,text=True).stdout.split()[-1] for x in ([],['server'])]
     open(tmp+'/koh/clients','w').write(f'me {ids[0]}\n'); open(tmp+'/koh/servers','w').write(f'box {ids[1]} direct=127.0.0.1:4500\n')
@@ -47,16 +52,19 @@ def pump(until,test):
             try: d=os.read(fd,65536)
             except OSError: return None
             if prog=='claude' and b'\x1b[c' in d: os.write(fd,b'\x1b[?62;22c')
-            if tool.startswith('demo') and b'\x1b[6n' in d: os.write(fd,b'\x1b[%d;1R'%(sc.cursor.y+1))
+            if ours and b'\x1b[6n' in d: os.write(fd,b'\x1b[%d;1R'%(sc.cursor.y+1))
             st.feed(re.sub(rb'\x1b\[(?:[>?<=][\d;]*[mu]|[\d:;]*:[\d:;]*m)|\x1b\[>[\d;]*q',b'',d))
             if test(): return time.monotonic()
     return None
 name=f'{tool:10}{prog:7}'
 try:
+    if tool.startswith('fsrsh'):   # it has no commands yet: accept the server's key, and start the program from the shell
+        says=lambda *w: lambda: any(x in l for l in sc.display for x in w)
+        if pump(t0+30,says('(yes/no)')): os.write(fd,b'yes\r'); t0=time.monotonic(); pump(t0+30,says('> ','$ ','# ')); pump(time.monotonic()+1,lambda:False); os.write(fd,f'exec {tmp}/p\r'.encode())
     r=pump(t0+60,lambda: any(marker in l for l in sc.display)); 
     if r is None: print(name,'never became ready:',' | '.join(l.strip()[:90] for l in sc.display if l.strip())[:300],open(tmp+'/err').read()[-300:]); sys.exit()
     pump(time.monotonic()+4,lambda:False)
-    if prog=='vimlines' or prog=='vim' and tool.startswith('demo'): os.write(fd,b'i'); pump(time.monotonic()+3,lambda:False)
+    if prog=='vimlines' or prog=='vim' and ours: os.write(fd,b'i'); pump(time.monotonic()+3,lambda:False)
     if prog=='flood':
         os.write(fd,b'seq 1 1000000000\r'); pump(time.monotonic()+5,lambda:False); a=wire(); t=time.monotonic(); os.write(fd,b'\x03')
         def back(): 

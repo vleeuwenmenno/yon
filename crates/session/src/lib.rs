@@ -1,0 +1,445 @@
+//! One session on the server: it owns the program, its screen and its scrollback, and outlives
+//! any single connection.
+//!
+//! It talks to the process that holds the connection through channels, and knows nothing about
+//! the network.
+
+mod pty;
+
+pub use pty::Account;
+
+use fsrsh_screen::{Event, Program, Screen, Sender, Terminal};
+use fsrsh_wire::message::{MAX_WAITING_INPUT, Start, ToClient, ToServer};
+use pty::Pty;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::process::Child;
+use tokio::sync::mpsc;
+
+/// A session nobody returns to ends after this. It survives a weekend.
+const ABANDONED: Duration = Duration::from_secs(3 * 24 * 3600);
+/// Kept after the client was told that the program ended, in case that never arrived.
+const AFTER_EXIT: Duration = Duration::from_secs(600);
+/// If the last screen does not get through in this time, tell the exit status anyway.
+const LAST_SCREEN: Duration = Duration::from_secs(10);
+/// A program that shows what is typed does so within this time.
+const ECHO: Duration = Duration::from_millis(50);
+/// Text typed while connecting waits this long for a shell that reads keys. Given earlier, the
+/// text would be shown twice: by the kernel, and again by the shell.
+const PROMPT: Duration = Duration::from_millis(1500);
+/// After Enter, the line break comes first and the prompt a moment later. Wait this long after
+/// the last output to show them together.
+const AFTER_ENTER: Duration = Duration::from_millis(5);
+/// Programs left behind may keep the terminal open. Output this long after the shell ended is the
+/// last.
+const LAST_OUTPUT: Duration = Duration::from_millis(50);
+/// Output of one moment often comes in several pieces.
+const PIECES: Duration = Duration::from_millis(2);
+/// How often to look whether echo or the foreground program changed: just after something
+/// happened, and otherwise.
+const LOOK_BUSY: Duration = Duration::from_millis(10);
+const LOOK_IDLE: Duration = Duration::from_millis(500);
+const BUSY: Duration = Duration::from_millis(100);
+/// When to try again if a channel to the client is full.
+const FULL: Duration = Duration::from_millis(20);
+/// Scrollback sent at once, and sent without being confirmed.
+const LINES_AT_ONCE: usize = 100;
+const LINES_AHEAD: u64 = 400;
+
+/// What a session is told.
+pub enum Command {
+    /// A client arrived, and replaces any earlier one.
+    Attach(Link),
+    /// The client's connection is gone.
+    Detach(u64),
+    /// A message from the client.
+    Message(u64, ToServer),
+    /// The client has this screen, and the connection has this round-trip time.
+    Confirm(u64, u64, Duration),
+}
+
+/// The way to a client. The session drops it when it is done with the client.
+pub struct Link {
+    /// Tells this client from earlier ones.
+    pub number: u64,
+    /// First line of scrollback the client does not have.
+    pub lines: u64,
+    /// The connection's round-trip time.
+    pub round_trip: Duration,
+    /// Messages, delivered in order.
+    pub messages: mpsc::Sender<ToClient>,
+    /// Screen updates. They may get lost.
+    pub updates: mpsc::Sender<Vec<u8>>,
+    /// Scrollback, delivered in order.
+    pub scrollback: mpsc::Sender<Vec<u8>>,
+}
+
+struct Client {
+    link: Link,
+    since: Instant,
+    sender: Sender,
+    lines_sent: u64,
+    lines_have: u64,
+}
+
+/// Only the newest of each matters, so a program cannot fill a queue with them.
+#[derive(Default)]
+struct News {
+    title: Option<String>,
+    clipboard: Option<String>,
+    bell: bool,
+}
+
+/// Keystrokes on their way to the program.
+#[derive(Default)]
+struct Input {
+    waiting: VecDeque<u8>,
+    /// Bytes received from the client.
+    received: u64,
+    /// Bytes given to the program.
+    given: u64,
+    /// Bytes the program had when it last showed something.
+    shown_after: u64,
+    /// Bytes the program answered, or had time enough to answer.
+    answered: u64,
+    /// When the program was given what, until it answers.
+    unanswered: VecDeque<(u64, Instant)>,
+    /// The program reads keys, or has had time to start doing so.
+    may_give: bool,
+    /// When Enter was given, until the answer is shown.
+    entered: Option<Instant>,
+}
+
+/// A program and its screen.
+pub struct Session {
+    pty: Pty,
+    child: Child,
+    terminal: Terminal,
+    client: Option<Client>,
+    /// Since when nobody is connected.
+    alone: Instant,
+    input: Input,
+    started: Instant,
+    echo: bool,
+    shell: bool,
+    screen: Arc<Screen>,
+    /// `screen` differs from the last one sent, since this moment.
+    changed: Option<Instant>,
+    /// There is output that is not on `screen` yet.
+    unseen: bool,
+    resized: bool,
+    last_output: Instant,
+    last_event: Instant,
+    title: Option<String>,
+    news: News,
+    /// Exit status of the shell, and when it ended.
+    ended: Option<(i32, Instant)>,
+    /// Nothing more will be shown.
+    silent: bool,
+    exit_told: bool,
+}
+
+enum Woken {
+    Command(Option<Command>),
+    Output(usize),
+    Given(usize),
+    Ended(i32),
+    Time,
+}
+
+impl Session {
+    /// Starts the account's login shell. Must be called inside a Tokio runtime.
+    pub fn start(account: &Account, start: &Start) -> std::io::Result<Self> {
+        let mut terminal = Terminal::new(start.cols, start.rows, start.cursor_row);
+        let screen = terminal.screen(Program { seen: 0, echo: true, shell: true });
+        let (pty, child) = Pty::start(account, screen.meta.cols, screen.meta.rows)?;
+        let now = Instant::now();
+        Ok(Self {
+            pty,
+            child,
+            terminal,
+            client: None,
+            alone: now,
+            input: Input::default(),
+            started: now,
+            echo: true,
+            shell: true,
+            screen,
+            changed: None,
+            unseen: false,
+            resized: false,
+            last_output: now,
+            last_event: now,
+            title: None,
+            news: News::default(),
+            ended: None,
+            silent: false,
+            exit_told: false,
+        })
+    }
+
+    /// Runs until the program has ended and the client knows, or nobody returns. Dropping the
+    /// session hangs up on the program.
+    pub async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+        let mut buffer = vec![0; 1 << 16];
+        while let Some(wake) = self.step(Instant::now()) {
+            // Endless output would otherwise keep this task running, and keep keystrokes, Ctrl-C
+            // among them, from ever arriving.
+            tokio::task::yield_now().await;
+            let offer = if self.input.may_give && !self.silent { self.input.waiting.as_slices().0 } else { &[] };
+            let woken = tokio::select! {
+                biased;
+                command = commands.recv() => Woken::Command(command),
+                given = self.pty.write(offer), if !offer.is_empty() => Woken::Given(given),
+                read = self.pty.read(&mut buffer), if !self.silent => Woken::Output(read),
+                status = self.child.wait(), if self.ended.is_none() => Woken::Ended(status.map_or(255, exit_code)),
+                () = tokio::time::sleep_until(wake.into()) => Woken::Time,
+            };
+            let now = Instant::now();
+            if !matches!(woken, Woken::Time) {
+                self.last_event = now;
+            }
+            match woken {
+                Woken::Command(None) => return,
+                Woken::Command(Some(command)) => {
+                    if !self.handle(command, now) {
+                        return;
+                    }
+                }
+                Woken::Output(0) => self.silent = true,
+                Woken::Output(read) => {
+                    let events = self.terminal.write(&buffer[..read]);
+                    self.handle_events(events);
+                    self.input.shown_after = self.input.given;
+                    (self.unseen, self.last_output) = (true, now);
+                }
+                Woken::Given(given) => self.input.given(given, now),
+                Woken::Ended(code) => self.ended = Some((code, now)),
+                Woken::Time => {}
+            }
+        }
+    }
+
+    /// Handles a command. False if the session should end.
+    fn handle(&mut self, command: Command, now: Instant) -> bool {
+        let current = self.client.as_mut();
+        let current = |number: u64| current.filter(|c| c.link.number == number);
+        match command {
+            Command::Attach(link) => {
+                let lines = link.lines.min(self.terminal.history().end());
+                self.terminal.history().confirm(lines);
+                self.client = Some(Client { since: now, sender: Sender::new(), lines_sent: lines, lines_have: lines, link });
+                self.news.title = self.title.clone();
+                self.changed = Some(now);
+            }
+            Command::Detach(number) => {
+                if current(number).is_some() {
+                    self.leave_client(now);
+                }
+            }
+            Command::Confirm(number, screen, round_trip) => {
+                if let Some(client) = current(number) {
+                    client.link.round_trip = round_trip;
+                    client.sender.confirm(screen, now);
+                }
+            }
+            Command::Message(number, message) => {
+                let Some(client) = current(number) else { return true };
+                match message {
+                    ToServer::Input { at, bytes } => {
+                        if !self.input.receive(at, &bytes) {
+                            self.leave_client(now);
+                        }
+                    }
+                    ToServer::Resize { cols, rows } => {
+                        self.terminal.resize(cols, rows);
+                        self.resized = true;
+                        let size = self.screen_now().meta;
+                        self.pty.resize(size.cols, size.rows);
+                    }
+                    ToServer::HaveLines(number) => {
+                        client.lines_have = client.lines_have.max(number.min(client.lines_sent));
+                        self.terminal.history().confirm(client.lines_have);
+                    }
+                    ToServer::Close => return false,
+                    ToServer::Login(_) => {}
+                }
+            }
+        }
+        true
+    }
+
+    fn leave_client(&mut self, now: Instant) {
+        self.client = None;
+        self.alone = now;
+    }
+
+    fn handle_events(&mut self, events: Vec<Event>) {
+        for event in events {
+            match event {
+                Event::Reply(bytes) => self.pty.reply(&bytes),
+                Event::Title(title) => {
+                    self.title = Some(title.clone());
+                    self.news.title = Some(title);
+                }
+                Event::Bell => self.news.bell = true,
+                Event::Clipboard(text) => self.news.clipboard = Some(text),
+            }
+        }
+    }
+
+    fn screen_now(&mut self) -> Arc<Screen> {
+        self.terminal.screen(Program { seen: self.input.answered, echo: self.echo, shell: self.shell })
+    }
+
+    /// Does everything there is to do at this moment. Returns when to look again if nothing
+    /// happens before, or `None` if the session is over.
+    fn step(&mut self, now: Instant) -> Option<Instant> {
+        let is_busy = now.duration_since(self.last_event) < BUSY;
+        let mut wake = Wake { now, at: now + if is_busy { LOOK_BUSY } else { LOOK_IDLE } };
+        self.look_at_program(now, &mut wake);
+        self.update_screen(now, &mut wake);
+        if self.client.is_some() {
+            self.serve_client(&mut wake);
+            return Some(wake.at);
+        }
+        let limit = if self.exit_told { AFTER_EXIT } else { ABANDONED };
+        (now < self.alone + limit).then_some(wake.at)
+    }
+
+    fn look_at_program(&mut self, now: Instant, wake: &mut Wake) {
+        if let Some((_, at)) = self.ended {
+            self.silent |= wake.passed(at.max(self.last_output) + LAST_OUTPUT) || wake.passed(at + 20 * LAST_OUTPUT);
+        }
+        if !self.silent {
+            let (echo, reads_keys) = self.pty.echo_and_keys();
+            (self.echo, self.shell) = (echo, self.pty.shell_in_front());
+            self.input.may_give |= reads_keys || !self.input.waiting.is_empty() && wake.passed(self.started + PROMPT);
+        }
+        if let Some(until) = self.terminal.drawing_until()
+            && (self.silent || wake.passed(until))
+        {
+            let events = self.terminal.stop_waiting();
+            self.handle_events(events);
+            (self.unseen, self.last_output) = (true, now);
+        }
+    }
+
+    /// Puts output on the screen, together with the keystrokes it answers.
+    fn update_screen(&mut self, now: Instant, wake: &mut Wake) {
+        let settled = self.silent || self.input.entered.is_none_or(|at| wake.passed((at + ECHO).min(self.last_output + AFTER_ENTER)));
+        let refresh = self.unseen && settled && self.terminal.drawing_until().is_none();
+        if refresh {
+            self.input.answered = self.input.answered.max(self.input.shown_after);
+            (self.unseen, self.input.entered) = (false, None);
+        } else if self.unseen && !self.resized {
+            return;
+        }
+        while let Some((given, _)) = self.input.unanswered.pop_front_if(|(given, at)| *given <= self.input.answered || wake.passed(*at + ECHO)) {
+            self.input.answered = self.input.answered.max(given);
+        }
+        let screen = self.screen_now();
+        self.resized = false;
+        if *screen != *self.screen {
+            self.changed.get_or_insert(now);
+        }
+        self.screen = screen;
+    }
+
+    fn serve_client(&mut self, wake: &mut Wake) {
+        let Some(client) = &mut self.client else { return };
+        let link = &client.link;
+
+        // Whatever does not fit in the channel stays until there is room.
+        if let Some(title) = self.news.title.take_if(|_| link.messages.capacity() > 0) {
+            let _ = link.messages.try_send(ToClient::Title(title));
+        }
+        if let Some(text) = self.news.clipboard.take_if(|_| link.messages.capacity() > 0) {
+            let _ = link.messages.try_send(ToClient::Clipboard(text));
+        }
+        if self.news.bell && link.messages.capacity() > 0 {
+            self.news.bell = false;
+            let _ = link.messages.try_send(ToClient::Bell);
+        }
+        if self.news.title.is_some() || self.news.clipboard.is_some() || self.news.bell {
+            wake.after(FULL);
+        }
+
+        // Scrollback, only as fast as the client confirms it.
+        let kept = self.screen.meta.kept;
+        while client.lines_sent < client.lines_have.max(kept) + LINES_AHEAD {
+            let Some(batch) = self.terminal.history().from(client.lines_sent.max(kept), LINES_AT_ONCE) else { break };
+            let end = batch.first + batch.lines.len() as u64;
+            if link.scrollback.try_send(batch.encode()).is_err() {
+                wake.after(FULL);
+                break;
+            }
+            client.lines_sent = end;
+        }
+
+        // The newest screen, once the output of this moment is complete.
+        let retry_at = client.sender.retry_at(link.round_trip);
+        let is_due = retry_at.is_some_and(|at| wake.passed(at)) || self.changed.is_some_and(|at| wake.passed(at + PIECES));
+        if is_due && let Some(update) = client.sender.next(&self.screen, link.round_trip, wake.now) {
+            // A full channel loses it, as the network might. A newer one will follow.
+            let _ = link.updates.try_send(update.encode());
+            self.changed = None;
+            if let Some(at) = client.sender.retry_at(link.round_trip) {
+                wake.passed(at);
+            }
+        }
+
+        if let Some((code, at)) = self.ended.filter(|_| self.silent && !self.exit_told) {
+            let everything = client.sender.is_settled(&self.screen) && client.lines_have >= self.terminal.history().end();
+            if everything || wake.passed(at.max(client.since) + LAST_SCREEN) {
+                self.exit_told = link.messages.try_send(ToClient::Exit(code)).is_ok();
+            }
+        }
+    }
+}
+
+impl Input {
+    /// Takes what is new. False if the client breaks the rules.
+    fn receive(&mut self, at: u64, bytes: &[u8]) -> bool {
+        let Some(known) = self.received.checked_sub(at) else { return false };
+        let new = bytes.get(usize::try_from(known).unwrap_or(usize::MAX)..).unwrap_or_default();
+        self.waiting.extend(new);
+        self.received += new.len() as u64;
+        self.waiting.len() <= MAX_WAITING_INPUT
+    }
+
+    fn given(&mut self, count: usize, now: Instant) {
+        if count == 0 {
+            return;
+        }
+        if self.waiting.drain(..count).any(|b| b == b'\r') {
+            self.entered = Some(now);
+        }
+        self.given += count as u64;
+        self.unanswered.push_back((self.given, now));
+    }
+}
+
+/// Finds the earliest moment at which something is due.
+struct Wake {
+    now: Instant,
+    at: Instant,
+}
+impl Wake {
+    /// Whether that moment has come. If not, wakes up for it.
+    fn passed(&mut self, moment: Instant) -> bool {
+        if moment > self.now {
+            self.at = self.at.min(moment);
+        }
+        moment <= self.now
+    }
+    fn after(&mut self, time: Duration) {
+        self.at = self.at.min(self.now + time);
+    }
+}
+
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}

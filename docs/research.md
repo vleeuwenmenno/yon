@@ -173,6 +173,31 @@ One user, laptop in Japan to a server in Germany, about 260 ms: "much snappier t
 
 "Direct" connects to a waiting session with a one-time key, as a service would allow. A real service adds the `authorized_keys` check, account rules and starting a shell. A new direct connection costs about 7.5 KB.
 
+## The real thing
+
+The first real version, `fsrshd --user` and `fsrsh`, on 30 December 2026.
+
+**Real link,** Europe to Japan, 266 ms, over a VPN, with a key on a security key: first screen after 0.68–0.70 s in three tries, against 3.4 s for SSH and a budget of 0.8 s. A whole session of login banner, one command and exit took about 11 KB.
+
+**Simulated links,** the demo's tests (`poc/feel.sh`). 266 ms unless noted:
+
+| | fsrsh | demo |
+|---|---|---|
+| Letters in a shell, commands in a row, after Tab, in vim and nano, p95 | 0 ms | 0 ms |
+| Tab to completed name | 275 ms | 275 ms |
+| Enter to output | 278 ms | 271 ms |
+| Ctrl-C during endless output, 1 Mbit/s | 0.28 s | 0.40 s |
+| Passwords | never shown | never shown |
+
+Satellite profile, with 600 ms, 5% loss, 64 kbit/s and a 30 s outage: 400 keys typed, all arrived once and in order. Letters appeared at once.
+
+- **Another network.** The client moved from one link to another in the middle of a session. The first key after that took 0.80 s to come back, the next one the normal 0.27 s, all on the same connection. After both links had been down for 7 s, the session continued 1.7 s after one returned.
+- **Same terminal afterwards** as running the same commands directly, in all six cases of `tests/same_terminal.py`.
+- **A mistake worth remembering.** At first, endless output kept the server so busy that Ctrl-C never arrived. The session has to give way on purpose after every read.
+- **Padding is cheap.** Rounding screen updates up to 32 bytes adds 6–22% to the updates and about 3% to all traffic while typing. To 64 bytes it is 26–35%, to 128 bytes 71–103%. The median update is 30 to 42 bytes.
+
+Limits: one server, one evening, no real mobile network yet.
+
 ## Transport experiment
 
 A small client and server using `quinn`, with a pinned server key and an Ed25519 login. "Screens" are random bytes, not a real terminal. Rerun the simulated part with `poc/run.sh transport`.

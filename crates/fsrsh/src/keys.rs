@@ -1,0 +1,257 @@
+//! The user's SSH keys: files, and those an SSH agent holds.
+
+use crate::target::Target;
+use anyhow::{Context, Result, bail};
+use fsrsh_wire::message::MAX_PROOFS;
+use fsrsh_wire::proof::{Proof, Purpose, Statement};
+use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Longest answer of an agent.
+const MAX_ANSWER: usize = 256 << 10;
+/// A security key may be waiting for a touch.
+const AGENT_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Message numbers of the agent protocol.
+const LIST: u8 = 11;
+const LISTED: u8 = 12;
+const SIGN: u8 = 13;
+const SIGNED: u8 = 14;
+
+#[derive(Clone)]
+enum Source {
+    Agent(PathBuf),
+    File(Box<PrivateKey>),
+    /// A file with a passphrase.
+    Locked(PathBuf, Box<PrivateKey>),
+}
+
+/// A key that might be accepted.
+#[derive(Clone)]
+pub struct Key {
+    public: PublicKey,
+    source: Source,
+}
+
+impl Key {
+    pub fn fingerprint(&self) -> String {
+        self.public.fingerprint(HashAlg::Sha256).to_string()
+    }
+
+    /// The file to unlock with a passphrase before this key can sign.
+    pub fn locked(&self) -> Option<&Path> {
+        if let Source::Locked(path, _) = &self.source { Some(path) } else { None }
+    }
+
+    /// Whether the passphrase was right.
+    pub fn unlock(&mut self, passphrase: &str) -> bool {
+        let Source::Locked(_, key) = &self.source else { return true };
+        let Ok(key) = key.decrypt(passphrase) else { return false };
+        self.source = Source::File(Box::new(key));
+        true
+    }
+
+    /// Signs. This may take long: an agent can be waiting for the user.
+    pub fn prove(&self, statement: &Statement) -> Result<Proof> {
+        match &self.source {
+            Source::Agent(socket) => {
+                let data = Proof::for_agent(Purpose::Login, statement)?;
+                let signature = agent_sign(socket, &self.public, &data)?;
+                Ok(Proof::from_agent(&self.public, Purpose::Login, signature)?)
+            }
+            Source::File(key) => Ok(Proof::sign(key, Purpose::Login, statement)?),
+            Source::Locked(path, _) => bail!("{} is locked", path.display()),
+        }
+    }
+
+    /// The user has to do something for each signature.
+    fn needs_user(&self) -> bool {
+        self.locked().is_some() || matches!(self.public.algorithm(), Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256)
+    }
+}
+
+/// Keys to try, best first.
+pub struct Keys {
+    keys: VecDeque<Key>,
+    /// The first key worked last time.
+    sure: bool,
+    /// Why some keys are not there.
+    pub problems: Vec<String>,
+}
+
+impl Keys {
+    /// Reads files and asks the agent.
+    pub fn find(target: &Target, last: Option<&str>) -> Self {
+        let mut problems = Vec::new();
+        let mut wanted = Vec::new();
+        let mut files = Vec::new();
+        for path in &target.key_files {
+            let public = PublicKey::read_openssh_file(&PathBuf::from(format!("{}.pub", path.display()))).ok();
+            match std::fs::read(path) {
+                Ok(text) => match PrivateKey::from_openssh(&text) {
+                    Ok(key) => {
+                        let public = key.public_key().clone();
+                        let locked = key.is_encrypted();
+                        wanted.push(public.clone());
+                        let source = if locked { Source::Locked(path.clone(), Box::new(key)) } else { Source::File(Box::new(key)) };
+                        files.push(Key { public, source });
+                    }
+                    // The configured key may be the public half of one in the agent.
+                    Err(e) => match PublicKey::from_openssh(&String::from_utf8_lossy(&text)) {
+                        Ok(public) => wanted.push(public),
+                        Err(_) => problems.push(format!("{}: {e}", path.display())),
+                    },
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => wanted.extend(public),
+                Err(e) => problems.push(format!("{}: {e}", path.display())),
+            }
+        }
+        let held = match &target.agent {
+            Some(socket) => agent_list(socket).unwrap_or_else(|e| {
+                problems.push(format!("SSH agent: {e:#}"));
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+        let agent = |public: &PublicKey| target.agent.as_ref().map(|a| Key { public: public.clone(), source: Source::Agent(a.clone()) });
+        let is_wanted = |key: &PublicKey| wanted.iter().any(|w| w.key_data() == key.key_data());
+        let mut keys: Vec<Key> = held.iter().filter(|k| is_wanted(k)).filter_map(agent).collect();
+        keys.extend(files.into_iter().filter(|f| !held.iter().any(|h| h.key_data() == f.public.key_data())));
+        if !target.only_these {
+            keys.extend(held.iter().filter(|k| !is_wanted(k)).filter_map(agent));
+        }
+        keys.retain(|key| {
+            let supported = matches!(
+                key.public.algorithm(),
+                Algorithm::Ed25519 | Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256 | Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 }
+            );
+            if !supported {
+                problems.push(format!("fsrsh does not support {} keys", key.public.algorithm()));
+            }
+            supported
+        });
+        // Keys that need the user come last, unless one of them worked last time.
+        keys.sort_by_key(|key| (Some(key.fingerprint().as_str()) != last, key.needs_user()));
+        let sure = keys.first().is_some_and(|key| Some(key.fingerprint().as_str()) == last);
+        Self { keys: keys.into(), sure, problems }
+    }
+
+    /// The keys to offer next: several at once, because each refusal costs a round trip. A key
+    /// that worked last time, or that needs the user, goes alone.
+    pub fn next_batch(&mut self) -> Vec<Key> {
+        let mut batch: Vec<Key> = self.keys.pop_front().into_iter().collect();
+        if !std::mem::take(&mut self.sure) && batch.iter().all(|k| !k.needs_user()) {
+            while batch.len() < MAX_PROOFS
+                && let Some(key) = self.keys.pop_front_if(|k| !k.needs_user())
+            {
+                batch.push(key);
+            }
+        }
+        batch
+    }
+}
+
+fn agent_list(socket: &Path) -> Result<Vec<PublicKey>> {
+    let answer = ask_agent(socket, LIST, &[])?;
+    let mut rest = answer.strip_prefix(&[LISTED]).context("refused")?;
+    let count = take_u32(&mut rest)?;
+    let mut keys = Vec::new();
+    for _ in 0..count.min(1000) {
+        let key = take_string(&mut rest)?;
+        take_string(&mut rest)?; // comment
+        keys.extend(PublicKey::from_bytes(key)); // certificates and unknown kinds are skipped
+    }
+    Ok(keys)
+}
+
+fn agent_sign(socket: &Path, key: &PublicKey, data: &[u8]) -> Result<Signature> {
+    let mut request = Vec::new();
+    for part in [&key.to_bytes()?[..], data] {
+        request.extend((part.len() as u32).to_be_bytes());
+        request.extend(part);
+    }
+    request.extend([0; 4]); // no flags
+    let answer = ask_agent(socket, SIGN, &request)?;
+    let mut rest = answer.strip_prefix(&[SIGNED]).context("the SSH agent did not sign")?;
+    Ok(Signature::try_from(take_string(&mut rest)?)?)
+}
+
+/// One question and its answer: a length, a number for the kind, and the contents.
+fn ask_agent(socket: &Path, kind: u8, contents: &[u8]) -> Result<Vec<u8>> {
+    let mut agent = UnixStream::connect(socket).with_context(|| socket.display().to_string())?;
+    agent.set_read_timeout(Some(AGENT_PATIENCE))?;
+    let length = (contents.len() as u32 + 1).to_be_bytes();
+    agent.write_all(&[&length, &[kind][..], contents].concat())?;
+    let mut length = [0; 4];
+    agent.read_exact(&mut length)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length > MAX_ANSWER {
+        bail!("answer too long");
+    }
+    let mut answer = vec![0; length];
+    agent.read_exact(&mut answer)?;
+    Ok(answer)
+}
+
+fn take_u32(rest: &mut &[u8]) -> Result<u32> {
+    let (number, tail) = rest.split_first_chunk().context("answer cut off")?;
+    *rest = tail;
+    Ok(u32::from_be_bytes(*number))
+}
+fn take_string<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let length = take_u32(rest)? as usize;
+    let (string, tail) = rest.split_at_checked(length).context("answer cut off")?;
+    *rest = tail;
+    Ok(string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ssh_key::private::Ed25519Keypair;
+
+    fn target(dir: &Path, files: &[&str]) -> Target {
+        Target {
+            name: "far".into(),
+            address: "far".into(),
+            port: 444,
+            user: "me".into(),
+            key_files: files.iter().map(|f| dir.join(f)).collect(),
+            only_these: false,
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn the_key_of_last_time_goes_first_and_locked_keys_last() {
+        let dir = std::env::temp_dir().join(format!("fsrsh-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prints = Vec::new();
+        for n in 0..5u8 {
+            let mut key = PrivateKey::from(Ed25519Keypair::from_seed(&[n; 32]));
+            prints.push(key.fingerprint(HashAlg::Sha256).to_string());
+            if n == 0 {
+                key = key.encrypt(&mut ssh_key::rand_core::OsRng, "secret").unwrap();
+            }
+            std::fs::write(dir.join(n.to_string()), key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes()).unwrap();
+        }
+        let target = target(&dir, &["0", "missing", "1", "2", "3", "4"]);
+        let batches = |last: Option<&str>| {
+            let mut keys = Keys::find(&target, last);
+            assert!(keys.problems.is_empty(), "{:?}", keys.problems);
+            let batches = std::iter::from_fn(|| Some(keys.next_batch()).filter(|b| !b.is_empty()));
+            batches.map(|b| b.iter().map(|k| prints.iter().position(|p| *p == k.fingerprint()).unwrap()).collect()).collect::<Vec<Vec<_>>>()
+        };
+        assert_eq!(batches(None), [vec![1, 2, 3], vec![4], vec![0]]);
+        assert_eq!(batches(Some(&prints[3])), [vec![3], vec![1, 2, 4], vec![0]]);
+        assert_eq!(batches(Some(&prints[0])), [vec![0], vec![1, 2, 3], vec![4]]);
+
+        let mut locked = Keys::find(&target, Some(&prints[0])).next_batch().remove(0);
+        assert!(locked.locked().is_some() && !locked.unlock("wrong") && locked.unlock("secret") && locked.locked().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

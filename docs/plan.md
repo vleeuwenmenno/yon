@@ -20,7 +20,7 @@ Each step ends in something that runs and is tested. The demo stays in `poc/` as
 **1. Screen core.** Done, in [crates/screen](../crates/screen): 13 million fuzzing runs in an hour without a crash.
 Done when: every recording replays to the same screen on both sides with random loss, and fuzzing for an hour finds no crash.
 
-**2. A usable session, without root.**
+**2. A usable session, without root.** Done, in [fsrsh](../crates/fsrsh), [fsrshd](../crates/fsrshd), [wire](../crates/wire) and [session](../crates/session): [results](research.md#the-real-thing). Left: a phone hotspot.
 `fsrshd --user` serves only the account that starts it. Includes the host key question, existing SSH keys and agent, `~/.ssh/config` names, reconnecting, scrollback and prediction.
 Done when: it replaces the demo, the first screen from Japan arrives in 0.8 s, and no keystroke is lost or repeated on the satellite profile.
 
@@ -60,5 +60,4 @@ Tests that must fail to get in, from step 3 on:
 | Question | When |
 |---|---|
 | Does a session started from our service get its own systemd scope through PAM, on Arch, Ubuntu and Fedora? The design depends on it | Start of step 3 |
-| What does padding updates cost? | Step 2 |
-| Does moving between Wi-Fi and mobile data work on a real phone? | Step 2 |
+| Moving between two networks works in simulation. Does it on a real phone? | First trip outside |

@@ -1,6 +1,6 @@
 # Design
 
-Planned, except for what the [demo](../poc/demo/README.md) shows. Evidence is in [research.md](research.md), messages are in [protocol.md](protocol.md), and the order of work is in [plan.md](plan.md).
+Partly built: [plan.md](plan.md) shows what exists and what comes next. Evidence is in [research.md](research.md), messages are in [protocol.md](protocol.md), and the order of work is in [plan.md](plan.md).
 
 ## The idea
 
@@ -87,6 +87,8 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 **Trusting the server.** Each server gets its own key at first start. The client shows the fingerprint of an unknown server and asks before continuing, then remembers it in `~/.config/fsrsh/known_hosts`. If the key later changes, the connection stops. The key is separate from the SSH host key, so a flaw in fsrsh does not expose the server's SSH identity.
 
 **Trusting the user.** Existing SSH keys work, directly or through `ssh-agent`, and the server reads `~/.ssh/authorized_keys`. The client signs the login process's challenge together with a value unique to this connection, so a proof cannot be reused elsewhere. The signature uses OpenSSH's `SSHSIG` format with fsrsh's own namespace, so it can never pass as an SSH login.
+
+**Coming back needs no key.** For each session the client makes a key of its own, kept only in memory, and proves that one when it returns. Otherwise every lost connection would ask for a touch on a security key.
 
 **Which key.** A server that rejects a key costs a round trip, so the client sends up to three proofs at once. It starts with the key that worked last time. A key that needs a touch or a passphrase is used only if it is the configured one or no other key works.
 
@@ -203,4 +205,4 @@ Targets, not results. Measured at 266 ms round trip on a 200×50 terminal, after
 
 Nothing on this list blocks writing code.
 
-1. **Secrets and compression.** Is padding updates to fixed sizes enough, and what does it cost?
+1. **Secrets and compression.** Is padding updates enough? It is cheap: rounding up to 32 bytes adds about 3% to the traffic of typing ([test](research.md#the-real-thing)). But it only blurs the size. Decide with the reviewers.
