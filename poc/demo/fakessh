@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stands in for ssh in local tests: runs the remote command here.
+for a; do l="$a"; done; exec sh -c "$l"

@@ -1,0 +1,16 @@
+[package]
+name = "transport"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+aws-lc-rs = "1"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = "0.14"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+debug = false
