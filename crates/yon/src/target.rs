@@ -81,7 +81,7 @@ impl Target {
         let all = |key: &'static str| answer.lines().filter_map(move |l| l.split_once(' ').filter(|(k, _)| *k == key).map(|(_, v)| v));
         let one = |key: &'static str| all(key).next();
         for key in ["proxyjump", "proxycommand"] {
-            if let Some(proxy) = one(key).filter(|v| needs_address && *v != "none") {
+            if let Some(proxy) = one(key).filter(|v| needs_address && *v != "none" && !is_netbird(v)) {
                 bail!(
                     "SSH reaches {name} through another machine ({key} {proxy}), which yon cannot do; use ssh, or set its address in {}",
                     config_path().display()
@@ -111,6 +111,13 @@ impl Target {
     pub fn known_as(&self) -> String {
         format!("[{}]:{}", self.address.to_lowercase(), self.port)
     }
+}
+
+/// The NetBird app adds this to SSH's settings, to log in without keys. It is no detour: machines
+/// in NetBird reach each other directly.
+fn is_netbird(proxy: &str) -> bool {
+    let (program, _) = proxy.split_once(" ssh proxy ").unwrap_or_default();
+    program.rsplit(['/', '\\']).next().is_some_and(|name| matches!(name.trim_matches('"'), "netbird" | "netbird.exe"))
 }
 
 /// `None` if there is no `ssh` on this machine.
@@ -178,6 +185,16 @@ mod tests {
         let answer = ANSWER.replace("proxyjump none", "proxyjump gate");
         assert!(Target::from_ssh("far", &answer, true).is_err_and(|e| e.to_string().contains("gate")));
         assert!(Target::from_ssh("far", &answer, false).is_ok());
+        for (proxy, is_ok) in [
+            ("/Applications/NetBird.app/Contents/MacOS/netbird ssh proxy %h %p", true),
+            ("netbird ssh proxy %h %p", true),
+            ("ssh -W %h:%p gate", false),
+            ("/opt/not-netbird ssh proxy %h %p", false),
+            ("nc -x gate %h %p # netbird", false),
+        ] {
+            let answer = format!("{ANSWER}proxycommand {proxy}\n");
+            assert_eq!(Target::from_ssh("far", &answer, true).is_ok(), is_ok, "{proxy}");
+        }
     }
 
     #[test]
