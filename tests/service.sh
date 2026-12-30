@@ -82,7 +82,7 @@ go alice alice 'for i in $(seq 50); do echo $i; sleep .1; done; cat' <<<"input" 
 sleep 1.5; inside systemctl restart fsrshd; sleep 1; inside systemctl kill -s KILL fsrshd; wait $job
 check 'a command survives a restart and a crash' '^same$' "$( (seq 50; echo input) | cmp - "$work/out" && echo same)"
 sleep 1
-check 'nothing is left behind' '^0 0$' "$(echo "$(inside sh -c 'ls /run/fsrsh/sessions | wc -l') $(inside pgrep -c 'fsrshd-login|fsrsh-session')")"
+check 'nothing is left behind' '^0 0$' "$(echo "$(inside sh -c 'ls /run/fsrsh/sessions | grep -vc ended') $(inside pgrep -c 'fsrshd-login|fsrsh-session')")"
 inside sed -i '$a alow_users = []' /etc/fsrsh/fsrshd.toml
 check 'a typo in the settings lets nobody in' 'ended the login' "$(go alice alice -n id)"
 [ $failed = 0 ] || inside journalctl --no-pager -n 60 -o cat

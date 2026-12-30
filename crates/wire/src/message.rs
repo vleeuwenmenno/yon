@@ -101,6 +101,9 @@ pub struct Start {
     pub terminal: Option<Size>,
     /// What the login shell runs. Without it, the shell reads what is typed.
     pub command: Option<String>,
+    /// Seconds since the client first asked for this session, if this is not the first time. The
+    /// server then starts nothing unless it is sure that it did not before.
+    pub asked_before: Option<u32>,
     /// Language settings: `LANG` and `LC_*`.
     pub language: Vec<(String, String)>,
 }

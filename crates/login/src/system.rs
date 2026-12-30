@@ -8,6 +8,7 @@ use std::io::Result;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 
 const SUCCESS: c_int = 0;
 const BUFFER_ERROR: c_int = 5;
@@ -205,6 +206,14 @@ pub fn run_as(command: &mut Command, uid: Uid, gid: Gid) {
     // SAFETY: between fork and exec only async-signal-safe calls are allowed. The closure makes
     // system calls and does not allocate, lock or panic.
     unsafe { command.pre_exec(switch) };
+}
+
+/// Time since the machine started, including sleep.
+pub fn uptime() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the call only writes to the structure, which is ours. If it fails, that stays zero.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut time) };
+    Duration::from_secs(time.tv_sec.try_into().unwrap_or(0))
 }
 
 /// Seconds since 1970 at this moment on the local clock, if there is such a moment.

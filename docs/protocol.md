@@ -44,6 +44,8 @@ The client picks a random 16-byte session number, and makes an Ed25519 key for t
 
 The number comes from the client because a connection can die just before the server's answer arrives. The client then starts the same session again and gets the one that already runs. With a number from the server, there would be two, and the keystrokes would run in both.
 
+That session may have ended in the meantime, and starting it again would run the command twice. So the client says how long ago it first asked. The server remembers ended sessions for an hour. If this one ended, or the machine started since, or it is too long ago to know, it starts nothing, and the client says that the command may or may not have run.
+
 Both are kept only in the client's memory. A new connection replaces the old one.
 
 ## Channels
@@ -64,7 +66,7 @@ Titles and clipboard text come from programs on the server. The client strips co
 
 ## Commands
 
-`fsrsh HOST COMMAND` starts no terminal and sends no screens. Input and output travel on the control stream as plain bytes, each piece with its position, so binary data survives. The exit status follows once the command and everything it started have closed their output, as in SSH. It is 255 if fsrsh itself failed.
+`fsrsh HOST COMMAND` starts no terminal and sends no screens. Input and output travel on the control stream as plain bytes, each piece with its position, so binary data survives. The exit status, repeated on every new connection, follows once the command and everything it started have closed their output, as in SSH. It is 255 if fsrsh itself failed.
 
 Losing the connection does not stop the command. The client reconnects and says how much output it has; the server says how much input the command took. At most 4 MB of output, of each kind, and 1 MB of input wait to be confirmed. Beyond that, the command waits.
 

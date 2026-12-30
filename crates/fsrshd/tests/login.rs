@@ -169,10 +169,10 @@ fn return_key(seed: u8) -> [u8; 32] {
 }
 fn start(return_seed: u8) -> Open {
     let terminal = Some(Size { cols: 80, rows: 24, cursor_row: 0 });
-    Open::Start(Start { return_key: return_key(return_seed), terminal, command: None, language: vec![] })
+    Open::Start(Start { return_key: return_key(return_seed), terminal, command: None, asked_before: None, language: vec![] })
 }
 fn run(return_seed: u8, command: &str) -> Open {
-    Open::Start(Start { return_key: return_key(return_seed), terminal: None, command: Some(command.into()), language: vec![] })
+    Open::Start(Start { return_key: return_key(return_seed), terminal: None, command: Some(command.into()), asked_before: None, language: vec![] })
 }
 fn input(at: usize, text: &str) -> ToServer {
     ToServer::Input { at: at as u64, bytes: text.into() }
@@ -249,7 +249,7 @@ async fn sessions_survive_the_server() {
     }
     assert_eq!(server.sessions().len(), 1);
     client.say(&ToServer::Close).await;
-    while !server.sessions().is_empty() {
+    while server.sessions().iter().any(|s| s.is_dir()) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -317,6 +317,53 @@ async fn a_command_continues_where_it_was() {
     assert_eq!(got, 9_000_005);
     assert!(tail.ends_with(b"\0\r\n~."), "bytes stay as they are");
     assert_eq!(errors, b"oops\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exit_that_got_lost_is_told_again() {
+    let server = Server::start("exit", &[1]);
+    let me = &server.user;
+    for (number, open) in [(1, run(2, "exit 7")), (2, start(2))] {
+        let mut client = server.connect().await;
+        let login = server.login([number; 16], client.prove(1, Purpose::Login, me), open);
+        assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+        if number == 2 {
+            client.say(&input(0, " exit 7\r")).await;
+        }
+        for _ in 0..2 {
+            while client.next().await != ToClient::Exit(7) {}
+            client.connection.close(Close::Replaced.into(), b"");
+            client = server.connect().await;
+            let login = server.login([number; 16], client.prove(2, Purpose::Return, me), RETURN);
+            assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_never_runs_twice() {
+    let server = Server::start("twice", &[1]);
+    let ask = |asked_before| match run(2, "echo ran >> ran") {
+        Open::Start(start) => Open::Start(Start { asked_before, ..start }),
+        other => other,
+    };
+    for (number, asked_before, starts) in [(7, None, true), (7, Some(1), false), (8, Some(1), true), (9, Some(7200), false), (10, Some(u32::MAX), false)] {
+        let mut client = server.connect().await;
+        let login = server.login([number; 16], client.prove(1, Purpose::Login, &server.user), ask(asked_before));
+        match client.log_in(login).await {
+            ToClient::Accepted { .. } => assert!(starts, "{number} {asked_before:?}"),
+            ToClient::Gone => assert!(!starts, "{number} {asked_before:?}"),
+            other => panic!("{other:?}"),
+        }
+        if starts {
+            assert_eq!(client.output().await.1, 0);
+            client.connection.close(Close::Done.into(), b"");
+            while server.sessions().iter().any(|s| s.is_dir()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    assert_eq!(std::fs::read_to_string(server.home.join("ran")).unwrap(), "ran\nran\n");
 }
 
 /// What a client that leaves means for a command.

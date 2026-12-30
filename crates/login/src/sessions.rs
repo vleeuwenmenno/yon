@@ -8,7 +8,8 @@ use std::fs::{self, DirBuilder};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Whose a session is.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -20,13 +21,25 @@ pub struct Owner {
 
 pub struct Sessions(PathBuf);
 
+/// How long an ended session is remembered, so that a client that never heard of its start does
+/// not start it again.
+pub const REMEMBERED: Duration = Duration::from_secs(3600);
+/// Added to the name of a session that has ended.
+const ENDED: &str = ".ended";
+
 /// A session's directory, removed when dropped.
 pub struct Place(PathBuf);
 
 impl Drop for Place {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        forget(&self.0);
     }
+}
+
+/// Removes a session, but remembers that it was there.
+fn forget(dir: &Path) {
+    let _ = fs::write(dir.with_extension(&ENDED[1..]), "");
+    let _ = fs::remove_dir_all(dir);
 }
 
 impl Sessions {
@@ -58,16 +71,33 @@ impl Sessions {
         match UnixStream::connect(dir.join("socket")) {
             Ok(stream) => Ok(Some(stream)),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
-                let _ = fs::remove_dir_all(dir); // left behind when a process was killed
+                if dir.exists() {
+                    forget(&dir); // left behind when a process was killed
+                }
                 Ok(None)
             }
             Err(e) => Err(e).context("connecting to a session"),
         }
     }
 
+    /// Whether this session was there and has ended, not too long ago.
+    pub fn has_ended(&self, session: &SessionId) -> bool {
+        self.dir(session).with_extension(&ENDED[1..]).exists()
+    }
+
+    fn clean_up(&self) {
+        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            let is_old = || entry.metadata().ok()?.modified().ok()?.elapsed().ok().map(|age| age > REMEMBERED);
+            if entry.file_name().to_string_lossy().ends_with(ENDED) && is_old() == Some(true) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
     /// Makes room for a session: its place, the socket to give to it, and the first connection to
     /// that. `None` if it exists already.
     pub fn claim(&self, session: &SessionId, owner: &Owner) -> Result<Option<(Place, UnixListener, UnixStream)>> {
+        self.clean_up();
         // It appears complete, with our own connection first in line, or not at all.
         let dir = self.0.join(format!("new-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -80,14 +110,16 @@ impl Sessions {
             Ok((listener, first))
         };
         let (listener, first) = made().context("making a session's socket")?;
-        let mut place = Place(dir);
-        match fs::rename(&place.0, self.dir(session)) {
-            Ok(()) => {
-                place.0 = self.dir(session);
-                Ok(Some((place, listener, first)))
+        let place = self.dir(session);
+        match fs::rename(&dir, &place) {
+            Ok(()) => Ok(Some((Place(place), listener, first))),
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir);
+                match e.kind() {
+                    ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists => Ok(None),
+                    _ => Err(e).context("making a session's directory"),
+                }
             }
-            Err(e) if matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists) => Ok(None),
-            Err(e) => Err(e).context("making a session's directory"),
         }
     }
 }
@@ -120,7 +152,9 @@ mod tests {
         assert_eq!(sessions.owner(&[7; 16]), Some(owner.clone()));
         assert!(sessions.claim(&[7; 16], &owner).unwrap().is_none(), "exists");
         assert!(sessions.connect(&[7; 16]).unwrap().is_some());
+        assert!(!sessions.has_ended(&[7; 16]));
         drop(new);
+        assert!(sessions.has_ended(&[7; 16]) && !sessions.has_ended(&[8; 16]));
         assert_eq!(sessions.owner(&[7; 16]), None);
         assert!(sessions.connect(&[7; 16]).unwrap().is_none());
         fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

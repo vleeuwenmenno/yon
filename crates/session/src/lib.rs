@@ -19,8 +19,6 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
-/// Kept after the client was told that the program ended, in case that never arrived.
-const ABANDONED_AFTER_EXIT: Duration = Duration::from_secs(600);
 /// If the last screen does not get through in this time, tell the exit status anyway.
 const LAST_SCREEN: Duration = Duration::from_secs(10);
 /// A program that shows what is typed does so within this time.
@@ -268,6 +266,7 @@ impl InTerminal {
                 self.client = Some(Client { since: now, sender: Sender::new(), lines_sent: lines, lines_have: lines, link });
                 self.news.title = self.title.clone();
                 self.changed = Some(now);
+                self.exit_told = false; // it may never have arrived
             }
             Command::Detach(number) => {
                 if current(number).is_some() {
@@ -340,8 +339,7 @@ impl InTerminal {
             self.serve_client(&mut wake);
             return Some(wake.at);
         }
-        let limit = if self.exit_told { ABANDONED_AFTER_EXIT } else { self.abandoned };
-        (now < self.alone + limit).then_some(wake.at)
+        (now < self.alone + self.abandoned).then_some(wake.at)
     }
 
     fn look_at_program(&mut self, now: Instant, wake: &mut Wake) {

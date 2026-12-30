@@ -52,6 +52,8 @@ struct Ui {
     traffic: Traffic,
     started: Instant,
     first_screen: Option<Duration>,
+    /// Whether the server may have something that was typed.
+    sent: bool,
     /// Text typed before the first screen was shown in a place we could not know. Its end, and
     /// then the counters to leave out.
     early: Option<u64>,
@@ -149,7 +151,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
         // It may contain a password, so only say how much it was.
         End::Failed(e) => {
             let count = String::from_utf8_lossy(ui.log.bytes.make_contiguous()).chars().count();
-            let fate = if ui.first_screen.is_none() { "were dropped, and ran nowhere" } else { "may not have arrived" };
+            let fate = if !ui.sent { "were dropped, and ran nowhere" } else { "may not have arrived" };
             bail!("{e:#}\n{count} typed characters {fate}")
         }
     }
@@ -196,6 +198,7 @@ impl Ui {
             traffic: Traffic::default(),
             started,
             first_screen: None,
+            sent: false,
             early: None,
             early_guesses: Counters::default(),
         }
@@ -262,7 +265,7 @@ impl Ui {
                 let (cols, rows) = terminal::size();
                 self.painter = Painter::new(cols, rows);
                 let terminal = Some(Size { cols, rows, cursor_row: row });
-                let _ = reply.send(Start { return_key: [0; 32], terminal, command: self.command.clone(), language: language() });
+                let _ = reply.send(Start { return_key: [0; 32], terminal, command: self.command.clone(), asked_before: None, language: language() });
                 return self.typed(early);
             }
             Event::Up { number, mut login, link } => {
@@ -279,8 +282,10 @@ impl Ui {
                 self.traffic.restart();
                 self.receiver = Receiver::new();
                 self.link = Some((number, link));
+                self.sent = true;
                 self.down = None;
             }
+            Event::Refused => self.sent = false,
             Event::Ready => self.status = None,
             Event::Down(number) if current == Some(number) => {
                 self.traffic.count(self.link.as_ref());

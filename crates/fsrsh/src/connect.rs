@@ -57,6 +57,8 @@ pub enum Event {
         login: Login,
         link: Link,
     },
+    /// The server did not accept that login, and dropped what came with it. Another may follow.
+    Refused,
     /// Logged in.
     Ready,
     /// The connection is gone; another is on its way.
@@ -90,6 +92,8 @@ struct Connector {
     session: SessionId,
     return_key: PrivateKey,
     start: Option<Start>,
+    /// When a login that could start the session was first sent.
+    asked: Option<Instant>,
     host: Option<HostKey>,
     keys: Option<Keys>,
     logged_in: bool,
@@ -111,7 +115,7 @@ impl Connector {
         aws_lc_rs::rand::fill(&mut session).expect("the system has random numbers");
         aws_lc_rs::rand::fill(&mut seed).expect("the system has random numbers");
         let return_key = Ed25519Keypair::from_seed(&seed).into();
-        Self { target, events, session, return_key, start: None, host: None, keys: None, logged_in: false, number: 0, network: network::watch() }
+        Self { target, events, session, return_key, start: None, asked: None, host: None, keys: None, logged_in: false, number: 0, network: network::watch() }
     }
 
     async fn run(mut self, mut stalled: watch::Receiver<u32>) -> Result<()> {
@@ -250,6 +254,8 @@ impl Connector {
             };
             let login = Login { user: self.target.user.clone(), session: self.session, proofs, open };
             self.tell(Event::Up { number, login, link: link.clone() }).await?;
+            let asked_before = self.asked;
+            self.asked.get_or_insert_with(Instant::now);
             match in_time(message::receive(&mut receive, MAX_MESSAGE)).await? {
                 ToClient::Accepted { proof } => {
                     self.logged_in = true;
@@ -261,7 +267,17 @@ impl Connector {
                     return Ok(Active { number, connection: connection.clone(), _tasks: tasks });
                 }
                 ToClient::Challenge(_) if self.logged_in => return Err(anyhow!("the server no longer lets this session in").into()),
-                ToClient::Challenge(next) => challenge = next,
+                ToClient::Challenge(next) => {
+                    challenge = next;
+                    // Only this attempt did nothing for certain; an earlier connection may have done more.
+                    self.asked = asked_before;
+                    if asked_before.is_none() {
+                        self.tell(Event::Refused).await?;
+                    }
+                }
+                ToClient::Gone if !self.logged_in => {
+                    return Err(anyhow!("lost the connection while logging in, and the session is gone; what you started may or may not have run").into());
+                }
                 ToClient::Gone => {
                     return Err(anyhow!("the session no longer exists on the server; it may have been restarted, or the session was away too long").into());
                 }
@@ -329,7 +345,9 @@ impl Connector {
             start.return_key = self.return_key.public_key().key_data().ed25519().context("an Ed25519 key")?.0;
             self.start = Some(start);
         }
-        self.start.clone().context("just set")
+        let mut start = self.start.clone().context("just set")?;
+        start.asked_before = self.asked.map(|at| at.elapsed().as_secs() as u32);
+        Ok(start)
     }
 
     fn refused(&self) -> anyhow::Error {

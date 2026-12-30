@@ -52,7 +52,9 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
     let connector = tokio::spawn(keep_connected(target, send, stalled));
-    let mut input = if options.input { read_input() } else { mpsc::channel(1).1 };
+    let mut input = if options.input { None } else { Some(mpsc::channel(1).1) };
+    // The user may still have to answer questions on the same terminal.
+    let is_typed = std::io::stdin().is_terminal();
     let (out, mut written) = write_output();
     let mut job = Job { link: None, log: Log::default(), input_ended: false, got: Positions::default(), written: Positions::default(), out, exit: None };
     let mut interrupted = signal(SignalKind::interrupt())?;
@@ -71,7 +73,10 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
         tokio::select! {
             event = events.recv() => match event {
                 Some(Event::Status(status)) => waiting = Some((status, Instant::now())),
-                Some(Event::Ready) => waiting = None,
+                Some(Event::Ready) => {
+                    waiting = None;
+                    input.get_or_insert_with(read_input);
+                }
                 Some(Event::Ask { question, hidden, answer }) => {
                     match tokio::task::block_in_place(|| terminal::ask(&question, hidden)) {
                         Ok(text) => drop(answer.send(text)),
@@ -79,11 +84,15 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                     }
                 }
                 Some(Event::Prepare(reply)) => {
-                    drop(reply.send(Start { return_key: [0; 32], terminal: None, command: options.command.clone(), language: language() }));
+                    drop(reply.send(Start { return_key: [0; 32], terminal: None, command: options.command.clone(), asked_before: None, language: language() }));
                 }
                 Some(Event::Up { number, mut login, link }) => {
                     if let Open::Return { output, .. } = &mut login.open {
-                        *output = job.got;
+                        // Not `got`: the server would send more on top of what we still have to write.
+                        *output = job.written;
+                    }
+                    if !is_typed {
+                        input.get_or_insert_with(read_input);
                     }
                     let _ = link.to_server.send(ToServer::Login(login));
                     traffic.count(job.link.as_ref());
@@ -105,7 +114,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 Some(_) => {}
                 None => break Ok(255),
             },
-            bytes = input.recv(), if may_read => {
+            bytes = next(&mut input), if may_read => {
                 let at = job.log.end();
                 match bytes {
                     Some(bytes) => job.log.bytes.extend(bytes),
@@ -190,6 +199,14 @@ impl Job {
             message => ensure!(matches!(message, ToClient::Title(_) | ToClient::Bell | ToClient::Clipboard(_)), "the server does not make sense"),
         }
         Ok(())
+    }
+}
+
+/// More input, once we read it.
+async fn next(input: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
+    match input {
+        Some(input) => input.recv().await,
+        None => std::future::pending().await,
     }
 }
 

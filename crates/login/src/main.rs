@@ -13,11 +13,11 @@ mod system;
 use account::Account;
 use anyhow::{Context, Result, ensure};
 use fsrsh_local::{Answer, MAX_LOGIN, Request, Settings, Setup, helper, log, receive, send, send_file};
-use fsrsh_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, Start};
+use fsrsh_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
 use fsrsh_wire::proof::{self, HostKey, Purpose, Statement};
 use keys::Allowed;
 use nix::unistd::geteuid;
-use sessions::{Owner, Sessions};
+use sessions::{Owner, REMEMBERED, Sessions};
 use ssh_key::HashAlg;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -169,6 +169,13 @@ impl Server {
         }))
     }
 
+    /// Whether a session that is not there may have been: it ended, or we cannot know, because the
+    /// machine started since the client first asked, or that is too long ago.
+    fn may_have_run(&self, session: &SessionId, ago: u32) -> bool {
+        let ago = Duration::from_secs(ago.into()) + Duration::from_secs(60);
+        self.sessions.owner(session).is_none() && (self.sessions.has_ended(session) || ago > REMEMBERED || system::uptime() < ago)
+    }
+
     /// Starts a session and waits until it ends.
     fn start(&self, socket: &mut UnixStream, request: &Request, start: &Start, guest: Guest) -> Result<()> {
         let Guest { account, allowed, proof } = guest;
@@ -176,6 +183,10 @@ impl Server {
         let owner = Owner { user: account.name.clone(), return_key: start.return_key };
         // Asking twice to start a session is how a client recovers from a connection that died
         // before our answer arrived. What it typed already ran.
+        if start.asked_before.is_some_and(|ago| self.may_have_run(session, ago)) {
+            log(&format!("{}: not starting a session for {} that may have run before", request.client, account.name));
+            return Ok(send(socket, &Answer::Gone)?);
+        }
         let new = match self.sessions.owner(session) {
             None => self.sessions.claim(session, &owner)?,
             Some(_) => None,

@@ -1,7 +1,7 @@
 //! A command without a terminal: plain bytes in and out, all of them, in order.
 
 use crate::pty::{Account, hang_up, start_plain};
-use crate::{ABANDONED_AFTER_EXIT, Command, Link, exit_code};
+use crate::{Command, Link, exit_code};
 use fsrsh_wire::message::{MAX_OUTPUT, MAX_WAITING_INPUT, MAX_WAITING_OUTPUT, Positions, ToClient, ToServer};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -125,7 +125,6 @@ impl Job {
         let (mut out_buffer, mut err_buffer) = (vec![0; 1 << 16], vec![0; 1 << 16]);
         loop {
             let is_full = self.serve_client();
-            let limit = if self.exit_told { ABANDONED_AFTER_EXIT } else { self.abandoned };
             let is_alone = self.client.is_none();
             // Endless output must not keep commands from arriving.
             tokio::task::yield_now().await;
@@ -139,7 +138,7 @@ impl Job {
                 read = self.out.read(&mut out_buffer), if may_read_out => Woken::Out(read),
                 read = self.err.read(&mut err_buffer), if may_read_err => Woken::Err(read),
                 status = self.child.wait(), if self.ended.is_none() => Woken::Ended(status.map_or(255, exit_code)),
-                () = tokio::time::sleep_until((self.alone + limit).into()), if is_alone => Woken::Time,
+                () = tokio::time::sleep_until((self.alone + self.abandoned).into()), if is_alone => Woken::Time,
             };
             match woken {
                 Woken::Command(None) | Woken::Time => return,
@@ -169,6 +168,7 @@ impl Job {
             Command::Attach(link) => {
                 self.confirm(link.output);
                 (self.out.sent, self.err.sent, self.input_told) = (self.out.start, self.err.start, 0);
+                self.exit_told = false; // it may never have arrived
                 self.client = Some(link);
             }
             Command::Detach(number) if is_current(number, &self.client) => self.leave_client(),
