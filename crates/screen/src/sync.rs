@@ -1,0 +1,146 @@
+//! Keeps the client's screen equal to the server's over a link that loses and reorders packets.
+//!
+//! The server describes each update against the last screen the client confirmed. A lost update is
+//! never sent again; a newer one takes its place. Make a new pair for every connection.
+
+use crate::codec::DecodeError;
+use crate::screen::Screen;
+use crate::update::Update;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Screens remembered while waiting for a confirmation.
+const MAX_WAITING: usize = 200;
+/// Unconfirmed updates allowed at the start, and at most.
+const FIRST_WINDOW: f64 = 4.0;
+const MAX_WINDOW: f64 = 64.0;
+/// Extra delay that means a queue is building up.
+const QUEUE: Duration = Duration::from_millis(100);
+
+struct Sent {
+    id: u64,
+    screen: Arc<Screen>,
+    at: Instant,
+}
+
+/// The server's half.
+pub struct Sender {
+    next_id: u64,
+    /// The newest screen the client is known to have.
+    base: Option<(u64, Arc<Screen>)>,
+    waiting: VecDeque<Sent>,
+    /// Updates that may be under way at once: more while delay is low, fewer when it rises.
+    window: f64,
+    fastest: Duration,
+    narrowed: Option<Instant>,
+}
+
+impl Default for Sender {
+    fn default() -> Self {
+        Self { next_id: 1, base: None, waiting: VecDeque::new(), window: FIRST_WINDOW, fastest: Duration::MAX, narrowed: None }
+    }
+}
+
+impl Sender {
+    /// Starts with a client that has nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The client has screen `id`.
+    pub fn confirm(&mut self, id: u64, now: Instant) {
+        let Some(i) = self.waiting.iter().position(|s| s.id == id) else { return };
+        let took = now.saturating_duration_since(self.waiting[i].at);
+        self.fastest = self.fastest.min(took);
+        if took < self.fastest + QUEUE {
+            self.window = (self.window + 2.0 / self.window).min(MAX_WINDOW);
+        } else if self.narrowed.is_none_or(|at| now.saturating_duration_since(at) > took) {
+            // Once per round trip: the updates already under way will report the same queue.
+            self.window = (self.window / 2.0).max(1.0);
+            self.narrowed = Some(now);
+        }
+        self.base = Some((id, self.waiting[i].screen.clone()));
+        self.waiting.drain(..=i);
+    }
+
+    /// The client is known to have `screen`.
+    pub fn is_settled(&self, screen: &Screen) -> bool {
+        self.base.as_ref().is_some_and(|(_, s)| **s == *screen)
+    }
+
+    /// The next update to send, if one is needed and the link has room. `round_trip` is the
+    /// connection's current estimate.
+    pub fn next(&mut self, screen: &Arc<Screen>, round_trip: Duration, now: Instant) -> Option<Update> {
+        let patience = round_trip * 3 / 2 + QUEUE;
+        let age = |s: &Sent| now.saturating_duration_since(s.at);
+        let newest = self.waiting.back().map(|s| &s.screen).or(self.base.as_ref().map(|(_, s)| s));
+        let is_new = newest.is_none_or(|s| !Arc::ptr_eq(s, screen) && **s != **screen);
+        let has_room = self.waiting.iter().filter(|s| age(s) < patience).count() < self.window as usize;
+        let was_lost = self.waiting.back().is_some_and(|s| age(s) >= patience);
+        if !(is_new && has_room || was_lost) {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let (base_id, base) = self.base.as_ref().map_or((0, None), |(id, s)| (*id, Some(&**s)));
+        let update = Update::between(id, base_id, base, screen);
+        self.waiting.push_back(Sent { id, screen: screen.clone(), at: now });
+        if self.waiting.len() > MAX_WAITING {
+            self.waiting.pop_front();
+        }
+        Some(update)
+    }
+
+    /// When [`next`](Self::next) should be asked again even if nothing changes.
+    pub fn retry_at(&self, round_trip: Duration) -> Option<Instant> {
+        self.waiting.back().map(|s| s.at + round_trip * 3 / 2 + QUEUE)
+    }
+}
+
+/// The client's half.
+#[derive(Default)]
+pub struct Receiver {
+    /// Screens the server may still build on.
+    screens: BTreeMap<u64, Arc<Screen>>,
+}
+
+impl Receiver {
+    /// Starts with nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Handles an update. Returns the new screen, or `None` if the update was old news.
+    /// Afterwards, always send [`confirmation`](Self::confirmation), also for old news: the
+    /// earlier confirmation may have been lost.
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<Option<Arc<Screen>>, DecodeError> {
+        let update = Update::decode(bytes)?;
+        if update.id <= self.confirmation() {
+            return Ok(None);
+        }
+        let base = match update.base {
+            0 => None,
+            id => match self.screens.get(&id) {
+                Some(screen) => Some(&**screen),
+                None => return Ok(None),
+            },
+        };
+        let screen = Arc::new(update.apply(base));
+        // The server only moves on to newer bases, so older screens are done.
+        self.screens = self.screens.split_off(&update.base);
+        if self.screens.len() > MAX_WAITING {
+            let second = self.screens.keys().nth(1).copied();
+            second.and_then(|id| self.screens.remove(&id));
+        }
+        self.screens.insert(update.id, screen.clone());
+        Ok(Some(screen))
+    }
+
+    /// Number of the newest screen we have. Only this one is ever confirmed: confirming an update
+    /// that arrived late, and was therefore not kept, would leave the server building on a screen
+    /// we do not have.
+    pub fn confirmation(&self) -> u64 {
+        self.screens.last_key_value().map_or(0, |(id, _)| *id)
+    }
+}

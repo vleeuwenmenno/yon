@@ -17,7 +17,7 @@ Each step ends in something that runs and is tested. The demo stays in `poc/` as
 
 ## Steps
 
-**1. Screen core.**
+**1. Screen core.** Built in [crates/screen](../crates/screen).
 Done when: every recording replays to the same screen on both sides with random loss, and fuzzing for an hour finds no crash.
 
 **2. A usable session, without root.**

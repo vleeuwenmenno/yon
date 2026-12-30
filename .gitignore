@@ -1,2 +1,4 @@
 poc/out/
 __pycache__/
+target/
+fuzz-*.log

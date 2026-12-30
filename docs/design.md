@@ -30,7 +30,7 @@ Mosh proved this design in 2012, and already meets most of the bandwidth goal. f
 - **`alacritty_terminal`** as the terminal emulator. It displayed a real Claude Code session correctly, agreed with `libghostty-vt` in [our test](research.md#terminal-libraries), is memory-safe Rust, and builds with `cargo` alone, which makes distribution packages much easier.
 - **Scrollback in the terminal's own history**, not in a separate viewer. See [Scrollback](#scrollback).
 - **Single commands are included**, because connecting is the largest gain we measured: 0.54 s against 4.15 s ([test](research.md#one-command)). See [Single commands](#single-commands).
-- **UDP port 22** by default. It is easy to remember, and on Linux an ordinary user cannot take it over while the service is stopped. Networks that block it need another port, such as 443.
+- **UDP port 444** by default. On Linux an ordinary user cannot take over a port that low while the service is stopped. Networks that block it need another port, such as 443.
 - **No TCP fallback.** If UDP is blocked, the client says so and suggests SSH.
 - **Abandoned sessions** end after 3 days, which survives a weekend. Only the client that started a session returns to it; moving between machines is tmux's job.
 - **Linux first**, on both sides.
@@ -158,6 +158,8 @@ Two round trips are the minimum for a new connection, because keystrokes and com
 ## Character widths
 
 The server's emulator and your terminal can disagree on how wide a character is, for example for flag emoji. The client therefore places text at explicit positions, so a disagreement cannot shift the rest of the line.
+
+**Not passed on:** images, the extended "kitty" keyboard protocol, questions about the terminal's colours, and changes to its colour palette. Programs are told these are missing, or get no answer.
 
 **Same screen, not a new one.** A session continues in the user's terminal below what is already there, as SSH does. It never switches to a separate full screen the way mosh and tmux do, unless the program inside asks for one.
 

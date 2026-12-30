@@ -4,7 +4,7 @@
 
 **Fast Secure Remote Shell**: a remote terminal for bad connections.
 
-> **Status: design stage.** There is nothing to install yet. This repository holds the design, the measurements behind it, and a [demo](poc/demo/README.md) you can try over your existing SSH login.
+> **Status: being built.** There is nothing to install yet; [docs/plan.md](docs/plan.md) shows how far it is. To get an idea, there is a [demo](poc/demo/README.md) you can try over your existing SSH login.
 
 SSH forwards every byte a program prints. A full-screen program that repaints 60 times a second costs about 700 KB/s over SSH, even when almost nothing on screen changes. When a packet is lost, everything behind it waits.
 

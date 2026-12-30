@@ -40,6 +40,12 @@ Three levels, cheapest first:
 
 Report the median, p95 and p99. A median hides exactly the stalls this project is about.
 
+```sh
+cargo test --release                                   # everything; also replays your recordings if there are any
+SEEDS=60000 cargo test --release --test bad_link       # the same with many more random programs, about 3 minutes
+cd crates/screen && cargo fuzz run program_output      # or server_updates; needs cargo-fuzz and nightly Rust
+```
+
 ## Decisions
 
 1. Write the question under [open questions](docs/design.md#open-questions).

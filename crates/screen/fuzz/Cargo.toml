@@ -1,0 +1,27 @@
+[package]
+name = "fsrsh-screen-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+fsrsh-screen = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "program_output"
+path = "fuzz_targets/program_output.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "server_updates"
+path = "fuzz_targets/server_updates.rs"
+test = false
+doc = false

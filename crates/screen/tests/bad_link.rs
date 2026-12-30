@@ -1,0 +1,184 @@
+//! Whatever a program prints and however bad the link, the user ends up with the right screen
+//! and the right scrollback.
+
+mod common;
+use common::{Random, Session};
+use fsrsh_screen::{Program, Terminal};
+
+/// Output a program might produce, including nonsense.
+fn some_output(random: &mut Random) -> Vec<u8> {
+    let mut out = Vec::new();
+    for _ in 0..random.below(12) {
+        let (a, b) = (random.below(30), random.below(90));
+        let piece = match random.below(26) {
+            0..6 => format!("line {a} of some text\r\n"),
+            6 => "日本語 wide\r\n".into(),
+            7 => "e\u{301}a 👩\u{200d}💻 \u{1f1ef}\u{1f1f5} x".into(),
+            8 => format!("\x1b[{a};{b}H"),
+            9 => format!("\x1b[{};{}m", 30 + a % 8, b % 10),
+            10 => format!("\x1b[38;2;{a};{b};7;48;5;{b}mrgb\x1b[4:3;58:2::{a}:{b}:9mcurly"),
+            11 => "\x1b[0m".into(),
+            12 => format!("\x1b[{}J", a % 3),
+            13 => format!("\x1b[{}K", a % 3),
+            14 => format!("\x1b[{a};{b}r"),
+            15 => format!("\x1b[{}L\x1b[{}P", a % 5, b % 9),
+            16 => "\x1b[?1049h".into(),
+            17 => "\x1b[?1049l".into(),
+            18 => format!("\x1b]8;;https://example.com/{a}\x1b\\link\x1b]8;;\x1b\\"),
+            19 => "\t\x08\x1bM".into(),
+            20 => format!("\x1b[?{}{}", random.pick(&[1, 25, 1000, 1002, 1006, 2004]), random.pick(&['h', 'l'])),
+            21 => format!("\x1b[{}S\x1b[{}T", a % 4, b % 4),
+            22 => "x".repeat(b + 40),
+            23 => "\r\n".repeat(a),
+            24 => format!("\x1b[{}@\x1b[{}X", a % 7, b % 7),
+            _ => (0..a).map(|_| random.below(256) as u8 as char).filter(|c| *c != '\u{1b}').collect(),
+        };
+        out.extend(piece.into_bytes());
+    }
+    out
+}
+
+/// More with `SEEDS=100000`.
+fn seeds(default: u64) -> u64 {
+    std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(default)
+}
+
+#[test]
+fn random_programs_on_random_links() {
+    for seed in 1..=seeds(300) {
+        let mut random = Random(seed * 7919);
+        let (cols, rows) = (random.below(90) as u16 + 10, random.below(30) as u16 + 4);
+        let loss = random.pick(&[0, 5, 30, 60]);
+        let mut session = Session::new(cols, rows, random.below(40) as u16, loss, seed);
+        for _ in 0..60 {
+            let output = some_output(&mut random);
+            session.server.write(&output);
+            for _ in 0..random.below(4) {
+                session.step();
+            }
+        }
+        // End a half-finished sequence of random bytes, and the frame it may have begun.
+        session.server.write(b"\x18\x1b\\");
+        session.server.stop_waiting();
+        session.settle();
+        session.assert_same(&format!("seed {seed}, {loss}% loss"));
+        if !session.received.meta.alt {
+            let (local, sent) = (&session.local_lines, &session.sent_lines);
+            let (mine, rest) = local.split_at(local.len() - sent.len());
+            assert_eq!(rest, sent, "seed {seed}: scrollback");
+            assert!(mine.iter().enumerate().all(|(i, l)| *l == format!("mine {i}")), "seed {seed}: the user's own lines");
+        }
+    }
+}
+
+#[test]
+fn scrollback_is_complete_and_in_order() {
+    for (seed, loss) in [(1, 0), (2, 20), (3, 60)] {
+        let mut session = Session::new(60, 12, 7, loss, seed);
+        for i in 0..2000 {
+            session.server.write(format!("line {i}\r\n").as_bytes());
+            if i % 7 == 0 {
+                session.step();
+            }
+        }
+        session.settle();
+        session.assert_same("after 2000 lines");
+        let wanted: Vec<String> = (0..7).map(|i| format!("mine {i}")).chain((0..1989).map(|i| format!("line {i}"))).collect();
+        assert_eq!(session.local_lines, wanted, "{loss}% loss");
+    }
+}
+
+#[test]
+fn too_much_output_is_cut_and_says_so() {
+    let mut session = Session::new(60, 12, 0, 0, 1);
+    for i in 0..30_000 {
+        session.server.write(format!("{i}\r\n").as_bytes());
+    }
+    session.settle();
+    let lines = &session.local_lines;
+    assert!(lines[lines.len() - 10_001].starts_with("--- 19989 lines skipped"));
+    assert_eq!(lines[lines.len() - 1], "29988");
+}
+
+#[test]
+fn resizing_ends_with_the_right_screen() {
+    for seed in 1..=seeds(60) {
+        let mut random = Random(seed * 104_729);
+        let mut session = Session::new(80, 24, 3, 20, seed);
+        for _ in 0..30 {
+            session.server.write(&some_output(&mut random));
+            if random.percent(20) {
+                session.resize(random.below(100) as u16 + 2, random.below(40) as u16 + 2);
+            }
+            session.step();
+        }
+        session.server.write(b"\x18\x1b\\");
+        session.server.stop_waiting();
+        // The user's terminal moves its own text when resized, so compare after a full repaint.
+        session.server.write(b"\x1b[?1049h\x1b[r\x1b[0m\x1b[H\x1b[2Jfresh");
+        session.settle();
+        session.assert_same(&format!("seed {seed}"));
+    }
+}
+
+/// Real programs, if they were recorded with `poc/run.sh record`. The recordings are private.
+#[test]
+fn recorded_programs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../poc/out/rec");
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    for file in files.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "json")) {
+        let recording: Recording = serde_json::from_slice(&std::fs::read(&file).expect("readable")).expect("a recording");
+        for loss in [0, 10, 50] {
+            let mut session = Session::new(recording.cols, recording.rows, 5, loss, 11);
+            let mut plain = Terminal::new(recording.cols, recording.rows, 5);
+            let (mut passed, mut checks) = (0.0, 0);
+            for (at, output) in &recording.ev {
+                while passed < *at {
+                    session.step();
+                    passed += 0.01;
+                }
+                let output = decode_base64(output);
+                session.server.write(&output);
+                plain.write(&output);
+                if checks < 20 && *at > recording.secs * f64::from(checks) / 20.0 && session.server.drawing_until().is_none() {
+                    checks += 1;
+                    session.settle();
+                    session.assert_same(&format!("{} at {at:.1} s, {loss}% loss", file.display()));
+                }
+            }
+            session.settle();
+            session.assert_same(&format!("{}, {loss}% loss", file.display()));
+            let program = Program { seen: 0, echo: true, shell: true };
+            assert_eq!(plain.screen(program).rows, session.received.rows);
+            println!("{}, {loss}% loss: {} updates", file.file_name().unwrap_or_default().display(), session.updates);
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Recording {
+    cols: u16,
+    rows: u16,
+    secs: f64,
+    ev: Vec<(f64, String)>,
+}
+
+fn decode_base64(text: &str) -> Vec<u8> {
+    let value = |b: u8| match b {
+        b'A'..=b'Z' => b - b'A',
+        b'a'..=b'z' => b - b'a' + 26,
+        b'0'..=b'9' => b - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let (mut out, mut bits, mut count) = (Vec::new(), 0u32, 0);
+    for b in text.bytes().filter(|b| *b != b'=') {
+        bits = bits << 6 | u32::from(value(b));
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
+}

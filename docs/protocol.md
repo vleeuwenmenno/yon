@@ -44,10 +44,10 @@ A key proof is an OpenSSH `SSHSIG` signature with namespace `fsrsh-login-1` over
 | Input stream | To server | Position and bytes. The first position is the last one the server confirmed |
 | Screen datagrams | To client | Update number, the update it builds on, last keystroke included, changed cells |
 | Screen stream | To client | One update too large for a datagram |
-| Confirmations, as datagrams | To server | Number of the update received |
+| Confirmations, as datagrams | To server | Number of the newest update the client kept, repeated for every update that arrives late |
 | Scrollback stream | To client | Numbered lines, or a count of skipped ones |
 
-Messages are a 4-byte length and `postcard` data. The limit is 1 MB after decompression, and a longer message closes the connection. Each message is compressed on its own.
+Messages are a 4-byte length and `postcard` data. The limit after decompression is 4 MB for a screen update and 1 MB for anything else. A longer message closes the connection. So does a control character in screen text, since it could carry a command for the user's terminal. Each message is compressed on its own.
 
 Titles and clipboard text come from programs on the server. The client strips control characters. Programs may set the clipboard, but never read it.
 
