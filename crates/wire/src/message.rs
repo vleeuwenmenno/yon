@@ -8,11 +8,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// Longest message.
 pub const MAX_MESSAGE: usize = 1 << 20;
 /// Longest message a server reads before the client has logged in.
-pub const MAX_BEFORE_LOGIN: usize = 16 << 10;
+pub const MAX_BEFORE_LOGIN: usize = 64 << 10;
 /// Most a client sends in one [`ToServer::Input`], so that it fits before login too.
 pub const MAX_INPUT: usize = 8 << 10;
 /// Keystrokes that may wait for a program: the client refuses more, and the server disconnects.
 pub const MAX_WAITING_INPUT: usize = 1 << 20;
+/// Output of a command, of each kind, that may wait for the client: beyond it, the command waits.
+pub const MAX_WAITING_OUTPUT: usize = 4 << 20;
+/// Most output in one [`ToClient::Output`].
+pub const MAX_OUTPUT: usize = 32 << 10;
 /// Most proofs in one login attempt.
 pub const MAX_PROOFS: usize = 3;
 /// Login attempts on one connection.
@@ -34,6 +38,10 @@ pub enum ToServer {
         /// The bytes.
         bytes: Vec<u8>,
     },
+    /// There will be no more input after this position.
+    InputEnd(u64),
+    /// Output of a command that has been passed on: everything before these positions.
+    HaveOutput(Positions),
     /// The user's terminal has a new size.
     Resize {
         /// Columns.
@@ -69,7 +77,18 @@ pub enum Open {
     Return {
         /// The first line of scrollback the client does not have.
         lines: u64,
+        /// The output of a command that the client has.
+        output: Positions,
     },
+}
+
+/// A place in the output of a command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Positions {
+    /// In the normal output.
+    pub out: u64,
+    /// In the error output.
+    pub err: u64,
 }
 
 /// A new session.
@@ -78,14 +97,23 @@ pub struct Start {
     /// Public Ed25519 key, made for this session only, that proves later that the same client
     /// returns. The user's own key is then not needed: it may want to be touched.
     pub return_key: [u8; 32],
-    /// Columns of the user's terminal.
+    /// The user's terminal. Without it, the output arrives as plain bytes.
+    pub terminal: Option<Size>,
+    /// What the login shell runs. Without it, the shell reads what is typed.
+    pub command: Option<String>,
+    /// Language settings: `LANG` and `LC_*`.
+    pub language: Vec<(String, String)>,
+}
+
+/// A terminal as the session finds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Size {
+    /// Columns.
     pub cols: u16,
-    /// Rows of the user's terminal.
+    /// Rows.
     pub rows: u16,
     /// Row of the cursor; what is above stays the user's.
     pub cursor_row: u16,
-    /// Language settings: `LANG` and `LC_*`.
-    pub language: Vec<(String, String)>,
 }
 
 /// From the server.
@@ -108,6 +136,17 @@ pub enum ToClient {
     Bell,
     /// Text for the clipboard.
     Clipboard(String),
+    /// Output of a command.
+    Output {
+        /// Error output.
+        err: bool,
+        /// Position of the first byte.
+        at: u64,
+        /// The bytes.
+        bytes: Vec<u8>,
+    },
+    /// The command has taken all input before this position.
+    HaveInput(u64),
     /// The program has ended with this status, and everything it showed has arrived.
     Exit(i32),
 }

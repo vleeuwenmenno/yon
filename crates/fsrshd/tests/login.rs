@@ -2,15 +2,15 @@
 #![allow(missing_docs)]
 
 use fsrsh_screen::{Receiver, Screen};
-use fsrsh_wire::message::{self, Login, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, SessionId, Start, ToClient, ToServer};
-use fsrsh_wire::proof::{Proof, Purpose, Statement};
-use fsrsh_wire::quic::{self, Close, HostKey, SERVER_NAME};
+use fsrsh_wire::message::{self, Login, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
+use fsrsh_wire::proof::{HostKey, Proof, Purpose, Statement};
+use fsrsh_wire::quic::{self, Close, SERVER_NAME};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,12 +27,21 @@ struct Server {
 impl Server {
     /// A server that lets in the keys with these seeds.
     fn start(name: &str, seeds: &[u8]) -> Self {
+        let keys: Vec<String> = seeds.iter().map(|s| public(*s)).collect();
+        Self::with_keys(name, &keys.join("\n"))
+    }
+
+    fn with_keys(name: &str, keys: &str) -> Self {
         let home = std::env::temp_dir().join(format!("fsrshd-{name}-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        let keys: String = seeds.iter().map(|s| key(*s).public_key().to_openssh().unwrap() + "\n").collect();
         std::fs::write(home.join(".ssh/authorized_keys"), keys).unwrap();
+        let (process, user, address) = Self::run(&home, "127.0.0.1:0");
+        Self { process, home, address, user }
+    }
+
+    fn run(home: &Path, listen: &str) -> (Child, String, SocketAddr) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fsrshd"));
-        command.args(["--user", "--listen", "127.0.0.1:0"]).env("HOME", &home).env_remove("XDG_STATE_HOME");
+        command.args(["--user", "--listen", listen]).env("HOME", home).env("XDG_RUNTIME_DIR", home).env_remove("XDG_STATE_HOME");
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let mut lines = BufReader::new(process.stderr.take().unwrap()).lines();
         // serving USER on UDP ADDRESS, key SHA256:...
@@ -40,7 +49,18 @@ impl Server {
         let words: Vec<&str> = first.split([' ', ',']).collect();
         let (user, address) = (words[1].to_owned(), words[4].parse().unwrap());
         std::thread::spawn(move || lines.map_while(Result::ok).for_each(|l| eprintln!("server: {l}")));
-        Self { process, home, address, user }
+        (process, user, address)
+    }
+
+    /// Stops the server, politely or not, and starts another in its place.
+    fn restart(&mut self, signal: &str) {
+        Command::new("kill").args([signal, &self.process.id().to_string()]).status().unwrap();
+        self.process.wait().unwrap();
+        self.process = Self::run(&self.home, &self.address.to_string()).0;
+    }
+
+    fn sessions(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.home.join("fsrshd")).into_iter().flatten().map(|e| e.unwrap().path()).collect()
     }
 
     async fn connect(&self) -> Client {
@@ -61,6 +81,11 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+        for session in self.sessions() {
+            if let Ok(login) = std::fs::read_to_string(session.join("pid")) {
+                let _ = Command::new("pkill").args(["-P", &login]).status();
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
@@ -75,7 +100,7 @@ struct Client {
 
 impl Client {
     fn statement(&self, user: &str) -> Statement {
-        Statement::new(&self.connection, &self.challenge, &self.host, user).unwrap()
+        Statement::new(&self.challenge, &quic::unique(&self.connection).unwrap(), &self.host, user)
     }
     fn prove(&self, seed: u8, purpose: Purpose, user: &str) -> Proof {
         Proof::sign(&key(seed), purpose, &self.statement(user)).unwrap()
@@ -92,6 +117,18 @@ impl Client {
     async fn log_in(&mut self, login: Login) -> ToClient {
         self.say(&ToServer::Login(login)).await;
         self.next().await
+    }
+
+    /// The normal output of a command, and its status.
+    async fn output(&mut self) -> (String, i32) {
+        let mut output = Vec::new();
+        loop {
+            match self.next().await {
+                ToClient::Output { bytes, .. } => output.extend(bytes),
+                ToClient::Exit(code) => return (String::from_utf8(output).unwrap(), code),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// Follows the screen until `done`, confirming everything.
@@ -122,9 +159,20 @@ impl Client {
 fn key(seed: u8) -> PrivateKey {
     Ed25519Keypair::from_seed(&[seed; 32]).into()
 }
+const RETURN: Open = Open::Return { lines: 0, output: Positions { out: 0, err: 0 } };
+
+fn public(seed: u8) -> String {
+    key(seed).public_key().to_openssh().unwrap()
+}
+fn return_key(seed: u8) -> [u8; 32] {
+    key(seed).public_key().key_data().ed25519().unwrap().0
+}
 fn start(return_seed: u8) -> Open {
-    let return_key = key(return_seed).public_key().key_data().ed25519().unwrap().0;
-    Open::Start(Start { return_key, cols: 80, rows: 24, cursor_row: 0, language: vec![] })
+    let terminal = Some(Size { cols: 80, rows: 24, cursor_row: 0 });
+    Open::Start(Start { return_key: return_key(return_seed), terminal, command: None, language: vec![] })
+}
+fn run(return_seed: u8, command: &str) -> Open {
+    Open::Start(Start { return_key: return_key(return_seed), terminal: None, command: Some(command.into()), language: vec![] })
 }
 fn input(at: usize, text: &str) -> ToServer {
     ToServer::Input { at: at as u64, bytes: text.into() }
@@ -159,7 +207,7 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
 
     // Returning needs only the key that was made for this session.
     let mut client = server.connect().await;
-    let login = server.login([7; 16], client.prove(2, Purpose::Return, &server.user), Open::Return { lines: 0 });
+    let login = server.login([7; 16], client.prove(2, Purpose::Return, &server.user), RETURN);
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     client.say(&input(first.len(), second)).await;
     let done = first.len() + second.len();
@@ -172,6 +220,117 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
         }
     }
     assert_eq!(ran(), "ab");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_survive_the_server() {
+    let mut server = Server::start("survive", &[1]);
+    let mut client = server.connect().await;
+    let login = server.login([7; 16], client.prove(1, Purpose::Login, &server.user), start(2));
+    assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    client.say(&input(0, " cd .ssh\r")).await;
+    client.watch(|s| s.meta.seen == 9).await;
+    let mut typed = 9;
+    for signal in ["-TERM", "-KILL"] {
+        server.restart(signal);
+        if signal == "-TERM" {
+            let closed = client.connection.closed().await;
+            assert!(closed.to_string().contains(&(Close::Restarting as u32).to_string()), "{closed}");
+        }
+        client = server.connect().await;
+        let login = server.login([7; 16], client.prove(2, Purpose::Return, &server.user), RETURN);
+        assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+        let line = format!(" pwd >> ../{}\r", signal.trim_start_matches('-'));
+        client.say(&input(typed, &line)).await;
+        typed += line.len();
+        client.watch(|s| s.meta.seen == typed as u64).await;
+        let pwd = std::fs::read_to_string(server.home.join(&signal[1..])).unwrap();
+        assert!(pwd.trim().ends_with(".ssh"), "the same shell: {pwd}");
+    }
+    assert_eq!(server.sessions().len(), 1);
+    client.say(&ToServer::Close).await;
+    while !server.sessions().is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_key_does_what_it_may_and_no_more() {
+    let keys =
+        format!("command=\"echo only this; echo $SSH_ORIGINAL_COMMAND\",restrict {}\nfrom=\"10.0.0.0/8\" {}\nno-pty {}", public(1), public(3), public(4));
+    let server = Server::with_keys("restricted", &keys);
+    let me = &server.user;
+    for (number, seed, open, expected) in
+        [(1, 1, run(2, "rm -rf x"), Some("only this\nrm -rf x\n")), (2, 1, start(2), None), (3, 4, run(2, "echo free"), Some("free\n")), (4, 4, start(2), None)]
+    {
+        let mut client = server.connect().await;
+        let login = server.login([number; 16], client.prove(seed, Purpose::Login, me), open);
+        match (client.log_in(login).await, expected) {
+            (ToClient::Accepted { .. }, Some(expected)) => assert_eq!(client.output().await, (expected.into(), 0)),
+            (ToClient::Failed(why), None) => assert!(why.contains("terminal"), "{why}"),
+            (answer, _) => panic!("{number}: {answer:?}"),
+        }
+    }
+    let mut client = server.connect().await;
+    let elsewhere = server.login([5; 16], client.prove(3, Purpose::Login, me), run(2, "true"));
+    assert!(is_refused(&client.log_in(elsewhere).await), "from another network than it may");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_continues_where_it_was() {
+    let server = Server::start("command", &[1]);
+    let me = &server.user;
+    let mut client = server.connect().await;
+    // More than may wait, so it stops until we have confirmed some.
+    let command = "head -c 9000000 /dev/zero | tr '\\0' x; cat; echo oops >&2; exit 9";
+    let login = server.login([7; 16], client.prove(1, Purpose::Login, me), run(2, command));
+    assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    let mut got = 0;
+    while got < 3_000_000 {
+        if let ToClient::Output { at, bytes, .. } = client.next().await {
+            assert_eq!(at, got);
+            got += bytes.len() as u64;
+        }
+    }
+    client.connection.close(Close::Replaced.into(), b"");
+
+    let mut client = server.connect().await;
+    let output = Positions { out: got, err: 0 };
+    let login = server.login([7; 16], client.prove(2, Purpose::Return, me), Open::Return { lines: 0, output });
+    assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    client.say(&input(0, "\0\r\n~.")).await;
+    client.say(&ToServer::InputEnd(5)).await;
+    let (mut tail, mut errors) = (Vec::new(), Vec::new());
+    loop {
+        match client.next().await {
+            ToClient::Output { err: true, bytes, .. } => errors.extend(bytes),
+            ToClient::Output { at, bytes, .. } => {
+                assert_eq!(at, got, "nothing twice, nothing missing");
+                got += bytes.len() as u64;
+                tail = bytes;
+                client.say(&ToServer::HaveOutput(Positions { out: got, err: 0 })).await;
+            }
+            ToClient::Exit(code) => break assert_eq!(code, 9),
+            other => assert_eq!(other, ToClient::HaveInput(5)),
+        }
+    }
+    assert_eq!(got, 9_000_005);
+    assert!(tail.ends_with(b"\0\r\n~."), "bytes stay as they are");
+    assert_eq!(errors, b"oops\n");
+}
+
+/// What a client that leaves means for a command.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_ends_a_command() {
+    let server = Server::start("leaving", &[1]);
+    let mut client = server.connect().await;
+    let login = server.login([7; 16], client.prove(1, Purpose::Login, &server.user), run(2, "trap 'echo hup > hup; exit' HUP; echo ready; sleep 100 & wait"));
+    assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    assert!(matches!(client.next().await, ToClient::Output { .. }));
+    client.connection.close(Close::Done.into(), b"");
+    while !server.home.join("hup").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -218,14 +377,14 @@ async fn a_session_belongs_to_the_client_that_started_it() {
         [(1, Purpose::Return, "the user's key"), (6, Purpose::Return, "another key"), (2, Purpose::Login, "a proof for something else")]
     {
         let mut thief = server.connect().await;
-        let login = server.login([3; 16], thief.prove(seed, purpose, me), Open::Return { lines: 0 });
+        let login = server.login([3; 16], thief.prove(seed, purpose, me), RETURN);
         assert!(is_refused(&thief.log_in(login).await), "{what}");
     }
     let mut thief = server.connect().await;
     let login = server.login([3; 16], thief.prove(5, Purpose::Login, me), start(6));
     assert!(matches!(thief.log_in(login).await, ToClient::Gone), "the same number, another return key");
     let mut lost = server.connect().await;
-    let login = server.login([4; 16], lost.prove(2, Purpose::Return, me), Open::Return { lines: 0 });
+    let login = server.login([4; 16], lost.prove(2, Purpose::Return, me), RETURN);
     assert!(matches!(lost.log_in(login).await, ToClient::Gone), "no such session");
 
     // The owner noticed nothing.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Login through fsrsh
+After=nss-user-lookup.target
+CollectMode=inactive-or-failed
+
+# Whatever is set here also holds for the user's session, so there is little.
+[Service]
+ExecStart=-/usr/lib/fsrsh/fsrshd-login
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+KillMode=process
+TasksMax=infinity

@@ -1,0 +1,22 @@
+# Builds the working copy it is in: cd packaging/arch && makepkg -si
+pkgname=fsrsh
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A remote terminal for slow and unreliable links'
+arch=(x86_64 aarch64)
+license=(GPL-3.0-only)
+depends=(glibc gcc-libs pam systemd)
+makedepends=(cargo)
+optdepends=('openssh: names from ~/.ssh/config')
+backup=(etc/fsrsh/fsrshd.toml etc/pam.d/fsrsh)
+options=(!lto !debug)
+install=fsrsh.install
+
+build() {
+  cd "$startdir/../.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked
+}
+
+package() {
+  CARGO_TARGET_DIR="$srcdir/target" "$startdir/../install.sh" arch "$pkgdir"
+}

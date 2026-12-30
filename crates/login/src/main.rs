@@ -1,0 +1,289 @@
+//! Decides about one connection to `fsrshd`: who is there, and what they may do. Then it starts
+//! their session, or connects them to the one they had, and stays until the session it started
+//! has ended.
+//!
+//! It runs as root, one process for each connection. The network process at the other end of its
+//! standard input is not trusted: it cannot name a user without a proof that this process checks.
+
+mod account;
+mod keys;
+mod sessions;
+mod system;
+
+use account::Account;
+use anyhow::{Context, Result, ensure};
+use fsrsh_local::{Answer, MAX_LOGIN, Request, Settings, Setup, helper, log, receive, send, send_file};
+use fsrsh_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, Start};
+use fsrsh_wire::proof::{self, HostKey, Purpose, Statement};
+use keys::Allowed;
+use nix::unistd::geteuid;
+use sessions::{Owner, Sessions};
+use ssh_key::HashAlg;
+use std::io::ErrorKind;
+use std::net::SocketAddr;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// A little more than the network process gives a client.
+const PATIENCE: Duration = Duration::from_secs(130);
+const MAX_LANGUAGE: usize = 32;
+
+/// What this server serves.
+struct Server {
+    settings: Settings,
+    host: HostKey,
+    sessions: Sessions,
+    /// Set if it serves this account only, without root.
+    own: Option<Account>,
+}
+
+/// A client that has proved who it is.
+struct Guest {
+    account: Account,
+    allowed: Allowed,
+    proof: u8,
+}
+
+fn main() {
+    if let Err(e) = run() {
+        // It can contain what a client sent, so it is escaped, or it could forge lines.
+        log(&format!("{:?}", format!("{e:#}")));
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    socket.set_read_timeout(Some(PATIENCE)).context("started by hand? fsrshd starts this program")?;
+    let server = Server::find()?;
+    for _ in 0..MAX_ATTEMPTS {
+        let mut challenge = [0; 32];
+        getrandom::fill(&mut challenge)?;
+        send(&mut socket, &Answer::Challenge(challenge))?;
+        let request: Request = match receive(&mut socket, MAX_LOGIN) {
+            Err(e) if matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::WouldBlock) => return Ok(()), // the client left
+            request => request?,
+        };
+        let login = &request.login;
+        ensure!(login.proofs.len() <= MAX_PROOFS, "too many proofs");
+        let statement = Statement::new(&challenge, &request.unique, &server.host, &login.user);
+        let done = match &login.open {
+            Open::Return { .. } => server.return_to(&mut socket, &request, &statement)?,
+            Open::Start(start) => match server.check(&request, &statement)? {
+                Some(guest) => {
+                    server.start(&mut socket, &request, start, guest)?;
+                    true
+                }
+                None => false,
+            },
+        };
+        if done {
+            return Ok(());
+        }
+        log(&format!("{}: refused {:?}", request.client, login.user.chars().take(64).collect::<String>()));
+    }
+    Ok(())
+}
+
+impl Server {
+    fn find() -> Result<Self> {
+        use lexopt::prelude::*;
+        let (mut user, mut settings, mut host) = (false, Settings::default(), PathBuf::from("/etc/fsrsh/host_key.pub"));
+        let mut parser = lexopt::Parser::from_env();
+        while let Some(arg) = parser.next()? {
+            match arg {
+                Long("user") => user = true,
+                Long("authorized-keys") if user => settings.authorized_keys.push(parser.value()?.into()),
+                Long("host-key") if user => host = parser.value()?.into(),
+                _ => return Err(arg.unexpected().into()),
+            }
+        }
+        let (own, sessions) = if user {
+            settings.root_login = true;
+            // Ctrl-C, or stopping the server, must not end sessions.
+            let _ = nix::unistd::setsid();
+            let own = Account::own()?;
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("fsrshd"));
+            let dir = runtime.unwrap_or_else(|| own.home.join(".local/state/fsrsh/sessions"));
+            (Some(own), dir)
+        } else {
+            ensure!(geteuid().is_root(), "the system service must run as root");
+            settings = Settings::read(Path::new(Settings::FILE))?;
+            (None, "/run/fsrsh/sessions".into())
+        };
+        let text = std::fs::read_to_string(&host).with_context(|| host.display().to_string())?;
+        let host = HostKey::from_openssh(&text).with_context(|| format!("{} is not an Ed25519 key", host.display()))?;
+        Ok(Self { settings, host, sessions: Sessions::open(sessions)?, own })
+    }
+
+    /// Back to a session. False if the proof is no good.
+    fn return_to(&self, socket: &mut UnixStream, request: &Request, statement: &Statement) -> Result<bool> {
+        let login = &request.login;
+        let Some(owner) = self.sessions.owner(&login.session) else {
+            send(socket, &Answer::Gone)?;
+            return Ok(true);
+        };
+        let key = login.proofs.first().and_then(|p| p.verify(Purpose::Return, statement));
+        if owner.user != login.user || !key.is_some_and(|k| *k.key_data() == *proof::ed25519(owner.return_key).key_data()) {
+            return Ok(false);
+        }
+        self.connect(socket, request, 0)?;
+        Ok(true)
+    }
+
+    /// Passes on a connection to a session that exists.
+    fn connect(&self, socket: &mut UnixStream, request: &Request, proof: u8) -> Result<()> {
+        match self.sessions.connect(&request.login.session)? {
+            Some(session) => {
+                log(&format!("{}: {} is back", request.client, request.login.user));
+                accept(socket, proof, &session)
+            }
+            None => Ok(send(socket, &Answer::Gone)?),
+        }
+    }
+
+    /// Who this is, if one of the proofs lets them in.
+    fn check(&self, request: &Request, statement: &Statement) -> Result<Option<Guest>> {
+        let login = &request.login;
+        let keys: Vec<_> = (0u8..).zip(&login.proofs).filter_map(|(i, p)| Some((i, p.verify(Purpose::Login, statement)?))).collect();
+        let account = match &self.own {
+            Some(own) => Account::own().map(Some)?.filter(|_| own.name == login.user),
+            None => Account::find(&login.user)?,
+        };
+        let Some(account) = account.filter(|_| !keys.is_empty()) else { return Ok(None) };
+        if let Some(why) = account.refusal(&self.settings)? {
+            log(&format!("{}: refused {}: {why}", request.client, account.name));
+            return Ok(None);
+        }
+        let place = |file: &PathBuf| account.home.join(file.to_string_lossy().replace("%u", &account.name));
+        let files: Vec<PathBuf> = self.settings.authorized_keys.iter().map(place).collect();
+        let client = request.client.ip().to_canonical();
+        let found = account
+            .with_its_rights(|| keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &files, &account.home, account.uid, client)?))))?;
+        Ok(found.map(|(proof, key, allowed)| {
+            log(&format!("{}: {} logged in with {}", request.client, account.name, key.fingerprint(HashAlg::Sha256)));
+            Guest { account, allowed, proof }
+        }))
+    }
+
+    /// Starts a session and waits until it ends.
+    fn start(&self, socket: &mut UnixStream, request: &Request, start: &Start, guest: Guest) -> Result<()> {
+        let Guest { account, allowed, proof } = guest;
+        let session = &request.login.session;
+        let owner = Owner { user: account.name.clone(), return_key: start.return_key };
+        // Asking twice to start a session is how a client recovers from a connection that died
+        // before our answer arrived. What it typed already ran.
+        let new = match self.sessions.owner(session) {
+            None => self.sessions.claim(session, &owner)?,
+            Some(_) => None,
+        };
+        let Some((place, listener, mut first)) = new else {
+            if self.sessions.owner(session) != Some(owner) {
+                return Ok(send(socket, &Answer::Gone)?);
+            }
+            return self.connect(socket, request, proof);
+        };
+        if start.terminal.is_some() && !allowed.terminal {
+            return Ok(send(socket, &Answer::Failed("this key may not have a terminal; give a command".into()))?);
+        }
+
+        // From here on, PAM's rules hold. It moves this process, and what it starts, into a
+        // systemd session, and closes that when `pam` is dropped.
+        let (mut pam, mut environment, mut greeting) = (None, basic_environment(&account), String::new());
+        if self.own.is_none() {
+            let opened = system::Pam::start(&account.name, &request.client.ip().to_canonical().to_string()).and_then(|mut pam| {
+                pam.check_account()?;
+                account.take_groups().map_err(|e| format!("{e:#}"))?;
+                let variables = pam.open()?;
+                Ok((pam, variables))
+            });
+            match opened {
+                Ok((opened, variables)) => {
+                    variables.into_iter().for_each(|(n, v)| set(&mut environment, &n, v));
+                    greeting = opened.take_messages();
+                    pam = Some(opened);
+                }
+                Err(why) => {
+                    log(&format!("{}: no session for {}: {why:?}", request.client, account.name));
+                    return Ok(send(socket, &Answer::Failed(why))?);
+                }
+            }
+        }
+        let mut start = start.clone();
+        add_language(&mut environment, &start.language);
+        add_connection(&mut environment, request.client, request.server);
+        if let Some(command) = allowed.command
+            && let Some(original) = start.command.replace(command)
+        {
+            set(&mut environment, "SSH_ORIGINAL_COMMAND", original);
+        }
+        let abandoned = u64::from(self.settings.abandoned_days) * 24 * 3600;
+        let setup = Setup { shell: account.shell.clone(), home: account.home.clone(), environment, start, greeting, abandoned };
+
+        let mut command = Command::new(helper("fsrsh-session")?);
+        command.env_clear().current_dir("/").stdin(OwnedFd::from(listener.try_clone()?)).stdout(Stdio::null());
+        if self.own.is_none() {
+            command.stderr(Stdio::null()); // or users could write to the log in our name
+        }
+        system::run_as(&mut command, account.uid, account.gid);
+        let mut child = command.spawn().context("cannot start fsrsh-session")?;
+        if let Err(e) = send(&mut first, &setup).map_err(Into::into).and_then(|()| accept(socket, proof, &first)) {
+            // The session runs, and the client can still return to it.
+            log(&format!("{}: lost while logging in: {e:#}", request.client));
+        }
+        // The session must notice when the network process is gone, and that process when the
+        // session is.
+        drop((first, listener));
+        child.wait()?;
+        drop(pam);
+        drop(place);
+        Ok(())
+    }
+}
+
+fn accept(socket: &mut UnixStream, proof: u8, session: &UnixStream) -> Result<()> {
+    send(socket, &Answer::Accepted(proof))?;
+    Ok(send_file(socket, session)?)
+}
+
+/// What a session's environment starts with.
+fn basic_environment(account: &Account) -> Vec<(String, String)> {
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let mut environment = vec![
+        ("HOME".into(), text(&account.home)),
+        ("LOGNAME".into(), account.name.clone()),
+        ("PATH".into(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()),
+        ("SHELL".into(), text(&account.shell)),
+        ("USER".into(), account.name.clone()),
+    ];
+    // Without root there is no PAM, so the session finds the user's own services through us.
+    if !geteuid().is_root() {
+        let ours = ["DBUS_SESSION_BUS_ADDRESS", "LANG", "XDG_RUNTIME_DIR"];
+        environment.extend(ours.iter().filter_map(|n| Some(((*n).into(), std::env::var(n).ok()?))));
+    }
+    environment
+}
+
+fn set(environment: &mut Vec<(String, String)>, name: &str, value: String) {
+    environment.retain(|(n, _)| n != name);
+    environment.push((name.into(), value));
+}
+
+/// Adds the client's language, and nothing else it might try to slip in.
+fn add_language(environment: &mut Vec<(String, String)>, language: &[(String, String)]) {
+    let is_name = |name: &str| name == "LANG" || name.strip_prefix("LC_").is_some_and(|n| n.bytes().all(|b| b.is_ascii_uppercase()));
+    let is_value = |value: &str| value.len() <= 64 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b));
+    for (name, value) in language.iter().take(MAX_LANGUAGE).filter(|(n, v)| n.len() <= 32 && is_name(n) && is_value(v)) {
+        set(environment, name, value.clone());
+    }
+}
+
+/// What SSH tells programs about the connection.
+fn add_connection(environment: &mut Vec<(String, String)>, client: SocketAddr, server: SocketAddr) {
+    let (from, to) = (client.ip().to_canonical(), server.ip().to_canonical());
+    set(environment, "SSH_CLIENT", format!("{from} {} {}", client.port(), server.port()));
+    set(environment, "SSH_CONNECTION", format!("{from} {} {to} {}", client.port(), server.port()));
+}

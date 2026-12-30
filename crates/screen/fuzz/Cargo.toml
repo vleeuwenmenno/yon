@@ -11,6 +11,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+fsrsh-local = { path = "../../local" }
 fsrsh-wire = { path = "../../wire" }
 fsrsh-screen = { path = ".." }
 libfuzzer-sys = "0.4"

@@ -1,0 +1,13 @@
+post_install() {
+  echo 'To let others connect: set listen in /etc/fsrsh/fsrshd.toml, then systemctl enable --now fsrshd'
+}
+
+# Sessions run on; clients come back by themselves.
+post_upgrade() {
+  systemctl daemon-reload
+  systemctl try-restart fsrshd.service
+}
+
+pre_remove() {
+  systemctl disable --now fsrshd.service fsrshd-login.socket
+}

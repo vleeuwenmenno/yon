@@ -2,3 +2,6 @@ poc/out/
 __pycache__/
 target/
 fuzz-*.log
+packaging/arch/pkg/
+packaging/arch/src/
+*.pkg.tar.zst

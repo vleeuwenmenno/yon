@@ -1,6 +1,6 @@
 # Protocol
 
-Version 1. Built, except [commands](#commands) and the separate login process. Code: [crates/wire](../crates/wire). Reasons are in [design.md](design.md). Numbers are starting values, not measurements.
+Version 1. Code: [crates/wire](../crates/wire). Reasons are in [design.md](design.md). Numbers are starting values, not measurements.
 
 ## Connection
 
@@ -36,7 +36,7 @@ A key proof is an OpenSSH `SSHSIG` signature with namespace `fsrsh-login-1` over
 - the hash in the host key's fingerprint
 - the user name
 
-**Before login** a connection has one stream, which the server opens, and may send 16 KB. It gets 2 minutes, which leaves time to read a fingerprint. At most 64 connections wait at once, and 8 per address. When half are in use, the server makes new clients prove their address first, at the cost of a round trip.
+**Before login** a connection has one stream, which the server opens, and may send 64 KB. It gets 2 minutes, which leaves time to read a fingerprint. At most 64 connections wait at once, and 8 per address. When half are in use, the server makes new clients prove their address first, at the cost of a round trip.
 
 ## Returning to a session
 
@@ -50,7 +50,7 @@ Both are kept only in the client's memory. A new connection replaces the old one
 
 | Channel | Direction | Contents |
 |---|---|---|
-| Control stream | Both | Login, keystrokes, resize, title, bell, clipboard, exit status |
+| Control stream | Both | Login, keystrokes, resize, title, bell, clipboard, input and output of commands, exit status |
 | Screen datagrams | To client | Update number, the update it builds on, last keystroke included, changed cells |
 | Screen streams | To client | One update too large for a datagram, after an empty message |
 | Scrollback stream | To client | Numbered lines, and a count of skipped ones |
@@ -64,9 +64,21 @@ Titles and clipboard text come from programs on the server. The client strips co
 
 ## Commands
 
-Planned. `fsrsh HOST COMMAND` starts no terminal and sends no screens. Standard input, output and error each get a reliable stream of plain bytes, so binary data survives. The exit status follows once output is complete, or 255 if fsrsh itself failed, as in SSH.
+`fsrsh HOST COMMAND` starts no terminal and sends no screens. Input and output travel on the control stream as plain bytes, each piece with its position, so binary data survives. The exit status follows once the command and everything it started have closed their output, as in SSH. It is 255 if fsrsh itself failed.
 
-Losing the connection does not stop the command. The client reconnects, and both sides continue from the last byte confirmed. Each side keeps at most 1 MB unconfirmed; beyond that, the program waits.
+Losing the connection does not stop the command. The client reconnects and says how much output it has; the server says how much input the command took. At most 4 MB of output, of each kind, and 1 MB of input wait to be confirmed. Beyond that, the command waits.
+
+## Inside the server
+
+| Between | Messages |
+|---|---|
+| Network → login | The client's login, the value exported from TLS, both addresses |
+| Login → network | Challenge, accepted, gone or failed. After "accepted", one byte that carries a socket to the session |
+| Login → session | Once: shell, environment, and what to start |
+| Network → session | A client is there, its messages, its confirmations, and which messages went out |
+| Session → network | Messages, updates, scrollback |
+
+A session may be 8 messages and 4 batches of scrollback ahead of what went out. The network process disconnects one that sends more, so no session can fill its memory.
 
 ## Changing the protocol
 

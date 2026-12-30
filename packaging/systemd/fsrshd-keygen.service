@@ -1,0 +1,8 @@
+[Unit]
+Description=Make the host key of the fsrsh server
+ConditionPathExists=|!/etc/fsrsh/host_key
+ConditionPathExists=|!/etc/fsrsh/host_key.pub
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/fsrshd --make-host-key

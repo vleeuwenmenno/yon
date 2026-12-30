@@ -1,0 +1,229 @@
+//! Runs a single command: its input and output are ours, and nothing else is shown.
+
+use crate::connect::{Event, Link, clean, keep_connected};
+use crate::log::Log;
+use crate::stats::{Traffic, bytes};
+use crate::target::Target;
+use crate::terminal;
+use crate::ui::{language, say_goodbye};
+use anyhow::{Context, Result, bail, ensure};
+use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Positions, Start, ToClient, ToServer};
+use std::io::{IsTerminal, Read, Write};
+use std::time::{Duration, Instant};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{mpsc, watch};
+
+const TICK: Duration = Duration::from_millis(500);
+/// Time after which the user is told what we are waiting for.
+const TELL_AFTER: Duration = Duration::from_secs(3);
+/// Input that is not confirmed, with nothing arriving at all: try another connection.
+const STALLED_AFTER: Duration = Duration::from_secs(4);
+const PIECE: usize = 32 << 10;
+
+pub struct Options {
+    /// Without one, the login shell reads our input.
+    pub command: Option<String>,
+    /// Pass on our input.
+    pub input: bool,
+    /// Print a summary at the end.
+    pub summary: bool,
+}
+
+/// What came out of the program, in the order it arrived.
+struct Piece {
+    err: bool,
+    bytes: Vec<u8>,
+}
+
+struct Job {
+    link: Option<(u64, Link)>,
+    log: Log,
+    input_ended: bool,
+    /// Output that arrived, and that was written.
+    got: Positions,
+    written: Positions,
+    out: std::sync::mpsc::Sender<Piece>,
+    exit: Option<i32>,
+}
+
+pub async fn run(target: Target, options: Options) -> Result<i32> {
+    let started = Instant::now();
+    let (send, mut events) = mpsc::channel(256);
+    let (stall, stalled) = watch::channel(0);
+    let name = target.name.clone();
+    let connector = tokio::spawn(keep_connected(target, send, stalled));
+    let mut input = if options.input { read_input() } else { mpsc::channel(1).1 };
+    let (out, mut written) = write_output();
+    let mut job = Job { link: None, log: Log::default(), input_ended: false, got: Positions::default(), written: Positions::default(), out, exit: None };
+    let mut interrupted = signal(SignalKind::interrupt())?;
+    let mut terminated = signal(SignalKind::terminate())?;
+    let mut hung_up = signal(SignalKind::hangup())?;
+    let mut tick = tokio::time::interval(TICK);
+    let mut traffic = Traffic::default();
+    let mut waiting = Some((format!("connecting to {name}"), Instant::now()));
+    let mut heard = (0, Instant::now());
+
+    let end = loop {
+        if let Some(code) = job.exit.filter(|_| job.written == job.got) {
+            break Ok(code);
+        }
+        let may_read = !job.input_ended && job.log.bytes.len() + PIECE <= MAX_WAITING_INPUT;
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(Event::Status(status)) => waiting = Some((status, Instant::now())),
+                Some(Event::Ready) => waiting = None,
+                Some(Event::Ask { question, hidden, answer }) => {
+                    match tokio::task::block_in_place(|| terminal::ask(&question, hidden)) {
+                        Ok(text) => drop(answer.send(text)),
+                        Err(e) => break Err(e.context(format!("cannot ask you this without a terminal; run fsrsh {name} by hand once"))),
+                    }
+                }
+                Some(Event::Prepare(reply)) => {
+                    drop(reply.send(Start { return_key: [0; 32], terminal: None, command: options.command.clone(), language: language() }));
+                }
+                Some(Event::Up { number, mut login, link }) => {
+                    if let Open::Return { output, .. } = &mut login.open {
+                        *output = job.got;
+                    }
+                    let _ = link.to_server.send(ToServer::Login(login));
+                    traffic.count(job.link.as_ref());
+                    traffic.restart();
+                    job.link = Some((number, link));
+                    job.send_input(job.log.start);
+                }
+                Some(Event::Down(number)) if job.is_current(number) => {
+                    traffic.count(job.link.as_ref());
+                    job.link = None;
+                    waiting = Some((format!("no connection to {name}"), Instant::now()));
+                }
+                Some(Event::Message(number, message)) if job.is_current(number) => {
+                    if let Err(e) = job.handle(message) {
+                        break Err(e);
+                    }
+                }
+                Some(Event::Failed(e)) => break Err(e),
+                Some(_) => {}
+                None => break Ok(255),
+            },
+            bytes = input.recv(), if may_read => {
+                let at = job.log.end();
+                match bytes {
+                    Some(bytes) => job.log.bytes.extend(bytes),
+                    None => job.input_ended = true,
+                }
+                job.send_input(at);
+            }
+            done = written.recv() => {
+                // Nobody reads our output any more, so nobody needs the command.
+                let Some((err, count)) = done else { break Ok(255) };
+                *(if err { &mut job.written.err } else { &mut job.written.out }) += count;
+                while let Ok((err, count)) = written.try_recv() {
+                    *(if err { &mut job.written.err } else { &mut job.written.out }) += count;
+                }
+                job.tell(ToServer::HaveOutput(job.written));
+            }
+            _ = interrupted.recv() => break Ok(130),
+            _ = terminated.recv() => break Ok(143),
+            _ = hung_up.recv() => break Ok(129),
+            _ = tick.tick() => {
+                traffic.count(job.link.as_ref());
+                if waiting.as_ref().is_some_and(|(_, since)| since.elapsed() > TELL_AFTER) && std::io::stderr().is_terminal()
+                    && let Some((status, _)) = waiting.take()
+                {
+                    eprintln!("fsrsh: {status}; still trying (Ctrl-C stops)");
+                }
+                let packets = job.link.as_ref().map_or(0, |(_, l)| l.connection.stats().udp_rx.datagrams);
+                if packets != heard.0 || job.log.bytes.is_empty() {
+                    heard = (packets, Instant::now());
+                } else if heard.1.elapsed() > STALLED_AFTER && job.link.is_some() {
+                    heard.1 = Instant::now();
+                    stall.send_modify(|n| *n += 1);
+                }
+            }
+        }
+    };
+    traffic.count(job.link.as_ref());
+    events.close(); // or a new connection would replace the one we close
+    say_goodbye(connector, job.link.as_ref().map(|(_, l)| l), job.exit.is_some()).await;
+    if options.summary {
+        let (sent, received) = (traffic.sent.total as f64, traffic.received.total as f64);
+        eprintln!("fsrsh: {:.2} s, {} sent, {} received", started.elapsed().as_secs_f64(), bytes(sent), bytes(received));
+    }
+    end
+}
+
+impl Job {
+    fn is_current(&self, number: u64) -> bool {
+        self.link.as_ref().is_some_and(|(n, _)| *n == number)
+    }
+
+    fn tell(&self, message: ToServer) {
+        if let Some((_, link)) = &self.link {
+            let _ = link.to_server.send(message);
+        }
+    }
+
+    /// Sends the input from this position on, and its end if that is known.
+    fn send_input(&mut self, from: u64) {
+        for message in self.log.messages(from) {
+            self.tell(message);
+        }
+        if self.input_ended {
+            self.tell(ToServer::InputEnd(self.log.end()));
+        }
+    }
+
+    fn handle(&mut self, message: ToClient) -> Result<()> {
+        match message {
+            ToClient::Output { err, at, bytes } => {
+                let got = if err { &mut self.got.err } else { &mut self.got.out };
+                let known = got.checked_sub(at).context("the server skipped output")?;
+                let new = bytes.get(usize::try_from(known)?..).unwrap_or_default();
+                *got += new.len() as u64;
+                if !new.is_empty() {
+                    let _ = self.out.send(Piece { err, bytes: new.to_vec() });
+                }
+            }
+            ToClient::HaveInput(position) => self.log.confirm(position),
+            ToClient::Exit(code) => self.exit = Some(code),
+            ToClient::Failed(why) => bail!(clean(&why)),
+            message => ensure!(matches!(message, ToClient::Title(_) | ToClient::Bell | ToClient::Clipboard(_)), "the server does not make sense"),
+        }
+        Ok(())
+    }
+}
+
+/// Reads our input on a thread of its own, because it can block for ever.
+fn read_input() -> mpsc::Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel(2);
+    std::thread::spawn(move || {
+        let mut buffer = vec![0; PIECE];
+        while let Ok(read) = std::io::stdin().read(&mut buffer) {
+            if read == 0 || send.blocking_send(buffer[..read].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    receive
+}
+
+/// Writes output on a thread of its own, because whoever reads it can be slow. Reports how much
+/// was written, until writing fails.
+fn write_output() -> (std::sync::mpsc::Sender<Piece>, mpsc::UnboundedReceiver<(bool, u64)>) {
+    let (send, pieces) = std::sync::mpsc::channel::<Piece>();
+    let (report, written) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for Piece { err, bytes } in pieces {
+            let done = if err {
+                std::io::stderr().write_all(&bytes)
+            } else {
+                let mut out = std::io::stdout().lock();
+                out.write_all(&bytes).and_then(|()| out.flush())
+            };
+            if done.is_err() || report.send((err, bytes.len() as u64)).is_err() {
+                return;
+            }
+        }
+    });
+    (send, written)
+}

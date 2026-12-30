@@ -3,16 +3,39 @@
 //! A proof is an OpenSSH `SSHSIG` signature with a namespace of our own, so it can never pass as
 //! an SSH login, nor the reverse.
 
-use crate::quic::HostKey;
-use quinn::Connection;
 use serde::{Deserialize, Serialize};
 use ssh_encoding::{Decode, Encode};
 use ssh_key::public::{Ed25519PublicKey, KeyData};
-use ssh_key::{HashAlg, PrivateKey, PublicKey, Signature, SshSig};
+use ssh_key::{Algorithm, HashAlg, PrivateKey, PublicKey, Signature, SshSig};
 
-const EXPORT_LABEL: &[u8] = b"fsrsh login 1";
 /// Hash inside the signature.
 const HASH: HashAlg = HashAlg::Sha512;
+
+/// The key a server is known by: a raw Ed25519 public key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HostKey(pub [u8; 32]);
+
+impl HostKey {
+    /// The key as in OpenSSH's files.
+    pub fn to_openssh(&self) -> String {
+        ed25519(self.0).to_openssh().expect("a valid key")
+    }
+
+    /// Reads what [`to_openssh`](Self::to_openssh) wrote.
+    pub fn from_openssh(text: &str) -> Option<Self> {
+        Some(Self(PublicKey::from_openssh(text).ok()?.key_data().ed25519()?.0))
+    }
+
+    /// Hash of the key as SSH computes it.
+    fn hash(&self) -> [u8; 32] {
+        ed25519(self.0).fingerprint(HashAlg::Sha256).sha256().expect("asked for SHA-256")
+    }
+
+    /// For people to compare: `SHA256:` and the hash.
+    pub fn fingerprint(&self) -> String {
+        ed25519(self.0).fingerprint(HashAlg::Sha256).to_string()
+    }
+}
 
 /// What a proof is for. A proof for one purpose is worthless for another.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,20 +55,13 @@ impl Purpose {
     }
 }
 
-/// Exactly what is signed: it ties the proof to one challenge, connection, server and user.
+/// Exactly what is signed: it ties a proof to one challenge, connection, server and user.
 #[derive(Clone)]
 pub struct Statement(Vec<u8>);
 
 impl Statement {
-    /// Only after the handshake, or the connection has no secret to export yet.
-    pub fn new(connection: &Connection, challenge: &[u8; 32], host: &HostKey, user: &str) -> Option<Self> {
-        let mut unique = [0; 32];
-        connection.export_keying_material(&mut unique, EXPORT_LABEL, b"").ok()?;
-        Some(Self::from_parts(challenge, &unique, host, user))
-    }
-
-    /// The same, from a value the connection exported.
-    pub fn from_parts(challenge: &[u8; 32], unique: &[u8; 32], host: &HostKey, user: &str) -> Self {
+    /// `unique` is known only to the two ends of this connection.
+    pub fn new(challenge: &[u8; 32], unique: &[u8; 32], host: &HostKey, user: &str) -> Self {
         // Everything but the last part has a fixed length, so two statements cannot look the same.
         Self([challenge, unique, &host.hash()[..], user.as_bytes()].concat())
     }
@@ -85,6 +101,11 @@ impl Proof {
         if !Self::pack(&again).is_ok_and(|p| p == *self) {
             return None;
         }
+        // A security key says whether it was touched. The library leaves checking that to us.
+        let is_touched = |bytes: &[u8]| bytes.len() > 5 && bytes[bytes.len() - 5] & 1 == 1;
+        if matches!(signature.algorithm(), Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256) && !is_touched(signature.signature_bytes()) {
+            return None;
+        }
         let key = PublicKey::from(signature.public_key().clone());
         key.verify(purpose.namespace(), &statement.0, &signature).ok()?;
         Some(key)
@@ -105,15 +126,15 @@ mod tests {
     fn a_proof_is_good_for_one_thing_only() {
         let key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
         let host = HostKey([1; 32]);
-        let good = Statement::from_parts(&[2; 32], &[3; 32], &host, "me");
+        let good = Statement::new(&[2; 32], &[3; 32], &host, "me");
         let proof = Proof::sign(&key, Purpose::Login, &good).unwrap();
         assert_eq!(proof.verify(Purpose::Login, &good).as_ref(), Some(key.public_key()));
         assert!(proof.verify(Purpose::Return, &good).is_none(), "another purpose");
         for (what, other) in [
-            ("challenge", Statement::from_parts(&[9; 32], &[3; 32], &host, "me")),
-            ("connection", Statement::from_parts(&[2; 32], &[9; 32], &host, "me")),
-            ("server", Statement::from_parts(&[2; 32], &[3; 32], &HostKey([9; 32]), "me")),
-            ("user", Statement::from_parts(&[2; 32], &[3; 32], &host, "root")),
+            ("challenge", Statement::new(&[9; 32], &[3; 32], &host, "me")),
+            ("connection", Statement::new(&[2; 32], &[9; 32], &host, "me")),
+            ("server", Statement::new(&[2; 32], &[3; 32], &HostKey([9; 32]), "me")),
+            ("user", Statement::new(&[2; 32], &[3; 32], &host, "root")),
         ] {
             assert!(proof.verify(Purpose::Login, &other).is_none(), "another {what}");
         }
@@ -127,7 +148,7 @@ mod tests {
     #[test]
     fn an_ssh_signature_is_not_a_proof() {
         let key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
-        let statement = Statement::from_parts(&[2; 32], &[3; 32], &HostKey([1; 32]), "me");
+        let statement = Statement::new(&[2; 32], &[3; 32], &HostKey([1; 32]), "me");
         // What `ssh-keygen -Y sign` makes for files, git commits and so on.
         for namespace in ["file", "git", "fsrsh-login-2"] {
             let other = Proof::pack(&key.sign(namespace, HASH, &statement.0).unwrap()).unwrap();

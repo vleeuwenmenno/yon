@@ -2,12 +2,13 @@
 
 use crate::files::{self, Known};
 use crate::keys::Keys;
+use crate::network;
 use crate::target::Target;
 use anyhow::{Context, Result, anyhow, bail};
 use fsrsh_screen::Batch;
-use fsrsh_wire::message::{self, Login, MAX_ATTEMPTS, MAX_MESSAGE, Open, SessionId, Start, ToClient, ToServer};
-use fsrsh_wire::proof::{Proof, Purpose, Statement};
-use fsrsh_wire::quic::{self, Close, HostKey, SERVER_NAME};
+use fsrsh_wire::message::{self, Login, MAX_ATTEMPTS, MAX_MESSAGE, Open, Positions, SessionId, Start, ToClient, ToServer};
+use fsrsh_wire::proof::{HostKey, Proof, Purpose, Statement};
+use fsrsh_wire::quic::{self, Close, SERVER_NAME};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
@@ -30,6 +31,10 @@ const LOOK_UP_AGAIN: Duration = Duration::from_secs(30);
 const ANSWER: Duration = Duration::from_secs(20);
 /// Wait after a failure that came at once, such as a name that does not resolve.
 const PAUSE: Duration = Duration::from_secs(1);
+/// After news about the network, wait until it has settled. Then the server has to answer within
+/// three round trips, and this much at least.
+const SETTLE: Duration = Duration::from_millis(200);
+const PROOF_OF_LIFE: Duration = Duration::from_millis(700);
 /// Largest screen update.
 const MAX_UPDATE: usize = 4 << 20;
 /// TLS alert `no_application_protocol`, as QUIC reports it.
@@ -89,6 +94,8 @@ struct Connector {
     keys: Option<Keys>,
     logged_in: bool,
     number: u64,
+    /// Changes when we may be on another network.
+    network: watch::Receiver<u32>,
 }
 
 /// A connection in use, and the tasks that read it.
@@ -104,7 +111,7 @@ impl Connector {
         aws_lc_rs::rand::fill(&mut session).expect("the system has random numbers");
         aws_lc_rs::rand::fill(&mut seed).expect("the system has random numbers");
         let return_key = Ed25519Keypair::from_seed(&seed).into();
-        Self { target, events, session, return_key, start: None, host: None, keys: None, logged_in: false, number: 0 }
+        Self { target, events, session, return_key, start: None, host: None, keys: None, logged_in: false, number: 0, network: network::watch() }
     }
 
     async fn run(mut self, mut stalled: watch::Receiver<u32>) -> Result<()> {
@@ -131,6 +138,7 @@ impl Connector {
                     active = None;
                 }
                 changed = stalled.changed() => changed?,
+                () = silence_after_a_change(&now.connection, &mut self.network) => {}
             }
         }
     }
@@ -149,14 +157,14 @@ impl Connector {
         let Target { address, port, .. } = &self.target;
         let connection = if self.host.is_none() {
             self.tell(Event::Status(format!("connecting to {address}"))).await?;
-            let connection = tokio::time::timeout(FIRST_ANSWER, dial(address, *port)).await;
+            let connection = tokio::time::timeout(FIRST_ANSWER, dial(address, *port, &mut self.network)).await;
             let blocked =
                 || anyhow!("no answer from {address} on UDP port {port}. Is fsrshd running there, and is the port open? If this network blocks UDP, use ssh");
             connection.map_err(|_| blocked())??
         } else {
             // It worked before, so any failure is the network's, such as a name server away. Look
             // the name up again now and then: we may be on another network.
-            match tokio::time::timeout(LOOK_UP_AGAIN, dial(address, *port)).await {
+            match tokio::time::timeout(LOOK_UP_AGAIN, dial(address, *port, &mut self.network)).await {
                 Ok(Ok(connection)) => connection,
                 _ => return Err(Failure::Temporary),
             }
@@ -164,6 +172,9 @@ impl Connector {
         self.check_host(&connection).await?;
         match self.log_in(&connection).await {
             Ok(active) => Ok(active),
+            Err(Failure::Temporary) if was_refused(&connection) => {
+                Err(anyhow!("{} ended the login; the log of fsrshd there tells why", self.target.name).into())
+            }
             Err(Failure::Temporary) => {
                 connection.close(Close::Replaced.into(), b"");
                 self.keys = None; // offer the same ones again
@@ -196,7 +207,7 @@ impl Connector {
             Known::No => {
                 let mut question = format!(
                     "{name} ({known_as}) is not known yet. Its key is\r\n  {print}\r\n\
-                     Compare it with the key fsrshd shows on the server when it starts.\r\n\
+                     Compare it with the server's own: ssh-keygen -lf /etc/fsrsh/host_key.pub\r\n\
                      Is it the same, and do you want to go on? (yes/no) "
                 );
                 loop {
@@ -224,10 +235,15 @@ impl Connector {
         self.number += 1;
         let number = self.number;
         for _ in 0..MAX_ATTEMPTS {
-            let statement = Statement::new(connection, &challenge, &host, &self.target.user).context("no handshake")?;
+            let unique = quic::unique(connection).context("no handshake")?;
+            let statement = Statement::new(&challenge, &unique, &host, &self.target.user);
             let (proofs, prints, open) = if self.logged_in {
-                // The first missing line is filled in by the user interface, which knows.
-                (vec![Proof::sign(&self.return_key, Purpose::Return, &statement).context("signing")?], Vec::new(), Open::Return { lines: 0 })
+                // What is missing is filled in by the user interface, which knows.
+                (
+                    vec![Proof::sign(&self.return_key, Purpose::Return, &statement).context("signing")?],
+                    Vec::new(),
+                    Open::Return { lines: 0, output: Positions::default() },
+                )
             } else {
                 let (proofs, prints) = self.prove(&statement).await?;
                 (proofs, prints, Open::Start(self.prepare().await?))
@@ -246,7 +262,9 @@ impl Connector {
                 }
                 ToClient::Challenge(_) if self.logged_in => return Err(anyhow!("the server no longer lets this session in").into()),
                 ToClient::Challenge(next) => challenge = next,
-                ToClient::Gone => return Err(anyhow!("the session no longer exists on the server; it may have been restarted").into()),
+                ToClient::Gone => {
+                    return Err(anyhow!("the session no longer exists on the server; it may have been restarted, or the session was away too long").into());
+                }
                 ToClient::Failed(why) => return Err(anyhow!("{}: {}", self.target.name, clean(&why)).into()),
                 _ => return Err(anyhow!("the server does not make sense").into()),
             }
@@ -367,6 +385,11 @@ impl From<anyhow::Error> for Failure {
     }
 }
 
+/// The server hung up on purpose, so trying again would not help.
+fn was_refused(connection: &Connection) -> bool {
+    matches!(connection.close_reason(), Some(ConnectionError::ApplicationClosed(close)) if close.error_code == Close::Refused.into())
+}
+
 /// Losing the connection during login is no reason to give up.
 async fn in_time<T, E>(answer: impl Future<Output = Result<T, E>>) -> Result<T, Failure> {
     match tokio::time::timeout(ANSWER, answer).await {
@@ -408,8 +431,28 @@ async fn read_stream(mut stream: RecvStream, number: u64, events: mpsc::Sender<E
     }
 }
 
+/// Waits until the network has changed and the connection does not survive that. Usually it does:
+/// QUIC continues from the new address as soon as the server hears from it, so tell it at once.
+async fn silence_after_a_change(connection: &Connection, network: &mut watch::Receiver<u32>) {
+    let received = || connection.stats().udp_rx.datagrams;
+    loop {
+        if network.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+        tokio::time::sleep(SETTLE).await;
+        network.mark_unchanged();
+        let before = received();
+        // Confirms nothing, but has to be acknowledged.
+        let _ = connection.send_datagram(message::encode(&0u64)[4..].to_vec().into());
+        tokio::time::sleep(PROOF_OF_LIFE.max(connection.rtt() * 3)).await;
+        if received() == before {
+            return;
+        }
+    }
+}
+
 /// Connects to whichever address answers first, trying until one does.
-async fn dial(host: &str, port: u16) -> Result<Connection> {
+async fn dial(host: &str, port: u16, network: &mut watch::Receiver<u32>) -> Result<Connection> {
     let mut addresses: Vec<SocketAddr> =
         tokio::net::lookup_host((host.trim_matches(['[', ']']), port)).await.with_context(|| format!("cannot find {host}"))?.collect();
     // IPv6 and IPv4 in turn, starting with what the system prefers.
@@ -428,6 +471,8 @@ async fn dial(host: &str, port: u16) -> Result<Connection> {
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(next) => break,
+                // Another network may do better than the one the last attempt used.
+                Ok(()) = network.changed(), if tried > 0 => next = next.min(Instant::now() + SETTLE),
                 Some(done) = attempts.join_next() => match done {
                     Ok(Ok(connection)) => return Ok(connection),
                     Ok(Err(e)) => match e {

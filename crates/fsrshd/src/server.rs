@@ -1,19 +1,21 @@
-//! Accepts connections, checks who is there, and connects clients to their sessions.
+//! Accepts connections and passes messages between clients and the processes that decide about
+//! them and run their sessions. It has no rights of its own.
 
-use crate::keys::is_authorized;
-use anyhow::{Context, Result, anyhow, bail};
-use fsrsh_session::{Account, Command, Link, Session};
-use fsrsh_wire::message::{self, Login, MAX_ATTEMPTS, MAX_BEFORE_LOGIN, MAX_MESSAGE, MAX_PROOFS, Open, SessionId, Start, ToClient, ToServer};
-use fsrsh_wire::proof::{self, Purpose, Statement};
-use fsrsh_wire::quic::{self, Close, HostKey};
+use anyhow::{Context, Result, anyhow, ensure};
+use fsrsh_local::{Answer, FromSession, LINES_AHEAD, LOGIN_SOCKET, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, helper, log, receive_file};
+use fsrsh_wire::message::{self, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, ToClient, ToServer};
+use fsrsh_wire::quic::{self, Close};
 use quinn::{Connection, ConnectionError, Endpoint, Incoming, RecvStream, SendStream};
-use ssh_key::{HashAlg, PublicKey};
 use std::collections::HashMap;
-use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ffi::OsString;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::fd::OwnedFd;
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tokio::io::{BufReader, Interest};
+use tokio::net::UnixStream;
+use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::mpsc;
 
 /// Time to log in; leaves a person time to compare a fingerprint.
@@ -21,28 +23,35 @@ const LOGIN_TIME: Duration = Duration::from_secs(120);
 /// Connections that have not logged in: together, and from one address.
 const MAX_STRANGERS: usize = 64;
 const MAX_STRANGERS_PER_ADDRESS: usize = 8;
-const MAX_SESSIONS: usize = 200;
-const MAX_LANGUAGE: usize = 32;
 
-/// What the server serves.
-pub struct Settings {
-    pub user: String,
-    pub account: Account,
-    pub authorized_keys: Vec<PathBuf>,
+/// Who decides about logins.
+pub enum Logins {
+    /// A systemd service that runs as root.
+    System,
+    /// A program we start for each connection, with these arguments, as ourselves.
+    Own(Vec<OsString>),
+}
+
+impl Logins {
+    /// A new login process, to decide about one connection.
+    async fn ask(&self) -> Result<UnixStream> {
+        match self {
+            Self::System => UnixStream::connect(LOGIN_SOCKET).await.context(LOGIN_SOCKET),
+            Self::Own(arguments) => {
+                let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+                ours.set_nonblocking(true)?;
+                let mut command = tokio::process::Command::new(helper("fsrshd-login")?);
+                command.args(arguments).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
+                command.spawn().context("cannot start fsrshd-login")?;
+                Ok(UnixStream::from_std(ours)?)
+            }
+        }
+    }
 }
 
 pub struct Server {
-    settings: Settings,
-    host: HostKey,
-    sessions: Mutex<HashMap<SessionId, Handle>>,
+    logins: Logins,
     strangers: Mutex<HashMap<IpAddr, usize>>,
-    links: AtomicU64,
-}
-
-/// A running session.
-struct Handle {
-    return_key: PublicKey,
-    commands: mpsc::Sender<Command>,
 }
 
 /// Counts a connection that has not logged in, until dropped.
@@ -68,13 +77,22 @@ struct Channel {
     receive: RecvStream,
 }
 
+/// A client that was let in, and the way to its session.
+struct Accepted {
+    proof: u8,
+    session: UnixStream,
+    lines: u64,
+    output: Positions,
+}
+
 impl Server {
-    pub fn new(settings: Settings, host: HostKey) -> Arc<Self> {
-        Arc::new(Self { settings, host, sessions: Mutex::default(), strangers: Mutex::default(), links: AtomicU64::new(1) })
+    pub fn new(logins: Logins) -> Arc<Self> {
+        Arc::new(Self { logins, strangers: Mutex::default() })
     }
 
     /// Serves until the endpoint is closed.
     pub async fn serve(self: Arc<Self>, endpoint: Endpoint) {
+        let port = endpoint.local_addr().map_or(0, |a| a.port());
         while let Some(incoming) = endpoint.accept().await {
             let address = incoming.remote_address().ip().to_canonical();
             let (total, here) = {
@@ -94,18 +112,18 @@ impl Server {
             let server = self.clone();
             tokio::spawn(async move {
                 let stranger = Stranger { server: &server, address };
-                if let Err(e) = server.handle(incoming, stranger).await
+                if let Err(e) = server.handle(incoming, stranger, port).await
                     // Clients leave, and networks fail. That is not worth a line.
                     && !matches!(e.downcast_ref(), Some(ConnectionError::ApplicationClosed(_) | ConnectionError::ConnectionClosed(_) | ConnectionError::TimedOut))
                 {
                     // Anything a stranger sent is printed escaped, or it could forge log lines.
-                    eprintln!("{address}: {:?}", format!("{e:#}"));
+                    log(&format!("{address}: {:?}", format!("{e:#}")));
                 }
             });
         }
     }
 
-    async fn handle(&self, incoming: Incoming, stranger: Stranger<'_>) -> Result<()> {
+    async fn handle(&self, incoming: Incoming, stranger: Stranger<'_>, port: u16) -> Result<()> {
         let mut connecting = incoming.accept()?;
         // Wait for all of the client's first message, which takes two packets. Then the challenge
         // can go out together with our half of the handshake. It is not secret.
@@ -117,10 +135,10 @@ impl Server {
         let login = tokio::time::timeout(LOGIN_TIME, async {
             let (send, receive) = connection.open_bi().await?;
             let mut channel = Channel { connection: connection.clone(), send, receive };
-            let login = self.log_in(&mut channel).await?;
-            Ok((channel, login))
+            let outcome = self.log_in(&mut channel, port).await?;
+            Ok((channel, outcome))
         });
-        let (mut channel, (login, proof)) = match login.await.unwrap_or_else(|_| Err(anyhow!("did not log in in time"))) {
+        let (mut channel, outcome) = match login.await.unwrap_or_else(|_| Err(anyhow!("did not log in in time"))) {
             Ok(done) => done,
             Err(e) => {
                 // The client leaving is not worth a line in the log.
@@ -130,12 +148,11 @@ impl Server {
             }
         };
         drop(stranger);
-        quic::trust_client(&connection);
-        match self.find_or_start(&login, &connection) {
-            Ok(commands) => {
-                message::send(&mut channel.send, &ToClient::Accepted { proof }).await?;
-                let lines = if let Open::Return { lines } = login.open { lines } else { 0 };
-                self.relay(channel, commands, lines).await
+        match outcome {
+            Ok(accepted) => {
+                quic::trust_client(&connection);
+                message::send(&mut channel.send, &ToClient::Accepted { proof: accepted.proof }).await?;
+                relay(channel, accepted).await
             }
             Err(refusal) => {
                 refuse(&mut channel, &refusal).await?;
@@ -145,127 +162,83 @@ impl Server {
         }
     }
 
-    /// Returns once the client has proved who it is, and which of its proofs did it.
-    async fn log_in(&self, channel: &mut Channel) -> Result<(Login, u8)> {
-        let address = channel.connection.remote_address();
-        for _ in 0..MAX_ATTEMPTS {
-            let mut challenge = [0; 32];
-            aws_lc_rs::rand::fill(&mut challenge)?;
-            message::send(&mut channel.send, &ToClient::Challenge(challenge)).await?;
+    /// Lets the login process and the client talk, until the first has decided.
+    async fn log_in(&self, channel: &mut Channel, port: u16) -> Result<Result<Accepted, ToClient>> {
+        let mut decider = self.logins.ask().await?;
+        let connection = &channel.connection;
+        let server = SocketAddr::new(connection.local_ip().unwrap_or(Ipv4Addr::UNSPECIFIED.into()), port);
+        let mut wanted = (0, Positions::default());
+        loop {
+            match message::receive(&mut decider, MAX_LOGIN).await.context("no key was accepted")? {
+                Answer::Challenge(challenge) => message::send(&mut channel.send, &ToClient::Challenge(challenge)).await?,
+                Answer::Accepted(proof) => {
+                    let session = decider.async_io(Interest::READABLE, || receive_file(&decider)).await.context("no way to the session")?;
+                    let session = std::os::unix::net::UnixStream::from(session);
+                    session.set_nonblocking(true)?;
+                    let (lines, output) = wanted;
+                    return Ok(Ok(Accepted { proof, session: UnixStream::from_std(session)?, lines, output }));
+                }
+                Answer::Gone => return Ok(Err(ToClient::Gone)),
+                Answer::Failed(why) => return Ok(Err(ToClient::Failed(why))),
+            }
             let login = loop {
                 // Keystrokes that were sent along with a refused login are dropped.
                 if let ToServer::Login(login) = message::receive(&mut channel.receive, MAX_BEFORE_LOGIN).await? {
                     break login;
                 }
             };
-            if login.proofs.len() > MAX_PROOFS {
-                bail!("too many proofs");
+            if let Open::Return { lines, output } = login.open {
+                wanted = (lines, output);
             }
-            if matches!(login.open, Open::Return { .. }) && lock(&self.sessions).get(&login.session).is_none_or(|s| s.commands.is_closed()) {
-                refuse(channel, &ToClient::Gone).await?;
-                bail!("came back to a session that is gone");
-            }
-            let statement = Statement::new(&channel.connection, &challenge, &self.host, &login.user).context("no handshake")?;
-            if let Some((proof, key)) = self.check(&login, &statement) {
-                eprintln!("{address}: {} logged in with {}", self.settings.user, key.fingerprint(HashAlg::Sha256));
-                return Ok((login, proof));
-            }
-            eprintln!("{address}: refused {:?}", login.user.chars().take(64).collect::<String>());
+            let unique = quic::unique(&channel.connection).context("no handshake")?;
+            let client = channel.connection.remote_address();
+            message::send(&mut decider, &Request { login, unique, client, server }).await?;
         }
-        bail!("no key was accepted")
     }
+}
 
-    /// The key that lets this client in, if any does.
-    fn check(&self, login: &Login, statement: &Statement) -> Option<(u8, PublicKey)> {
-        if login.user != self.settings.user {
-            return None;
+/// Passes messages between a client and its session until one of them leaves.
+async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
+    let Channel { connection, send, receive } = channel;
+    let (from_session, mut to_session) = accepted.session.into_split();
+    let round_trip = connection.rtt().as_micros() as u64;
+    let attach = ToSession::Attach { lines: accepted.lines, output: accepted.output, round_trip };
+    message::send(&mut to_session, &attach).await?;
+    let (session, mut waiting) = mpsc::channel(64);
+    let (messages, messages_out) = mpsc::channel(MESSAGES_AHEAD);
+    let (updates, updates_out) = mpsc::channel(256);
+    let (scrollback, scrollback_out) = mpsc::channel(LINES_AHEAD);
+    let write = async {
+        while let Some(message) = waiting.recv().await {
+            message::send(&mut to_session, &message).await?;
         }
-        match login.open {
-            Open::Start(_) => {
-                let keys = (0..).zip(&login.proofs).filter_map(|(i, p)| Some((i, p.verify(Purpose::Login, statement)?)));
-                keys.into_iter().find(|(_, key)| is_authorized(key, &self.settings.authorized_keys, &self.settings.account.home))
-            }
-            Open::Return { .. } => {
-                let key = login.proofs.first()?.verify(Purpose::Return, statement)?;
-                let sessions = lock(&self.sessions);
-                sessions.get(&login.session).is_some_and(|s| s.return_key.key_data() == key.key_data()).then_some((0, key))
-            }
-        }
+        anyhow::Ok(())
+    };
+    // Both end when the session has let go of us: it is over, or another connection took our
+    // place. First, everything it said goes out.
+    let session_ends = async {
+        let read = read_session(BufReader::new(from_session), messages, updates, scrollback);
+        let (read, sent) = tokio::join!(read, send_messages(send, messages_out, &session));
+        read.and(sent)?;
+        connection.close(Close::Done.into(), b"");
+        anyhow::Ok(())
+    };
+    let end = tokio::select! {
+        end = write => end,
+        end = session_ends => end,
+        end = read_messages(receive, &session) => end,
+        end = read_confirmations(&connection, &session) => end,
+        end = send_updates(&connection, updates_out) => end,
+        end = send_scrollback(&connection, scrollback_out, &session) => end,
+    };
+    let reason = connection.close_reason();
+    if matches!(&reason, Some(ConnectionError::ApplicationClosed(close)) if close.error_code == Close::Done.into()) {
+        // The user left on purpose. Otherwise the session waits for them.
+        let _ = message::send(&mut to_session, &ToSession::Message(ToServer::Close)).await;
     }
-
-    fn find_or_start(&self, login: &Login, connection: &Connection) -> Result<mpsc::Sender<Command>, ToClient> {
-        let mut sessions = lock(&self.sessions);
-        sessions.retain(|_, s| !s.commands.is_closed());
-        if let Some(handle) = sessions.get(&login.session) {
-            // Asking twice to start a session is how a client recovers from a connection that
-            // died before our answer arrived. The keystrokes it sent already ran.
-            let is_same = match &login.open {
-                Open::Start(start) => proof::ed25519(start.return_key).key_data() == handle.return_key.key_data(),
-                Open::Return { .. } => true, // checked at login
-            };
-            return if is_same { Ok(handle.commands.clone()) } else { Err(ToClient::Gone) };
-        }
-        let Open::Start(start) = &login.open else { return Err(ToClient::Gone) };
-        if sessions.len() >= MAX_SESSIONS {
-            return Err(ToClient::Failed(format!("the server already has {MAX_SESSIONS} sessions")));
-        }
-        let account = self.account_for(start, connection);
-        let session = Session::start(&account, start).map_err(|e| {
-            eprintln!("cannot start {}: {e}", account.shell.display());
-            ToClient::Failed(format!("cannot start {}: {e}", account.shell.display()))
-        })?;
-        let (commands, inbox) = mpsc::channel(256);
-        tokio::spawn(session.run(inbox));
-        sessions.insert(login.session, Handle { return_key: proof::ed25519(start.return_key), commands: commands.clone() });
-        Ok(commands)
-    }
-
-    /// The account, with what SSH also tells a session about its client.
-    fn account_for(&self, start: &Start, connection: &Connection) -> Account {
-        let mut account = self.settings.account.clone();
-        let is_language = |name: &str| name == "LANG" || name.strip_prefix("LC_").is_some_and(|n| n.bytes().all(|b| b.is_ascii_uppercase()));
-        let is_value = |value: &str| value.len() <= 64 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b));
-        for (name, value) in start.language.iter().take(MAX_LANGUAGE).filter(|(n, v)| n.len() <= 32 && is_language(n) && is_value(v)) {
-            account.environment.retain(|(n, _)| n != name);
-            account.environment.push((name.clone(), value.clone()));
-        }
-        let client = connection.remote_address();
-        let server = connection.local_ip().map_or("0.0.0.0".into(), |ip| ip.to_canonical().to_string());
-        let value = format!("{} {} {server} 0", client.ip().to_canonical(), client.port());
-        account.environment.push(("SSH_CONNECTION".into(), value));
-        account
-    }
-
-    /// Passes messages between a client and its session until one of them leaves.
-    async fn relay(&self, channel: Channel, session: mpsc::Sender<Command>, lines: u64) -> Result<()> {
-        let Channel { connection, send, receive } = channel;
-        let number = self.links.fetch_add(1, Ordering::Relaxed);
-        let (messages, messages_out) = mpsc::channel(8);
-        let (updates, updates_out) = mpsc::channel(64);
-        let (scrollback, scrollback_out) = mpsc::channel(4);
-        let link = Link { number, lines, round_trip: connection.rtt(), messages, updates, scrollback };
-        if session.send(Command::Attach(link)).await.is_err() {
-            connection.close(Close::Done.into(), b"");
-            return Ok(());
-        }
-        let end = tokio::select! {
-            end = read_messages(receive, number, &session) => end,
-            end = read_confirmations(&connection, number, &session) => end,
-            end = send_updates(&connection, updates_out) => end,
-            end = send_scrollback(&connection, scrollback_out) => end,
-            // The session has let go of us: it is over, or another connection took our place.
-            end = send_messages(send, messages_out) => end.map(|()| connection.close(Close::Done.into(), b"")),
-        };
-        let command = match connection.close_reason() {
-            Some(ConnectionError::ApplicationClosed(close)) if close.error_code == Close::Done.into() => Command::Message(number, ToServer::Close),
-            _ => Command::Detach(number),
-        };
-        let _ = session.send(command).await;
-        let reason = connection.close_reason();
-        connection.close(Close::Confused.into(), b"");
-        // Losing a connection is normal; anything else is worth a line in the log.
-        if reason.is_some() { Ok(()) } else { end }
-    }
+    connection.close(Close::Confused.into(), b"");
+    // Losing a connection is normal; anything else is worth a line in the log.
+    if reason.is_some() { Ok(()) } else { end }
 }
 
 /// Sends the last message of a connection, and waits a moment until it has arrived.
@@ -276,28 +249,48 @@ async fn refuse(channel: &mut Channel, why: &ToClient) -> Result<()> {
     Ok(())
 }
 
-async fn read_messages(mut receive: RecvStream, number: u64, session: &mpsc::Sender<Command>) -> Result<()> {
+async fn read_messages(mut receive: RecvStream, session: &mpsc::Sender<ToSession>) -> Result<()> {
     loop {
-        let message = message::receive(&mut receive, MAX_MESSAGE).await?;
-        session.send(Command::Message(number, message)).await?;
+        session.send(ToSession::Message(message::receive(&mut receive, MAX_MESSAGE).await?)).await?;
     }
 }
 
-async fn read_confirmations(connection: &Connection, number: u64, session: &mpsc::Sender<Command>) -> Result<()> {
+async fn read_confirmations(connection: &Connection, session: &mpsc::Sender<ToSession>) -> Result<()> {
     loop {
         let screen = message::decode(&connection.read_datagram().await?)?;
-        session.send(Command::Confirm(number, screen, connection.rtt())).await?;
+        session.send(ToSession::Confirm { screen, round_trip: connection.rtt().as_micros() as u64 }).await?;
     }
 }
 
-async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<ToClient>) -> Result<()> {
-    while let Some(message) = messages.recv().await {
-        message::send(&mut send, &message).await?;
+/// Reads until the session closes. It never waits for the network, so that large messages do not
+/// keep the screen waiting, and never keeps more than a session is allowed to send ahead.
+async fn read_session(
+    mut session: BufReader<OwnedReadHalf>,
+    messages: mpsc::Sender<ToClient>,
+    updates: mpsc::Sender<Vec<u8>>,
+    scrollback: mpsc::Sender<Vec<u8>>,
+) -> Result<()> {
+    while let Ok(frame) = message::receive(&mut session, MAX_FRAME).await {
+        let is_allowed = match frame {
+            FromSession::Message(message) => messages.try_send(message).is_ok(),
+            FromSession::Lines(lines) => scrollback.try_send(lines).is_ok(),
+            // If there is no room it is lost, as in the network. A newer one follows.
+            FromSession::Update(update) => updates.try_send(update).is_ok() || !updates.is_closed(),
+        };
+        ensure!(is_allowed, "a session sends more than it may");
     }
     Ok(())
 }
 
-async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<Vec<u8>>) -> Result<()> {
+async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<ToClient>, session: &mpsc::Sender<ToSession>) -> Result<()> {
+    while let Some(message) = messages.recv().await {
+        message::send(&mut send, &message).await?;
+        session.send(ToSession::MessageSent).await?;
+    }
+    Ok(())
+}
+
+async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<Vec<u8>>, session: &mpsc::Sender<ToSession>) -> Result<()> {
     let mut stream = None;
     while let Some(batch) = batches.recv().await {
         if stream.is_none() {
@@ -307,6 +300,7 @@ async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<Ve
         }
         if let Some(stream) = &mut stream {
             stream.write_all(&[&(batch.len() as u32).to_be_bytes()[..], &batch].concat()).await?;
+            session.send(ToSession::LinesSent).await?;
         }
     }
     std::future::pending().await

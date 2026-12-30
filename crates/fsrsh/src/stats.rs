@@ -1,12 +1,13 @@
 //! Live numbers about running sessions, for `fsrsh stat` and for scripts. Never any content.
 
+use crate::connect::Link;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream as Reader;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 use tokio::sync::watch;
@@ -139,5 +140,59 @@ pub fn bytes(count: f64) -> String {
         c if c < 1e3 => format!("{c:.0} B"),
         c if c < 1e6 => format!("{:.1} KB", c / 1e3),
         c => format!("{:.1} MB", c / 1e6),
+    }
+}
+
+/// A number that starts again at zero with every connection.
+#[derive(Default)]
+pub struct Counter {
+    pub total: u64,
+    before: u64,
+    pub rate: f64,
+    marked: u64,
+}
+impl Counter {
+    fn set(&mut self, value: u64) {
+        self.total += value.saturating_sub(self.before);
+        self.before = value;
+    }
+    fn mark(&mut self, seconds: f64) {
+        self.rate = (self.total - self.marked) as f64 / seconds;
+        self.marked = self.total;
+    }
+}
+
+/// Counts IP traffic over all connections of the session.
+#[derive(Default)]
+pub struct Traffic {
+    pub sent: Counter,
+    pub received: Counter,
+    pub packets: Counter,
+    pub lost: Counter,
+    marked: Option<Instant>,
+}
+impl Traffic {
+    pub fn count(&mut self, link: Option<&(u64, Link)>) {
+        if let Some((_, link)) = link {
+            let (stats, is_v6) = (link.connection.stats(), !link.connection.remote_address().ip().to_canonical().is_ipv4());
+            let header = if is_v6 { 48 } else { 28 };
+            self.sent.set(stats.udp_tx.bytes + header * stats.udp_tx.datagrams);
+            self.received.set(stats.udp_rx.bytes + header * stats.udp_rx.datagrams);
+            self.packets.set(stats.path.sent_packets);
+            self.lost.set(stats.path.lost_packets);
+        }
+        let since = self.marked.get_or_insert_with(Instant::now).elapsed();
+        if since > Duration::from_millis(900) {
+            for counter in [&mut self.sent, &mut self.received] {
+                counter.mark(since.as_secs_f64());
+            }
+            self.marked = Some(Instant::now());
+        }
+    }
+    /// A new connection starts counting at zero.
+    pub fn restart(&mut self) {
+        for counter in [&mut self.sent, &mut self.received, &mut self.packets, &mut self.lost] {
+            counter.before = 0;
+        }
     }
 }

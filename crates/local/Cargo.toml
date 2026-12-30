@@ -1,0 +1,17 @@
+[package]
+name = "fsrsh-local"
+description = "What the processes of an fsrsh server say to each other, and the server's settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+fsrsh-wire = { path = "../wire", default-features = false }
+rustix = { version = "1", features = ["net"] }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }

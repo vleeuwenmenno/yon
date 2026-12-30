@@ -1,6 +1,6 @@
 # Design
 
-Partly built: [plan.md](plan.md) shows what exists and what comes next. Evidence is in [research.md](research.md), messages are in [protocol.md](protocol.md), and the order of work is in [plan.md](plan.md).
+Mostly built: [plan.md](plan.md) shows what exists and what comes next. Evidence is in [research.md](research.md), messages are in [protocol.md](protocol.md), and the order of work is in [plan.md](plan.md).
 
 ## The idea
 
@@ -60,19 +60,23 @@ An update larger than one packet, such as the first paint, gets a stream of its 
 
 | Process | Runs as | Job |
 |---|---|---|
-| Network | An unprivileged, sandboxed user | QUIC, the handshake, checking key proofs |
-| Login | root, no network access | Independently checks the key proof, applies account rules (PAM), starts the session |
+| Network | An unprivileged, sandboxed user | QUIC, and passing messages on |
+| Login | root. One per connection, started by systemd | Checks the key proof, applies account rules (PAM), starts the session |
 | Session | The user logging in | Owns the program, its screen and scrollback. One per session |
 
 The login process does not take the network process's word for who is connecting. Otherwise, breaking into the network process would be enough to become any user. It also issues its own one-time challenge for the client to sign, so a hijacked network process cannot replay an old login. A hijacked network process could still interfere with sessions connected through it.
 
-Sessions live outside the service's control group, so restarting or upgrading `fsrshd` does not kill them. Clients reconnect to them by themselves.
+The host key is made and kept by root; systemd hands the network process a copy. The login process reads the public half itself. If the network process could tell it another host key, it could pass on a proof that a user made for another server.
 
-**Starting a session.** The login process runs the PAM account and session rules under the service name `fsrsh`. PAM's systemd module then gives the session its own scope, as it does for `sshd`. A small root process stays with each session to close it properly. The session process has dropped all privileges before it starts the login shell. It listens on a socket under `/run/fsrsh/` that only root and its user can open; the login process passes the connected socket to the network process after a successful login.
+Sessions live outside the service's control group, so restarting or upgrading `fsrshd` does not kill them. Before it stops, it tells clients to come back. After a crash, the next server recognises their packets, because it derives the same secrets from the host key, and tells them that the connection is gone. Nothing survives a reboot of the machine.
 
-**The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client, and `SSH_CONNECTION` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
+**Starting a session.** The login process runs the PAM account and session rules under the service name `fsrsh`. PAM's systemd module then gives the session its own scope, as it does for `sshd`. The login process stays until the session ends, to close it properly. The session process runs as the user from its first instruction. It listens on a socket under `/run/fsrsh/sessions/`, which only root can enter; the login process passes a connected socket to the network process after a successful login.
 
-**Settings** are in `/etc/fsrsh/fsrshd.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, and session lifetime. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
+Without root, `fsrshd --user` starts the same login program itself, as the same user, and skips PAM.
+
+**The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client, and `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
+
+**Settings** are in `/etc/fsrsh/fsrshd.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, and session lifetime. There is no default address until the security review. An address may appear later than the service starts, as with a VPN. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
 
 ## Packages
 
@@ -88,6 +92,10 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 
 **Trusting the user.** Existing SSH keys work, directly or through `ssh-agent`, and the server reads `~/.ssh/authorized_keys`. The client signs the login process's challenge together with a value unique to this connection, so a proof cannot be reused elsewhere. The signature uses OpenSSH's `SSHSIG` format with fsrsh's own namespace, so it can never pass as an SSH login.
 
+**A locked password does not block keys,** as with OpenSSH and PAM: many cloud images lock it on purpose. To block an account, let it expire (`usermod -e 1`). Existing sessions continue, as with SSH.
+
+**Security keys must be touched** if they are of the `sk-` kind, as OpenSSH demands.
+
 **Coming back needs no key.** For each session the client makes a key of its own, kept only in memory, and proves that one when it returns. Otherwise every lost connection would ask for a touch on a security key.
 
 **Which key.** A server that rejects a key costs a round trip, so the client sends up to three proofs at once. It starts with the key that worked last time. A key that needs a touch or a passphrase is used only if it is the configured one or no other key works.
@@ -97,7 +105,7 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 Rules for sharing `authorized_keys`:
 
 - Entries can carry limits such as `command="backup"` or `from="10.0.0.0/8"`. Ignoring one would turn a backup key into a full shell.
-- Of the restrictions, `from`, `expiry-time` and `command` are enforced. Those that forbid forwarding are accepted, since fsrsh has none. Any other refuses the key.
+- `from`, `expiry-time`, `command`, `no-pty`, `pty` and `restrict` are enforced. Host names in `from` are not looked up, so they never match. Options about forwarding are accepted, since fsrsh has none. Any other refuses the key.
 - Limits in `sshd_config`, such as `AllowUsers`, do not apply to fsrsh. It needs its own settings. Root login is off by default.
 
 **Post-quantum** (also called quantum-safe) covers two separate parts:
@@ -153,9 +161,11 @@ Lines that scroll off the server's screen are numbered and sent in order on a lo
 
 ## Single commands
 
-`fsrsh HOST COMMAND` runs a command without a terminal, with separate output and error streams and the command's exit status, so it works in scripts and pipes. Unlike SSH, it survives a lost connection.
+`fsrsh HOST COMMAND` runs a command without a terminal, with separate output and error streams and the command's exit status, so it works in scripts and pipes. Unlike SSH, it survives a lost connection. If the user stops it with Ctrl-C, the command gets a hangup; SSH leaves it running. A command that is meant to go on needs `nohup`, as in a terminal.
 
-Two round trips are the minimum for a new connection, because keystrokes and commands are never sent as replayable early data. To get to one, the client keeps a connection open in the background for 10 minutes after its last use. While it is open, any program running as you on your machine can use it without your key's passphrase, as with SSH's `ControlPersist`. It can be turned off.
+A question, about a fingerprint or a passphrase, goes to the terminal even if input and output are pipes. Without a terminal, the command fails with an explanation.
+
+Two round trips are the minimum for a new connection, because keystrokes and commands are never sent as replayable early data. **Planned:** to get to one, the client keeps a connection open in the background for 10 minutes after its last use. While it is open, any program running as you on your machine can use it without your key's passphrase, as with SSH's `ControlPersist`. It can be turned off.
 
 ## Character widths
 
@@ -164,6 +174,10 @@ The server's emulator and your terminal can disagree on how wide a character is,
 **Not passed on:** images, the extended "kitty" keyboard protocol, questions about the terminal's colours, and changes to its colour palette. Programs are told these are missing, or get no answer.
 
 **Same screen, not a new one.** A session continues in the user's terminal below what is already there, as SSH does. It never switches to a separate full screen the way mosh and tmux do, unless the program inside asks for one.
+
+## Changing networks
+
+QUIC continues when the client's address changes, as soon as the server hears from the new one. The client therefore listens for news about addresses and routes from the kernel, and sends a packet at once. If nothing comes back within three round trips, it makes a new connection next to the old one. It does the same after sleep, and when typed keys get no answer for 4 seconds.
 
 ## Idle sessions
 

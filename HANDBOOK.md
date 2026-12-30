@@ -41,10 +41,13 @@ Three levels, cheapest first:
 Report the median, p95 and p99. A median hides exactly the stalls this project is about.
 
 ```sh
-cargo test --release                                   # everything; also replays your recordings if there are any
+cargo build --release && cargo test --release          # everything; also replays your recordings if there are any
 SEEDS=60000 cargo test --release --test bad_link       # the same with many more random programs, about 3 minutes
-cd crates/screen && cargo fuzz run program_output      # or server_updates; needs cargo-fuzz and nightly Rust
+cd crates/screen && cargo fuzz run program_output      # or server_updates, messages; needs cargo-fuzz and nightly Rust
 python3 tests/same_terminal.py                         # leaves the same terminal behind as running directly; needs tmux
+packaging/debian/build.sh target/packages               # needed by the next one
+tests/service.sh debian                                # the system service in a container; or ubuntu, arch, fedora
+tests/moving.sh poc/out/venv/bin/python                # another network, and a server that restarts or crashes
 cd poc/out && ../feel.sh fsrsh cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
 ```
 

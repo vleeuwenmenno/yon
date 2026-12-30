@@ -1,12 +1,13 @@
 //! A program in a terminal of its own. The only unsafe code of this crate is here.
 
 use rustix::io::Errno;
-use rustix::process::{Pid, ioctl_tiocsctty, setsid};
+use rustix::process::{Pid, Signal, ioctl_tiocsctty, kill_process_group, setsid};
 use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, ptsname, unlockpt};
 use rustix::termios::{InputModes, LocalModes, OptionalActions, Winsize, tcgetattr, tcgetpgrp, tcsetattr, tcsetwinsize};
 use std::io::Result;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
+use std::process::Stdio;
 use tokio::io::unix::AsyncFd;
 use tokio::process::{Child, Command};
 
@@ -28,9 +29,39 @@ pub(crate) struct Pty {
     leader: Pid,
 }
 
+/// The account's shell. Without something to run it is a login shell, as with SSH.
+fn shell(account: &Account, run: Option<&str>) -> Command {
+    let name = account.shell.file_name().unwrap_or_default().to_string_lossy();
+    let mut command = Command::new(&account.shell);
+    match run {
+        Some(run) => command.arg0(name.as_ref()).arg("-c").arg(run),
+        None => command.arg0(format!("-{name}")),
+    };
+    command
+        .current_dir(if account.home.is_dir() { account.home.as_path() } else { "/".as_ref() })
+        .env_clear()
+        .envs(account.environment.iter().map(|(k, v)| (k, v)));
+    command
+}
+
+/// Starts the shell or a command without a terminal.
+pub(crate) fn start_plain(account: &Account, run: Option<&str>) -> Result<Child> {
+    let mut command = shell(account, run);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    own_session(&mut command);
+    command.spawn()
+}
+
+/// Tells a program that was started without a terminal, and what it started, that the user left.
+pub(crate) fn hang_up(leader: Option<u32>) {
+    if let Some(leader) = leader.and_then(|id| Pid::from_raw(id as i32)) {
+        let _ = kill_process_group(leader, Signal::HUP);
+    }
+}
+
 impl Pty {
-    /// Starts the account's login shell.
-    pub fn start(account: &Account, cols: u16, rows: u16) -> Result<(Self, Child)> {
+    /// Starts the account's login shell, or a command in it.
+    pub fn start(account: &Account, run: Option<&str>, cols: u16, rows: u16) -> Result<(Self, Child)> {
         let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
         let master = openpt(flags)?;
         grantpt(&master)?;
@@ -42,13 +73,8 @@ impl Pty {
         modes.input_modes |= InputModes::IUTF8; // Backspace removes whole characters
         tcsetattr(&slave, OptionalActions::Now, &modes)?;
 
-        let name = account.shell.file_name().unwrap_or_default().to_string_lossy();
-        let mut command = Command::new(&account.shell);
+        let mut command = shell(account, run);
         command
-            .arg0(format!("-{name}")) // a login shell
-            .current_dir(if account.home.is_dir() { account.home.as_path() } else { "/".as_ref() })
-            .env_clear()
-            .envs(account.environment.iter().map(|(k, v)| (k, v)))
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             .env("SSH_TTY", ptsname(&master, Vec::new())?.to_string_lossy().as_ref())
@@ -130,5 +156,16 @@ fn own_terminal(command: &mut Command) {
     };
     // SAFETY: between fork and exec only async-signal-safe calls are allowed. The closure makes
     // two system calls and does not allocate, lock or panic.
+    unsafe { command.pre_exec(setup) };
+}
+
+/// Gives the program its own process session, without a terminal.
+#[allow(unsafe_code)]
+fn own_session(command: &mut Command) {
+    let setup = || {
+        setsid()?;
+        Ok(())
+    };
+    // SAFETY: as above; the closure makes one system call.
     unsafe { command.pre_exec(setup) };
 }

@@ -4,7 +4,7 @@
 
 **Fast Secure Remote Shell**: a remote terminal for bad connections.
 
-> **Status: being built.** Terminals work, for one account at a time and without root: see [Try it](#try-it). There are no packages, no system service and no single commands yet; [docs/plan.md](docs/plan.md) shows how far it is. Nobody outside the project has reviewed its security, so use it only on a private network or VPN.
+> **Status: being built.** Terminals, single commands and the system service work: see [Install](#install). [docs/plan.md](docs/plan.md) shows what is left. Nobody outside the project has reviewed its security, so let it listen only on a private network or VPN.
 
 SSH forwards every byte a program prints. A full-screen program that repaints 60 times a second costs about 700 KB/s over SSH, even when almost nothing on screen changes. When a packet is lost, everything behind it waits.
 
@@ -31,32 +31,44 @@ fsrsh keeps a copy of the screen on both ends and sends only the difference. If 
 - Replacing tmux. No panes, no windows.
 - Beating the speed of light. fsrsh can hide round-trip time by predicting keystrokes; it cannot reduce it.
 
-## Try it
+## Install
 
-Needs Rust on the machine where you build, and Linux on both sides.
+Linux on both sides. Build a package:
 
 ```sh
-cargo build --release      # makes target/release/fsrsh and target/release/fsrshd
+cd packaging/arch && makepkg -si                  # Arch Linux
+packaging/debian/build.sh && sudo apt install ./fsrsh_*.deb    # Debian 13, Ubuntu 25.04 or later; needs docker
+```
 
-# on the server, as yourself; ADDRESS is its VPN address
-systemd-run --user --unit fsrshd ~/.local/bin/fsrshd --user --listen ADDRESS
-journalctl --user -u fsrshd          # shows the fingerprint of its key
+On a server, set `listen` in `/etc/fsrsh/fsrshd.toml` to its VPN address, then:
 
-# on your machine
-fsrsh -p 4440 myserver               # a name from ~/.ssh/config works
+```sh
+sudo systemctl enable --now fsrshd                # all accounts, UDP port 444
+ssh-keygen -lf /etc/fsrsh/host_key.pub            # the fingerprint that clients will ask about
+```
+
+Logins use the same keys as SSH, from `~/.ssh/authorized_keys`, and the system's own account rules (PAM). Root cannot log in unless the settings allow it. Restarting or upgrading `fsrshd` does not end sessions; rebooting the machine does.
+
+## Use
+
+```sh
+fsrsh myserver                       # a terminal; names from ~/.ssh/config work
+fsrsh myserver uptime                # one command
+tar c . | fsrsh myserver 'tar x -C /srv'
+fsrsh -t myserver htop               # one command that needs a terminal
 fsrsh stat                           # live bandwidth and latency of running sessions
 ```
 
-It uses your existing SSH keys and agent, and the server's `~/.ssh/authorized_keys`. The first time, it asks:
+The first time, it asks:
 
 ```
-myserver ([10.0.0.7]:4440) is not known yet. Its key is
+myserver ([10.0.0.7]:444) is not known yet. Its key is
   SHA256:…
-Compare it with the key fsrshd shows on the server when it starts.
+Compare it with the server's own: ssh-keygen -lf /etc/fsrsh/host_key.pub
 Is it the same, and do you want to go on? (yes/no)
 ```
 
-Enter `~.` leaves at once and ends the session. Restarting `fsrshd` also ends its sessions; that changes with the system service. To keep it running after you log out, run `loginctl enable-linger`.
+Enter `~.` leaves at once and ends the session. If the connection is lost, or you move from Wi-Fi to mobile or to a cable, it continues by itself.
 
 Settings are optional, in `~/.config/fsrsh/config.toml`:
 
@@ -69,13 +81,17 @@ user = "me"
 key = "~/.ssh/id_ed25519"
 ```
 
-**Planned:** `sudo systemctl enable --now fsrshd` for all accounts on port 444, `fsrsh myserver uptime` for one command, and packages for Arch Linux first, then Debian and Fedora.
+**Without root,** `fsrshd --user --listen ADDRESS` serves your own account on port 4440. To keep it running:
+
+```sh
+systemd-run --user --unit fsrshd -p KillMode=process fsrshd --user --listen ADDRESS
+```
 
 ## Documents
 
 | File | Contents |
 |---|---|
-| [docs/design.md](docs/design.md) | How it will work, and what is still undecided |
+| [docs/design.md](docs/design.md) | How it works, and what is still undecided |
 | [docs/protocol.md](docs/protocol.md) | Messages, login and limits |
 | [docs/plan.md](docs/plan.md) | What gets built, in which order, and when a step is done |
 | [docs/research.md](docs/research.md) | Measurements, existing tools, sources |

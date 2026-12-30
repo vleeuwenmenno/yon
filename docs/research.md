@@ -198,6 +198,39 @@ Satellite profile, with 600 ms, 5% loss, 64 kbit/s and a 30 s outage: 400 keys t
 
 Limits: one server, one evening, no real mobile network yet.
 
+## The system service
+
+`tests/service.sh` installs the service in a container with systemd and logs in from outside. All 25 checks pass on Debian 13, Ubuntu 26.04, Arch Linux and Fedora, 30 December 2026.
+
+- **PAM gives each login its own systemd session,** also when it comes from our service. The design depended on it.
+- A command keeps running, and all its output arrives, while `fsrshd` is first restarted and then killed.
+- Refused as intended: a wrong key, an unknown account, root, an expired account, an account the settings leave out, a link to another user's keys, and any login while the settings contain a typo.
+- The Fedora container has no SELinux, so that is untested.
+
+**Moving** (`tests/moving.sh`, 266 ms). A program prints the time five times a second and nobody types:
+
+| | Up to date again after |
+|---|---|
+| From one network to the other | 1.0 s |
+| Both networks up | 0.5 s |
+| Nothing for 3 s, then another network | 1.0 s |
+| `fsrshd` restarted | 2.3 s |
+| `fsrshd` crashed and started again | 0.5 s |
+
+**Splitting the server costs little.** Letters still appear at once. Ctrl-C during endless output takes 0.41 s instead of 0.28 s.
+
+## Single commands
+
+`fsrsh HOST true`, a new connection each time:
+
+| Link | fsrsh | SSH |
+|---|---|---|
+| Real, Europe to Japan over a VPN, key on a security key | 0.71 s | 3.1 s |
+| Simulated, 266 ms | 0.59 s | – |
+| Simulated satellite, five tries | 2.2–7.0 s | – |
+
+Random bytes came back unchanged: 5 MB to Japan and back in 3.6 s, and 50 MB on one machine in 0.2 s. Each command costs about 7 KB, most of it the post-quantum handshake.
+
 ## Transport experiment
 
 A small client and server using `quinn`, with a pinned server key and an Ed25519 login. "Screens" are random bytes, not a real terminal. Rerun the simulated part with `poc/run.sh transport`.

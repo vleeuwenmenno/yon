@@ -6,6 +6,13 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "fsrsh_session"
+
+[[bin]]
+name = "fsrsh-session"
+path = "src/main.rs"
+
 # As in the workspace, except that src/pty.rs may be unsafe.
 [lints.rust]
 unsafe_code = "deny"
@@ -14,10 +21,11 @@ missing_docs = "warn"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
+fsrsh-local = { path = "../local" }
 fsrsh-screen = { path = "../screen" }
-fsrsh-wire = { path = "../wire" }
+fsrsh-wire = { path = "../wire", default-features = false }
 rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }
-tokio = { version = "1", features = ["macros", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }

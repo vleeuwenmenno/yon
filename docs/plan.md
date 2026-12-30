@@ -8,6 +8,7 @@ Each step ends in something that runs and is tested. The demo stays in `poc/` as
 |---|---|---|
 | `fsrsh-screen` | Terminal model, updates, scrollback, prediction. No network, no files | Anywhere |
 | `fsrsh-wire` | Messages, login proofs, QUIC setup | Anywhere |
+| `fsrsh-local` | Messages between the server's processes, its settings | The server |
 | `fsrsh` | The client | You |
 | `fsrshd` | Network process | Unprivileged |
 | `fsrshd-login` | Checks logins, starts sessions. Small, with few dependencies | root |
@@ -24,16 +25,14 @@ Done when: every recording replays to the same screen on both sides with random 
 `fsrshd --user` serves only the account that starts it. Includes the host key question, existing SSH keys and agent, `~/.ssh/config` names, reconnecting, scrollback and prediction.
 Done when: it replaces the demo, the first screen from Japan arrives in 0.8 s, and no keystroke is lost or repeated on the satellite profile.
 
-**3. The system service.**
-The three-process split, PAM, the systemd unit and account rules.
+**3. The system service.** Done, in [login](../crates/login) and [packaging](../packaging): [results](research.md#the-system-service).
+The three-process split, PAM, the systemd units and account rules.
 Done when: several accounts can log in, restarting `fsrshd` leaves sessions running, and the tests under [Attacks](#attacks) pass.
 
-**4. Single commands.**
-`fsrsh HOST COMMAND`, then keeping connections open.
+**4. Single commands.** `fsrsh HOST COMMAND` is done: [results](research.md#single-commands). Keeping connections open is not.
 Done when: from 266 ms away, `true` takes at most 0.7 s on a new connection and 0.35 s on an open one, and binary data passes both ways unchanged.
 
-**5. Packages.**
-Arch, then Debian and Fedora, `fsrsh stat`, manual pages.
+**5. Packages.** Arch and Debian packages build and work. Left: Fedora, manual pages, and tests of upgrading and removing.
 Done when: each package installs, upgrades and is removed cleanly in a fresh virtual machine, with SELinux enforcing on Fedora.
 
 **6. Other people.**
@@ -59,5 +58,4 @@ Tests that must fail to get in, from step 3 on:
 
 | Question | When |
 |---|---|
-| Does a session started from our service get its own systemd scope through PAM, on Arch, Ubuntu and Fedora? The design depends on it | Start of step 3 |
 | Moving between two networks works in simulation. Does it on a real phone? | First trip outside |

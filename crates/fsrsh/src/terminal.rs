@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 use rustix::stdio::{stdin, stdout};
-use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
-use std::io::{Read, Write};
+use rustix::termios::{LocalModes, OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -15,7 +15,7 @@ pub struct RawMode(Termios);
 
 impl RawMode {
     pub fn start() -> Result<Self> {
-        anyhow::ensure!(isatty(stdin()) && isatty(stdout()), "needs a terminal; single commands do not work yet");
+        anyhow::ensure!(isatty(stdin()) && isatty(stdout()), "this needs a terminal for both input and output");
         let old = tcgetattr(stdin()).context("cannot control the terminal")?;
         let mut raw = old.clone();
         raw.make_raw();
@@ -40,6 +40,26 @@ pub fn size() -> (u16, u16) {
 pub fn write(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Asks a question on the user's terminal, even if our input and output go elsewhere.
+pub fn ask(question: &str, hidden: bool) -> Result<String> {
+    let mut terminal = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").context("no terminal")?;
+    terminal.write_all(question.replace("\r\n", "\n").as_bytes())?;
+    let old = tcgetattr(&terminal)?;
+    if hidden {
+        let mut quiet = old.clone();
+        quiet.local_modes.remove(LocalModes::ECHO);
+        tcsetattr(&terminal, OptionalActions::Flush, &quiet)?;
+    }
+    let mut answer = String::new();
+    let read = BufReader::new(&terminal).read_line(&mut answer);
+    if hidden {
+        tcsetattr(&terminal, OptionalActions::Now, &old)?;
+        writeln!(&terminal)?;
+    }
+    anyhow::ensure!(read? > 0, "no answer");
+    Ok(answer.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// Reads the keyboard from now on, on a thread of its own. Closes when the terminal is gone.

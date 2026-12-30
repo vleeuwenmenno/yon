@@ -2,7 +2,7 @@
 
 use crate::target::{config_dir, state_dir};
 use anyhow::{Context, Result};
-use fsrsh_wire::quic::HostKey;
+use fsrsh_wire::proof::HostKey;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

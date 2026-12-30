@@ -4,12 +4,14 @@
 //! It talks to the process that holds the connection through channels, and knows nothing about
 //! the network.
 
+mod job;
 mod pty;
 
 pub use pty::Account;
 
 use fsrsh_screen::{Event, Program, Screen, Sender, Terminal};
-use fsrsh_wire::message::{MAX_WAITING_INPUT, Start, ToClient, ToServer};
+use fsrsh_wire::message::{MAX_WAITING_INPUT, Positions, Size, Start, ToClient, ToServer};
+use job::Job;
 use pty::Pty;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -17,10 +19,8 @@ use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::mpsc;
 
-/// A session nobody returns to ends after this. It survives a weekend.
-const ABANDONED: Duration = Duration::from_secs(3 * 24 * 3600);
 /// Kept after the client was told that the program ended, in case that never arrived.
-const AFTER_EXIT: Duration = Duration::from_secs(600);
+const ABANDONED_AFTER_EXIT: Duration = Duration::from_secs(600);
 /// If the last screen does not get through in this time, tell the exit status anyway.
 const LAST_SCREEN: Duration = Duration::from_secs(10);
 /// A program that shows what is typed does so within this time.
@@ -65,6 +65,8 @@ pub struct Link {
     pub number: u64,
     /// First line of scrollback the client does not have.
     pub lines: u64,
+    /// The output of a command that the client has.
+    pub output: Positions,
     /// The connection's round-trip time.
     pub round_trip: Duration,
     /// Messages, delivered in order.
@@ -111,8 +113,41 @@ struct Input {
     entered: Option<Instant>,
 }
 
+/// A program that was started for a client.
+pub enum Session {
+    /// In a terminal.
+    Terminal(Box<InTerminal>),
+    /// With plain input and output.
+    Plain(Box<Plain>),
+}
+
+/// See [`Session::Plain`].
+pub struct Plain(Job);
+
+impl Session {
+    /// Starts what the client asked for: the account's login shell, or a command. `greeting` is
+    /// shown first in a terminal. The session ends if nobody returns to it for as long as
+    /// `abandoned`. Must be called inside a Tokio runtime.
+    pub fn start(account: &Account, start: &Start, greeting: &str, abandoned: Duration) -> std::io::Result<Self> {
+        let command = start.command.as_deref();
+        Ok(match start.terminal {
+            Some(size) => Self::Terminal(Box::new(InTerminal::start(account, size, command, greeting, abandoned)?)),
+            None => Self::Plain(Box::new(Plain(Job::start(account, command, abandoned)?))),
+        })
+    }
+
+    /// Runs until the program has ended and the client knows, or the client closes it, or nobody
+    /// returns. What still runs then gets a hangup.
+    pub async fn run(self, commands: mpsc::Receiver<Command>) {
+        match self {
+            Self::Terminal(session) => session.run(commands).await,
+            Self::Plain(session) => session.0.run(commands).await,
+        }
+    }
+}
+
 /// A program and its screen.
-pub struct Session {
+pub struct InTerminal {
     pty: Pty,
     child: Child,
     terminal: Terminal,
@@ -138,6 +173,7 @@ pub struct Session {
     /// Nothing more will be shown.
     silent: bool,
     exit_told: bool,
+    abandoned: Duration,
 }
 
 enum Woken {
@@ -148,12 +184,12 @@ enum Woken {
     Time,
 }
 
-impl Session {
-    /// Starts the account's login shell. Must be called inside a Tokio runtime.
-    pub fn start(account: &Account, start: &Start) -> std::io::Result<Self> {
-        let mut terminal = Terminal::new(start.cols, start.rows, start.cursor_row);
+impl InTerminal {
+    fn start(account: &Account, size: Size, command: Option<&str>, greeting: &str, abandoned: Duration) -> std::io::Result<Self> {
+        let mut terminal = Terminal::new(size.cols, size.rows, size.cursor_row);
+        terminal.write(greeting.replace('\n', "\r\n").as_bytes());
         let screen = terminal.screen(Program { seen: 0, echo: true, shell: true });
-        let (pty, child) = Pty::start(account, screen.meta.cols, screen.meta.rows)?;
+        let (pty, child) = Pty::start(account, command, screen.meta.cols, screen.meta.rows)?;
         let now = Instant::now();
         Ok(Self {
             pty,
@@ -176,12 +212,12 @@ impl Session {
             ended: None,
             silent: false,
             exit_told: false,
+            abandoned,
         })
     }
 
-    /// Runs until the program has ended and the client knows, or nobody returns. Dropping the
-    /// session hangs up on the program.
-    pub async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+    /// Dropping the terminal at the end hangs up on the program.
+    async fn run(mut self: Box<Self>, mut commands: mpsc::Receiver<Command>) {
         let mut buffer = vec![0; 1 << 16];
         while let Some(wake) = self.step(Instant::now()) {
             // Endless output would otherwise keep this task running, and keep keystrokes, Ctrl-C
@@ -263,7 +299,7 @@ impl Session {
                         self.terminal.history().confirm(client.lines_have);
                     }
                     ToServer::Close => return false,
-                    ToServer::Login(_) => {}
+                    ToServer::Login(_) | ToServer::InputEnd(_) | ToServer::HaveOutput(_) => {}
                 }
             }
         }
@@ -304,7 +340,7 @@ impl Session {
             self.serve_client(&mut wake);
             return Some(wake.at);
         }
-        let limit = if self.exit_told { AFTER_EXIT } else { ABANDONED };
+        let limit = if self.exit_told { ABANDONED_AFTER_EXIT } else { self.abandoned };
         (now < self.alone + limit).then_some(wake.at)
     }
 

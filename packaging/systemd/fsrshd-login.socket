@@ -1,0 +1,13 @@
+[Unit]
+Description=Logins of the fsrsh server
+
+[Socket]
+ListenStream=/run/fsrsh/login
+Accept=yes
+# Only the network process may ask for a login.
+SocketGroup=fsrsh
+SocketMode=0660
+# Each session counts for as long as it lasts.
+MaxConnections=512
+# The network process limits how many strangers may wait. Closing the socket would only help them.
+TriggerLimitIntervalSec=0

@@ -1,8 +1,12 @@
 //! QUIC with a post-quantum key exchange, and servers known by their key alone.
 
-use aws_lc_rs::digest::{SHA256, digest};
+use crate::message::MAX_BEFORE_LOGIN;
+use crate::proof::HostKey;
+use aws_lc_rs::hkdf;
+use aws_lc_rs::hmac;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{Connection, IdleTimeout, TransportConfig, VarInt};
+use quinn_proto::HashedConnectionIdGenerator;
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs as crypto, verify_tls13_signature_with_raw_key};
@@ -22,8 +26,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(25);
 /// Two keep-alives missed.
 const GIVE_UP: Duration = Duration::from_secs(60);
 /// What a client that has not logged in may send before the server has read it.
-const WINDOW_BEFORE_LOGIN: u32 = 16 << 10;
-const WINDOW: u32 = 1 << 20;
+const WINDOW_BEFORE_LOGIN: u32 = MAX_BEFORE_LOGIN as u32;
+const WINDOW: u32 = 4 << 20;
 /// Updates too large for a packet, each on a stream of its own, and one stream of scrollback.
 const STREAMS_TO_CLIENT: u32 = 100;
 /// Start of an Ed25519 public key in the format TLS uses.
@@ -41,6 +45,8 @@ pub enum Close {
     Refused = 2,
     /// The other side broke the protocol.
     Confused = 3,
+    /// The server stops, but sessions go on. Come back.
+    Restarting = 4,
 }
 
 impl From<Close> for VarInt {
@@ -48,10 +54,6 @@ impl From<Close> for VarInt {
         Self::from_u32(close as u32)
     }
 }
-
-/// The key a server is known by: a raw Ed25519 public key.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct HostKey(pub [u8; 32]);
 
 impl HostKey {
     /// The key the server on the other side has just proved to have.
@@ -63,22 +65,13 @@ impl HostKey {
     fn from_spki(spki: &[u8]) -> Option<Self> {
         spki.strip_prefix(&SPKI_PREFIX)?.try_into().ok().map(Self)
     }
+}
 
-    /// The key as in OpenSSH's files.
-    pub fn to_openssh(&self) -> String {
-        crate::proof::ed25519(self.0).to_openssh().expect("a valid key")
-    }
-
-    /// Hash of the key as SSH computes it.
-    pub(crate) fn hash(&self) -> [u8; 32] {
-        let key = crate::proof::ed25519(self.0).to_bytes().expect("a valid key");
-        digest(&SHA256, &key).as_ref().try_into().expect("SHA-256 has 32 bytes")
-    }
-
-    /// For people to compare: `SHA256:` and the hash.
-    pub fn fingerprint(&self) -> String {
-        crate::proof::ed25519(self.0).fingerprint(ssh_key::HashAlg::Sha256).to_string()
-    }
+/// A value both ends of a connection know, and nobody else. Only after the handshake.
+pub fn unique(connection: &Connection) -> Option<[u8; 32]> {
+    let mut unique = [0; 32];
+    connection.export_keying_material(&mut unique, b"fsrsh login 1", b"").ok()?;
+    Some(unique)
 }
 
 /// Post-quantum or nothing.
@@ -113,9 +106,30 @@ pub fn server(key: &[u8]) -> Result<(quinn::ServerConfig, HostKey), Error> {
     let quic = QuicServerConfig::try_from(tls).map_err(|e| Error::General(e.to_string()))?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(quic));
     let mut transport = transport();
-    transport.receive_window(VarInt::from_u32(WINDOW_BEFORE_LOGIN)).datagram_receive_buffer_size(Some(WINDOW_BEFORE_LOGIN as usize));
+    transport
+        .receive_window(VarInt::from_u32(WINDOW_BEFORE_LOGIN))
+        .stream_receive_window(VarInt::from_u32(WINDOW))
+        .datagram_receive_buffer_size(Some(WINDOW_BEFORE_LOGIN as usize));
     config.transport_config(Arc::new(transport));
     Ok((config, host))
+}
+
+/// Settings of the server's sockets. After a crash, the next server can tell old clients at once
+/// that their connections are gone, because it derives the same secret from the host key.
+pub fn endpoint(key: &[u8]) -> Result<quinn::EndpointConfig, Error> {
+    let failed = |_| Error::General("deriving a key".into());
+    let secret = hkdf::Salt::new(hkdf::HKDF_SHA256, b"fsrsh reset 1").extract(key);
+    let derive = |name: &[u8]| -> Result<[u8; 32], aws_lc_rs::error::Unspecified> {
+        let mut bytes = [0; 32];
+        secret.expand(&[name], hkdf::HKDF_SHA256)?.fill(&mut bytes)?;
+        Ok(bytes)
+    };
+    let (reset, ids) = (derive(b"stateless reset").map_err(failed)?, derive(b"connection ids").map_err(failed)?);
+    let mut config = quinn::EndpointConfig::new(Arc::new(hmac::Key::new(hmac::HMAC_SHA256, &reset)));
+    // It answers only to connection numbers that it could have given out itself.
+    let ids = u64::from_le_bytes(*ids.first_chunk().expect("8 of 32 bytes"));
+    config.cid_generator(move || Box::new(HashedConnectionIdGenerator::from_key(ids)));
+    Ok(config)
 }
 
 /// Call once a client has logged in: it may now send more.

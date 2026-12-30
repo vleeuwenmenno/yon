@@ -1,16 +1,16 @@
 //! Runs a session in the user's terminal.
 
 use crate::connect::{Event, Link, clean, keep_connected};
-use crate::stats::{Offer, Stats, bytes};
+use crate::log::Log;
+use crate::stats::{Offer, Stats, Traffic, bytes};
 use crate::target::Target;
 use crate::terminal::{self, Escape, RawMode};
 use anyhow::{Result, bail};
 use fsrsh_screen::{Counters, Painter, Predictor, Receiver, Screen};
-use fsrsh_wire::message::{MAX_INPUT, MAX_WAITING_INPUT, Open, Start, ToClient, ToServer};
+use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Size, Start, ToClient, ToServer};
 use fsrsh_wire::quic::Close;
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -20,37 +20,9 @@ const TELL_AFTER: Duration = Duration::from_secs(3);
 const STALLED_AFTER: Duration = Duration::from_secs(4);
 /// A new connection gets this long to do better.
 const STALLED_AGAIN: Duration = Duration::from_secs(5);
-/// If the clock moved this much more than we did, the machine slept, and the connection is dead.
-const SLEPT: Duration = Duration::from_secs(10);
 /// Most time spent telling the server that we leave.
 const GOODBYE: Duration = Duration::from_secs(1);
 const CTRL_C: u8 = 3;
-
-/// Everything typed that no screen has shown the effect of. Resent on a new connection.
-#[derive(Default)]
-struct Log {
-    /// Position of the first byte.
-    start: u64,
-    bytes: VecDeque<u8>,
-}
-
-impl Log {
-    fn end(&self) -> u64 {
-        self.start + self.bytes.len() as u64
-    }
-    fn confirm(&mut self, seen: u64) {
-        let count = seen.saturating_sub(self.start).min(self.bytes.len() as u64);
-        self.bytes.drain(..count as usize);
-        self.start += count;
-    }
-    /// The bytes from position `from` on, as messages.
-    fn messages(&mut self, from: u64) -> Vec<ToServer> {
-        let skip = (from.saturating_sub(self.start) as usize).min(self.bytes.len());
-        let pieces = self.bytes.make_contiguous()[skip..].chunks(MAX_INPUT);
-        let start = self.start + skip as u64;
-        pieces.enumerate().map(|(i, piece)| ToServer::Input { at: start + (i * MAX_INPUT) as u64, bytes: piece.to_vec() }).collect()
-    }
-}
 
 /// A question to the user, and the answer so far.
 struct Question {
@@ -61,6 +33,7 @@ struct Question {
 
 struct Ui {
     name: String,
+    command: Option<String>,
     painter: Painter,
     predictor: Predictor,
     receiver: Receiver,
@@ -95,6 +68,8 @@ enum End {
 }
 
 pub struct Options {
+    /// What to run instead of the login shell.
+    pub command: Option<String>,
     pub predict: bool,
     /// Print a summary at the end.
     pub summary: bool,
@@ -109,15 +84,14 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let (send, mut events) = mpsc::channel(256);
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
-    tokio::spawn(keep_connected(target, send, stalled));
+    let connector = tokio::spawn(keep_connected(target, send, stalled));
 
-    let mut ui = Ui::new(name, row, options.predict, started);
+    let mut ui = Ui::new(name, options.command, row, options.predict, started);
     let offer = Offer::start();
     let mut resized = signal(SignalKind::window_change())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut hung_up = signal(SignalKind::hangup())?;
     let mut tick = tokio::time::interval(TICK);
-    let mut clock = (Instant::now(), SystemTime::now());
     let mut last_stall = Instant::now();
     let mut end = ui.typed(early);
 
@@ -149,10 +123,8 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 if let Some(offer) = &offer {
                     offer.update(&ui.stats());
                 }
-                let slept = clock.1.elapsed().unwrap_or_default().saturating_sub(clock.0.elapsed()) > SLEPT;
-                clock = (now, SystemTime::now());
                 let is_stalled = ui.link.is_some() && ui.status.is_none() && ui.waiting() > STALLED_AFTER && last_stall.elapsed() > STALLED_AGAIN;
-                if slept && ui.status.is_none() || is_stalled {
+                if is_stalled {
                     last_stall = now;
                     stall.send_modify(|n| *n += 1);
                 }
@@ -165,9 +137,8 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     ui.traffic.count(ui.link.as_ref());
     ui.leave();
     drop(offer);
-    if let Some((_, link)) = &ui.link {
-        say_goodbye(link, &end).await;
-    }
+    events.close(); // or a new connection would replace the one we close
+    say_goodbye(connector, ui.link.as_ref().map(|(_, l)| l), matches!(end, End::Exit(_))).await;
     drop(raw);
     if options.summary {
         ui.print_summary();
@@ -184,24 +155,33 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     }
 }
 
-async fn say_goodbye(link: &Link, end: &End) {
-    if let End::Exit(_) = end {
+/// Lets the last packets out of the door.
+const DOOR: Duration = Duration::from_millis(20);
+
+/// Leaves. The session on the server ends too, unless its program is `done` already.
+pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&Link>, done: bool) {
+    let Some(link) = link else {
+        // There may be a connection that is not ready yet. Dropping it tells the server.
+        connector.abort();
+        return tokio::time::sleep(DOOR).await;
+    };
+    if done {
         link.connection.close(Close::Done.into(), b"");
-        tokio::time::sleep(Duration::from_millis(20)).await; // lets it out of the door
-        return;
+        return tokio::time::sleep(DOOR).await;
     }
     // The program still runs. Make sure the server hears that it has to end it.
     let _ = link.to_server.send(ToServer::Close);
     let _ = tokio::time::timeout(GOODBYE, link.connection.closed()).await;
     link.connection.close(Close::Done.into(), b"");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(DOOR).await;
 }
 
 impl Ui {
-    fn new(name: String, row: u16, predict: bool, started: Instant) -> Self {
+    fn new(name: String, command: Option<String>, row: u16, predict: bool, started: Instant) -> Self {
         let (cols, rows) = terminal::size();
         Self {
             name,
+            command,
             painter: Painter::new(cols, rows),
             predictor: Predictor::new(predict),
             receiver: Receiver::new(),
@@ -281,12 +261,12 @@ impl Ui {
                 self.screen = starting_screen(row);
                 let (cols, rows) = terminal::size();
                 self.painter = Painter::new(cols, rows);
-                let language = std::env::vars().filter(|(name, _)| name == "LANG" || name.starts_with("LC_")).collect();
-                let _ = reply.send(Start { return_key: [0; 32], cols, rows, cursor_row: row, language });
+                let terminal = Some(Size { cols, rows, cursor_row: row });
+                let _ = reply.send(Start { return_key: [0; 32], terminal, command: self.command.clone(), language: language() });
                 return self.typed(early);
             }
             Event::Up { number, mut login, link } => {
-                if let Open::Return { lines } = &mut login.open {
+                if let Open::Return { lines, .. } = &mut login.open {
                     *lines = self.painter.lines_received();
                 }
                 let (cols, rows) = terminal::size();
@@ -491,6 +471,11 @@ fn starting_screen(row: u16) -> Arc<Screen> {
     Arc::new(screen)
 }
 
+/// The language settings to pass on.
+pub fn language() -> Vec<(String, String)> {
+    std::env::vars().filter(|(name, _)| name == "LANG" || name.starts_with("LC_")).collect()
+}
+
 fn confirmation(screen: u64) -> Vec<u8> {
     fsrsh_wire::message::encode(&screen)[4..].to_vec()
 }
@@ -505,59 +490,6 @@ fn base64(bytes: &[u8]) -> String {
     text
 }
 
-/// A number that starts again at zero with every connection.
-#[derive(Default)]
-struct Counter {
-    total: u64,
-    before: u64,
-    rate: f64,
-    marked: u64,
-}
-impl Counter {
-    fn set(&mut self, value: u64) {
-        self.total += value.saturating_sub(self.before);
-        self.before = value;
-    }
-    fn mark(&mut self, seconds: f64) {
-        self.rate = (self.total - self.marked) as f64 / seconds;
-        self.marked = self.total;
-    }
-}
-
-/// Counts IP traffic over all connections of the session.
-#[derive(Default)]
-struct Traffic {
-    sent: Counter,
-    received: Counter,
-    packets: Counter,
-    lost: Counter,
-    marked: Option<Instant>,
-}
-impl Traffic {
-    fn count(&mut self, link: Option<&(u64, Link)>) {
-        if let Some((_, link)) = link {
-            let (stats, is_v6) = (link.connection.stats(), !link.connection.remote_address().ip().to_canonical().is_ipv4());
-            let header = if is_v6 { 48 } else { 28 };
-            self.sent.set(stats.udp_tx.bytes + header * stats.udp_tx.datagrams);
-            self.received.set(stats.udp_rx.bytes + header * stats.udp_rx.datagrams);
-            self.packets.set(stats.path.sent_packets);
-            self.lost.set(stats.path.lost_packets);
-        }
-        let since = self.marked.get_or_insert_with(Instant::now).elapsed();
-        if since > Duration::from_millis(900) {
-            for counter in [&mut self.sent, &mut self.received] {
-                counter.mark(since.as_secs_f64());
-            }
-            self.marked = Some(Instant::now());
-        }
-    }
-    fn restart(&mut self) {
-        for counter in [&mut self.sent, &mut self.received, &mut self.packets, &mut self.lost] {
-            counter.before = 0;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,21 +497,5 @@ mod tests {
     #[test]
     fn base64_is_padded() {
         assert_eq!(["", "f", "fo", "foo", "foob"].map(|t| base64(t.as_bytes())), ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]);
-    }
-
-    #[test]
-    fn the_log_resends_only_what_was_not_seen() {
-        let mut log = Log::default();
-        log.bytes.extend(vec![b'x'; MAX_INPUT + 5]);
-        log.confirm(3);
-        log.confirm(2); // an older screen
-        assert_eq!((log.start, log.end()), (3, MAX_INPUT as u64 + 5));
-        let sizes = |messages: Vec<ToServer>| {
-            messages.into_iter().map(|m| if let ToServer::Input { at, bytes } = m { (at, bytes.len()) } else { (0, 0) }).collect::<Vec<_>>()
-        };
-        assert_eq!(sizes(log.messages(3)), [(3, MAX_INPUT), (3 + MAX_INPUT as u64, 2)]);
-        assert_eq!(sizes(log.messages(log.end() - 1)), [(MAX_INPUT as u64 + 4, 1)]);
-        log.confirm(u64::MAX);
-        assert_eq!((log.start, log.bytes.len()), (MAX_INPUT as u64 + 5, 0));
     }
 }

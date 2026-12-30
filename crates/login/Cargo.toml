@@ -1,0 +1,24 @@
+[package]
+name = "fsrshd-login"
+description = "Decides who may log in to an fsrsh server, and starts their sessions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# As in the workspace, except that src/system.rs may be unsafe.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+anyhow = "1"
+fsrsh-local = { path = "../local" }
+fsrsh-wire = { path = "../wire", default-features = false }
+getrandom = { version = "0.3", features = ["std"] }
+lexopt = "0.3"
+libc = "0.2"
+nix = { version = "0.31", features = ["process", "user"] }
+ssh-key = { version = "0.6.7", default-features = false, features = ["std"] }

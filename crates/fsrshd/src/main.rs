@@ -1,164 +1,206 @@
-//! The fsrsh server.
+//! The fsrsh server: the process that faces the network.
 
-mod keys;
 mod server;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::Ed25519KeyPair;
-use fsrsh_session::Account;
-use server::{Server, Settings};
+use fsrsh_local::{Settings, address, log};
+use fsrsh_wire::proof::HostKey;
+use fsrsh_wire::quic::{self, Close};
+use rustix::net::{AddressFamily, SocketFlags, SocketType, sockopt};
+use server::{Logins, Server};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{SocketAddr, UdpSocket};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Used without root, which port 444 needs.
 const USER_PORT: u16 = 4440;
+/// The directory of the system service's settings and host key.
+const SYSTEM: &str = "/etc/fsrsh";
+/// Time to tell clients that the server stops.
+const GOODBYE: Duration = Duration::from_secs(1);
 const HELP: &str = "\
 The fsrsh server.
 
-usage: fsrshd --user --listen ADDRESS[:PORT]... [--authorized-keys FILE]...
+usage: fsrshd                    the system service, for all accounts; systemd starts it
+       fsrshd --user --listen ADDRESS[:PORT]... [--authorized-keys FILE]...
+       fsrshd --make-host-key    make /etc/fsrsh/host_key, unless it exists
 
   --user                    serve only the account that starts it, without root
   --listen ADDRESS[:PORT]   where to listen; the port is 4440 unless given. Name both the IPv4
                             and IPv6 address if a server has both
   --authorized-keys FILE    who may log in, besides ~/.ssh/authorized_keys
 
-The system service, for all accounts, does not exist yet. Until fsrsh has been reviewed, listen
-on a private network only, such as a VPN.";
+The settings of the system service are in /etc/fsrsh/fsrshd.toml. Until fsrsh has been reviewed,
+listen on a private network only, such as a VPN.";
 
-struct Options {
-    listen: Vec<SocketAddr>,
-    authorized_keys: Vec<PathBuf>,
+enum Task {
+    System,
+    User { listen: Vec<SocketAddr>, authorized_keys: Vec<PathBuf> },
+    MakeHostKey,
+    Print(String),
 }
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("fsrshd: {e:#}");
+        log(&format!("fsrshd: {e:#}"));
         std::process::exit(1);
     }
 }
 
 fn run() -> Result<()> {
-    let Some(options) = options()? else { return Ok(()) };
-    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-    let (config, host) = fsrsh_wire::quic::server(&host_key(&state_dir(&home)?)?)?;
-    let user = user_name()?;
-    let mut authorized_keys = vec![home.join(".ssh/authorized_keys")];
-    authorized_keys.extend(options.authorized_keys);
-    let settings = Settings { account: account(&user, home), user: user.clone(), authorized_keys };
-
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
-        let server = Server::new(settings, host);
-        for address in options.listen {
-            let endpoint = quinn::Endpoint::server(config.clone(), address).with_context(|| format!("cannot listen on {address}"))?;
-            eprintln!("serving {user} on UDP {}, key {}", endpoint.local_addr()?, host.fingerprint());
-            tokio::spawn(server.clone().serve(endpoint));
+    match task()? {
+        Task::Print(text) => println!("{text}"),
+        Task::MakeHostKey => {
+            let (_, host) = quic::server(&host_key(Path::new(SYSTEM))?)?;
+            log(&format!("host key {}", host.fingerprint()));
         }
+        Task::System => {
+            let settings = Settings::read(Path::new(Settings::FILE))?;
+            let listen = settings.addresses()?;
+            ensure!(!listen.is_empty(), "say where to listen in {}", Settings::FILE);
+            // systemd reads the key for us, because we may not.
+            let dir = std::env::var_os("CREDENTIALS_DIRECTORY").context("systemd starts this; see --help for --user")?;
+            let key = std::fs::read(Path::new(&dir).join("host_key")).context("host key")?;
+            serve("all accounts", &key, &listen, Logins::System)?;
+        }
+        Task::User { listen, authorized_keys } => {
+            let dir = state_dir()?;
+            let key = host_key(&dir)?;
+            let mut arguments = vec!["--user".into(), "--host-key".into(), dir.join("host_key.pub").into()];
+            for file in authorized_keys {
+                arguments.extend(["--authorized-keys".into(), std::path::absolute(file)?.into()]);
+            }
+            serve(&std::env::var("USER").unwrap_or_else(|_| "one account".into()), &key, &listen, Logins::Own(arguments))?;
+        }
+    }
+    Ok(())
+}
+
+fn serve(whom: &str, key: &[u8], listen: &[SocketAddr], logins: Logins) -> Result<()> {
+    let (config, host) = quic::server(key)?;
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
+        let server = Server::new(logins);
+        let mut endpoints = Vec::new();
+        for address in listen {
+            let socket = bind(*address, listen).with_context(|| format!("cannot listen on {address}"))?;
+            let endpoint = quinn::Endpoint::new(quic::endpoint(key)?, Some(config.clone()), socket, Arc::new(quinn::TokioRuntime))?;
+            log(&format!("serving {whom} on UDP {}, key {}", endpoint.local_addr()?, host.fingerprint()));
+            tokio::spawn(server.clone().serve(endpoint.clone()));
+            endpoints.push(endpoint);
+        }
+        tell_systemd("READY=1");
         let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         tokio::select! {
             _ = stop.recv() => {}
             _ = tokio::signal::ctrl_c() => {}
         }
+        // Sessions run in processes of their own. Tell clients to come back to them.
+        for endpoint in &endpoints {
+            endpoint.close(Close::Restarting.into(), b"");
+        }
+        let _ = tokio::time::timeout(GOODBYE, async {
+            for endpoint in &endpoints {
+                endpoint.wait_idle().await;
+            }
+        })
+        .await;
         Ok(())
     })
 }
 
-fn options() -> Result<Option<Options>> {
+/// A socket on an address that may not exist yet: a VPN can come up later than this service.
+fn bind(address: SocketAddr, all: &[SocketAddr]) -> Result<UdpSocket> {
+    let family = if address.is_ipv6() { AddressFamily::INET6 } else { AddressFamily::INET };
+    let socket = rustix::net::socket_with(family, SocketType::DGRAM, SocketFlags::CLOEXEC, None)?;
+    if address.is_ipv6() {
+        sockopt::set_ipv6_v6only(&socket, all.iter().any(SocketAddr::is_ipv4))?;
+        sockopt::set_ipv6_freebind(&socket, true)?;
+    } else {
+        sockopt::set_ip_freebind(&socket, true)?;
+    }
+    rustix::net::bind(&socket, &address)?;
+    Ok(socket.into())
+}
+
+/// Tells systemd how we are doing, if it asked.
+fn tell_systemd(state: &str) {
+    let Some(name) = std::env::var_os("NOTIFY_SOCKET") else { return };
+    let address = match name.as_bytes().strip_prefix(b"@") {
+        Some(name) => std::os::unix::net::SocketAddr::from_abstract_name(name),
+        None => std::os::unix::net::SocketAddr::from_pathname(&name),
+    };
+    let _ = address.and_then(|a| UnixDatagram::unbound()?.send_to_addr(state.as_bytes(), &a));
+}
+
+fn task() -> Result<Task> {
     use lexopt::prelude::*;
     let (mut user, mut listen, mut authorized_keys) = (false, Vec::new(), Vec::new());
     let mut parser = lexopt::Parser::from_env();
     while let Some(arg) = parser.next()? {
         match arg {
             Long("user") => user = true,
-            Long("listen") => listen.push(parser.value()?.parse_with(address)?),
+            Long("listen") => listen.push(parser.value()?.parse_with(|a| address(a, USER_PORT))?),
             Long("authorized-keys") => authorized_keys.push(parser.value()?.into()),
-            Short('h') | Long("help") => {
-                println!("{HELP}");
-                return Ok(None);
-            }
-            Short('V') | Long("version") => {
-                println!("fsrshd {}", env!("CARGO_PKG_VERSION"));
-                return Ok(None);
-            }
+            Long("make-host-key") => return Ok(Task::MakeHostKey),
+            Short('h') | Long("help") => return Ok(Task::Print(HELP.into())),
+            Short('V') | Long("version") => return Ok(Task::Print(format!("fsrshd {}", env!("CARGO_PKG_VERSION")))),
             _ => return Err(arg.unexpected().into()),
         }
     }
-    if !user {
-        bail!("only --user works so far; see --help");
+    match (user, listen.is_empty()) {
+        (true, false) => Ok(Task::User { listen, authorized_keys }),
+        (true, true) => bail!("say where to listen with --listen; see --help"),
+        (false, true) if authorized_keys.is_empty() => Ok(Task::System),
+        (false, _) => bail!("the system service has its settings in {}; see --help", Settings::FILE),
     }
-    if listen.is_empty() {
-        bail!("say where to listen with --listen; see --help");
-    }
-    Ok(Some(Options { listen, authorized_keys }))
 }
 
-fn address(text: &str) -> Result<SocketAddr> {
-    text.parse().or_else(|_| Ok(SocketAddr::new(text.trim_matches(['[', ']']).parse::<IpAddr>().context("not an IP address")?, USER_PORT)))
-}
-
-fn state_dir(home: &Path) -> Result<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".local/state"));
-    let dir = state.join("fsrsh");
+fn state_dir() -> Result<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = || std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"));
+    let dir = state.or_else(home).context("HOME is not set")?.join("fsrsh");
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     Ok(dir)
 }
 
-/// The server's identity, made the first time.
+/// The server's identity, made the first time. The public half is next to it, for the login
+/// process and for `ssh-keygen -l`.
 fn host_key(dir: &Path) -> Result<Vec<u8>> {
     let path = dir.join("host_key");
     let context = || format!("host key {}", path.display());
-    match std::fs::read(&path) {
+    let key = match std::fs::read(&path) {
         Ok(key) => {
             if std::fs::metadata(&path)?.permissions().mode() & 0o077 != 0 {
                 bail!("{}: others can read it; it must be private", context());
             }
-            return Ok(key);
+            key
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?.as_ref().to_vec();
+            write_whole(&path, &key, 0o600).with_context(context)?;
+            key
+        }
         Err(e) => return Err(e).with_context(context),
-    }
-    let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?;
-    // Complete, or not there at all.
-    let new = dir.join(format!("host_key.{}", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).with_context(context)?;
-    file.write_all(key.as_ref())?;
+    };
+    let (_, host): (_, HostKey) = quic::server(&key).with_context(context)?;
+    write_whole(&dir.join("host_key.pub"), format!("{}\n", host.to_openssh()).as_bytes(), 0o644).with_context(context)?;
+    Ok(key)
+}
+
+/// Writes a file so that it is complete, or not there at all.
+fn write_whole(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
+    let new = path.with_extension(format!("new-{}", std::process::id()));
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
+    file.write_all(contents)?;
     file.sync_all()?;
-    std::fs::rename(&new, &path).with_context(context)?;
-    Ok(key.as_ref().to_vec())
-}
-
-fn user_name() -> Result<String> {
-    let id = rustix::process::geteuid().as_raw().to_string();
-    let name = passwd(&id).map(|fields| fields[0].clone()).or_else(|| std::env::var("USER").ok());
-    name.context("cannot tell which account this is")
-}
-
-/// Our line in `/etc/passwd`. Accounts kept elsewhere are described by the environment.
-fn passwd(id: &str) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string("/etc/passwd").ok()?;
-    let mut lines = text.lines().map(|l| l.split(':').map(str::to_owned).collect::<Vec<_>>());
-    lines.find(|fields| fields.len() == 7 && fields[2] == id)
-}
-
-fn account(user: &str, home: PathBuf) -> Account {
-    let id = rustix::process::geteuid().as_raw().to_string();
-    let shell = passwd(&id).map(|fields| fields[6].clone()).filter(|s| !s.is_empty()).or_else(|| std::env::var("SHELL").ok());
-    let shell = PathBuf::from(shell.unwrap_or_else(|| "/bin/sh".into()));
-    let mut environment = vec![
-        ("HOME".into(), home.to_string_lossy().into_owned()),
-        ("LOGNAME".into(), user.into()),
-        ("PATH".into(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()),
-        ("SHELL".into(), shell.to_string_lossy().into_owned()),
-        ("USER".into(), user.into()),
-    ];
-    // Where the session finds the user's own services.
-    for name in ["DBUS_SESSION_BUS_ADDRESS", "LANG", "XDG_RUNTIME_DIR"] {
-        if let Ok(value) = std::env::var(name) {
-            environment.push((name.into(), value));
-        }
-    }
-    Account { shell, home, environment }
+    std::fs::rename(&new, path)
 }
