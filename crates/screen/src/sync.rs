@@ -2,6 +2,9 @@
 //!
 //! The server describes each update against the last screen the client confirmed. A lost update is
 //! never sent again; a newer one takes its place. Make a new pair for every connection.
+//!
+//! While nothing gets lost, a large update may build on the last one sent instead. The last
+//! confirmed screen is a round trip old, so an animation would send every change several times.
 
 use crate::codec::DecodeError;
 use crate::screen::Screen;
@@ -17,6 +20,13 @@ const FIRST_WINDOW: f64 = 4.0;
 const MAX_WINDOW: f64 = 64.0;
 /// Extra delay that means a queue is building up.
 const QUEUE: Duration = Duration::from_millis(100);
+/// Building on an unconfirmed screen must save this many bytes: if that screen got lost, the user
+/// waits a round trip longer for the next one.
+const WORTH_IT: usize = 100;
+/// After a loss, build only on confirmed screens for this long, twice as long each time it
+/// happens again, up to a limit.
+const CAREFUL: Duration = Duration::from_secs(10);
+const MOST_CAREFUL: Duration = Duration::from_secs(600);
 
 struct Sent {
     id: u64,
@@ -34,11 +44,13 @@ pub struct Sender {
     window: f64,
     fastest: Duration,
     narrowed: Option<Instant>,
+    /// When something was lost, and how long to be careful after that.
+    lost: Option<(Instant, Duration)>,
 }
 
 impl Default for Sender {
     fn default() -> Self {
-        Self { next_id: 1, base: None, waiting: VecDeque::new(), window: FIRST_WINDOW, fastest: Duration::MAX, narrowed: None }
+        Self { next_id: 1, base: None, waiting: VecDeque::new(), window: FIRST_WINDOW, fastest: Duration::MAX, narrowed: None, lost: None }
     }
 }
 
@@ -50,7 +62,13 @@ impl Sender {
 
     /// The client has screen `id`.
     pub fn confirm(&mut self, id: u64, now: Instant) {
-        let Some(i) = self.waiting.iter().position(|s| s.id == id) else { return };
+        let Some(i) = self.waiting.iter().position(|s| s.id == id) else {
+            // It had this one already, so what we sent since did not arrive, or does not fit.
+            if self.base.as_ref().is_some_and(|(base, _)| *base == id) {
+                self.something_was_lost(now);
+            }
+            return;
+        };
         let took = now.saturating_duration_since(self.waiting[i].at);
         self.fastest = self.fastest.min(took);
         if took < self.fastest + QUEUE {
@@ -62,6 +80,15 @@ impl Sender {
         }
         self.base = Some((id, self.waiting[i].screen.clone()));
         self.waiting.drain(..=i);
+    }
+
+    fn something_was_lost(&mut self, now: Instant) {
+        let careful = match self.lost {
+            Some((at, careful)) if now < at + careful => careful,
+            Some((at, careful)) if now < at + 4 * careful => (2 * careful).min(MOST_CAREFUL),
+            _ => CAREFUL,
+        };
+        self.lost = Some((now, careful));
     }
 
     /// The client is known to have `screen`.
@@ -81,10 +108,21 @@ impl Sender {
         if !(is_new && has_room || was_lost) {
             return None;
         }
+        if was_lost {
+            self.something_was_lost(now);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let (base_id, base) = self.base.as_ref().map_or((0, None), |(id, s)| (*id, Some(&**s)));
-        let update = Update::between(id, base_id, base, screen);
+        let mut update = Update::between(id, base_id, base, screen);
+        let is_careful = self.lost.is_some_and(|(at, careful)| now < at + careful);
+        if let Some(last) = self.waiting.back().filter(|_| !is_careful) {
+            let mut smaller = Update::between(id, last.id, Some(&last.screen), screen);
+            smaller.keep = base_id;
+            if smaller.encode().len() + WORTH_IT < update.encode().len() {
+                update = smaller;
+            }
+        }
         self.waiting.push_back(Sent { id, screen: screen.clone(), at: now });
         if self.waiting.len() > MAX_WAITING {
             self.waiting.pop_front();
@@ -127,8 +165,8 @@ impl Receiver {
             },
         };
         let screen = Arc::new(update.apply(base));
-        // The server only moves on to newer bases, so older screens are done.
-        self.screens = self.screens.split_off(&update.base);
+        // The server never goes back further than this.
+        self.screens = self.screens.split_off(&update.keep);
         if self.screens.len() > MAX_WAITING {
             let second = self.screens.keys().nth(1).copied();
             second.and_then(|id| self.screens.remove(&id));

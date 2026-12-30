@@ -6,7 +6,7 @@ use aws_lc_rs::hkdf;
 use aws_lc_rs::hmac;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{Connection, IdleTimeout, TransportConfig, VarInt};
-use quinn_proto::HashedConnectionIdGenerator;
+use quinn_proto::{HashedConnectionIdGenerator, RandomConnectionIdGenerator};
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs as crypto, verify_tls13_signature_with_raw_key};
@@ -137,6 +137,19 @@ pub fn trust_client(connection: &Connection) {
     connection.set_receive_window(VarInt::from_u32(WINDOW));
 }
 
+/// The server may wait this long before it acknowledges a packet. By then it often has something
+/// to send anyway, so the acknowledgement travels for free.
+const ACKNOWLEDGE: Duration = Duration::from_millis(150);
+
+/// A client's socket, for one connection.
+pub fn client_endpoint(from: std::net::SocketAddr) -> std::io::Result<quinn::Endpoint> {
+    let mut config = quinn::EndpointConfig::default();
+    // With one connection on a socket, packets need no number to tell connections apart.
+    config.cid_generator(|| Box::new(RandomConnectionIdGenerator::new(0)));
+    let socket = std::net::UdpSocket::bind(from)?;
+    quinn::Endpoint::new(config, None, socket, Arc::new(quinn::TokioRuntime))
+}
+
 /// Settings of a client. It connects to any server; check [`HostKey::of_peer`] before sending.
 pub fn client() -> Result<quinn::ClientConfig, Error> {
     let provider = provider();
@@ -150,8 +163,11 @@ pub fn client() -> Result<quinn::ClientConfig, Error> {
     tls.resumption = Resumption::disabled();
     let quic = QuicClientConfig::try_from(tls).map_err(|e| Error::General(e.to_string()))?;
     let mut config = quinn::ClientConfig::new(Arc::new(quic));
+    let mut acknowledge = quinn::AckFrequencyConfig::default();
+    acknowledge.ack_eliciting_threshold(VarInt::from_u32(8)).max_ack_delay(Some(ACKNOWLEDGE));
     let mut transport = transport();
     transport
+        .ack_frequency_config(Some(acknowledge))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .max_concurrent_uni_streams(VarInt::from_u32(STREAMS_TO_CLIENT));

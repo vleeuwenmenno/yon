@@ -5,7 +5,7 @@ use crate::keys::Keys;
 use crate::network;
 use crate::target::Target;
 use anyhow::{Context, Result, anyhow, bail};
-use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -568,7 +568,7 @@ async fn dial(host: &str, port: u16, network: &mut watch::Receiver<u32>) -> Resu
         }
         let any: SocketAddr = if address.is_ipv6() { (Ipv6Addr::UNSPECIFIED, 0).into() } else { (Ipv4Addr::UNSPECIFIED, 0).into() };
         // A new socket each time: a router may have forgotten, or blocked, the old one.
-        match Endpoint::client(any).map(|e| (e.connect_with(config.clone(), address, SERVER_NAME), e)) {
+        match quic::client_endpoint(any).map(|e| (e.connect_with(config.clone(), address, SERVER_NAME), e)) {
             Ok((Ok(connecting), endpoint)) => {
                 attempts.spawn(async move {
                     let result = tokio::time::timeout(ATTEMPT, connecting).await.unwrap_or(Err(ConnectionError::TimedOut));

@@ -34,6 +34,13 @@ const AFTER_ENTER: Duration = Duration::from_millis(5);
 const LAST_OUTPUT: Duration = Duration::from_millis(50);
 /// Output of one moment often comes in several pieces.
 const PIECES: Duration = Duration::from_millis(2);
+/// A program that keeps drawing, such as a progress bar, gets this many updates at once, and then
+/// one per round trip, within these limits. Nobody can follow more, and each costs a packet each
+/// way. It does not hold up answers to what was typed.
+const BURST: f64 = 3.0;
+const FASTEST: Duration = Duration::from_millis(33);
+const SLOWEST: Duration = Duration::from_millis(100);
+const TYPED: Duration = Duration::from_millis(300);
 /// How often to look whether echo or the foreground program changed: just after something
 /// happened, and otherwise.
 const LOOK_BUSY: Duration = Duration::from_millis(10);
@@ -75,10 +82,26 @@ pub struct Link {
     pub scrollback: mpsc::Sender<Vec<u8>>,
 }
 
+/// Limits how often the screen is sent.
+struct Pace {
+    /// Updates that may go at once.
+    left: f64,
+    at: Instant,
+}
+impl Pace {
+    /// When the next update may go.
+    fn next(&mut self, now: Instant, interval: Duration) -> Instant {
+        self.left = (self.left + now.duration_since(self.at).as_secs_f64() / interval.as_secs_f64()).min(BURST);
+        self.at = now;
+        now + interval.mul_f64((1.0 - self.left).max(0.0))
+    }
+}
+
 struct Client {
     link: Link,
     since: Instant,
     sender: Sender,
+    pace: Pace,
     lines_sent: u64,
     lines_have: u64,
 }
@@ -107,6 +130,8 @@ struct Input {
     unanswered: VecDeque<(u64, Instant)>,
     /// The program reads keys, or has had time to start doing so.
     may_give: bool,
+    /// When the program last got a key.
+    last_given: Option<Instant>,
     /// When Enter was given, until the answer is shown.
     entered: Option<Instant>,
 }
@@ -263,7 +288,8 @@ impl InTerminal {
             Command::Attach(link) => {
                 let lines = link.lines.min(self.terminal.history().end());
                 self.terminal.history().confirm(lines);
-                self.client = Some(Client { since: now, sender: Sender::new(), lines_sent: lines, lines_have: lines, link });
+                self.client =
+                    Some(Client { since: now, sender: Sender::new(), pace: Pace { left: BURST, at: now }, lines_sent: lines, lines_have: lines, link });
                 self.news.title = self.title.clone();
                 self.changed = Some(now);
                 self.exit_told = false; // it may never have arrived
@@ -413,11 +439,15 @@ impl InTerminal {
         }
 
         // The newest screen, once the output of this moment is complete.
+        let is_waited_for = self.silent || self.input.last_given.is_some_and(|at| wake.now < at + TYPED);
+        let next = client.pace.next(wake.now, link.round_trip.clamp(FASTEST, SLOWEST));
+        let may_send = if is_waited_for { wake.now } else { next };
         let retry_at = client.sender.retry_at(link.round_trip);
-        let is_due = retry_at.is_some_and(|at| wake.passed(at)) || self.changed.is_some_and(|at| wake.passed(at + PIECES));
+        let is_due = retry_at.is_some_and(|at| wake.passed(at)) || self.changed.is_some_and(|at| wake.passed((at + PIECES).max(may_send)));
         if is_due && let Some(update) = client.sender.next(&self.screen, link.round_trip, wake.now) {
             // A full channel loses it, as the network might. A newer one will follow.
             let _ = link.updates.try_send(update.encode());
+            client.pace.left = (client.pace.left - 1.0).max(0.0);
             self.changed = None;
             if let Some(at) = client.sender.retry_at(link.round_trip) {
                 wake.passed(at);
@@ -451,6 +481,7 @@ impl Input {
             self.entered = Some(now);
         }
         self.given += count as u64;
+        self.last_given = Some(now);
         self.unanswered.push_back((self.given, now));
     }
 }

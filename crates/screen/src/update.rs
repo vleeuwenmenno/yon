@@ -153,6 +153,8 @@ pub struct Update {
     pub id: u64,
     /// Number of the screen it builds on; 0 is an empty one.
     pub base: u64,
+    /// The oldest screen a later update may build on.
+    pub keep: u64,
     meta: Meta,
     lines: Vec<(u16, Line)>,
 }
@@ -163,7 +165,7 @@ impl Update {
         let from = starting_point(old, &new.meta);
         let changed = |(new, old): &(&Row, &Row)| !Arc::ptr_eq(new, old) && new != old;
         let lines = (0..).zip(new.rows.iter().zip(&from.rows)).filter(|(_, pair)| changed(pair)).map(|(y, (new, old))| (y, Line::between(old, new))).collect();
-        Self { id, base, meta: new.meta, lines }
+        Self { id, base, keep: base, meta: new.meta, lines }
     }
 
     /// The newer screen, given the one this update builds on.
@@ -195,7 +197,7 @@ impl Update {
         if m.kept > MAX_ROWS.into() || m.scrolled > MAX_COUNT || m.seen > MAX_COUNT {
             return Err(DecodeError("counters"));
         }
-        if update.id <= update.base || update.lines.len() > usize::from(m.rows) {
+        if update.id <= update.base || update.base < update.keep || update.lines.len() > usize::from(m.rows) {
             return Err(DecodeError("numbering"));
         }
         update.lines.iter().try_for_each(|(y, line)| if *y < m.rows { line.check() } else { Err(DecodeError("row number")) })?;
@@ -247,6 +249,7 @@ mod tests {
         assert!(refused(|u| u.meta.cx = 80));
         assert!(refused(|u| u.meta.rows = u16::MAX));
         assert!(refused(|u| u.base = 1));
+        assert!(refused(|u| u.keep = 1));
     }
 
     #[test]
