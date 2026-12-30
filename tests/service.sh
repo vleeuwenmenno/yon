@@ -83,6 +83,13 @@ sleep 1.5; inside systemctl restart fsrshd; sleep 1; inside systemctl kill -s KI
 check 'a command survives a restart and a crash' '^same$' "$( (seq 50; echo input) | cmp - "$work/out" && echo same)"
 sleep 1
 check 'nothing is left behind' '^0 0$' "$(echo "$(inside sh -c 'ls /run/fsrsh/sessions | grep -vc ended') $(inside pgrep -c 'fsrshd-login|fsrsh-session')")"
+inside sed -i '$a sessions_per_user = 2' /etc/fsrsh/fsrshd.toml
+for _ in 1 2; do go alice alice -n 'sleep 7' >/dev/null & done; sleep 1.5
+check 'one user cannot take all places' 'already has 2 sessions' "$(go alice alice -n id)"
+inside loginctl terminate-user alice; wait
+check 'an ended systemd session cleans up' '^0$' "$(sleep 1; inside sh -c 'ls /run/fsrsh/sessions | grep -vc ended')"
+inside sh -c 'mv ~alice/.ssh/authorized_keys ~alice/.ssh/mine; mkfifo ~alice/.ssh/authorized_keys; chown alice ~alice/.ssh/authorized_keys'
+check 'a pipe instead of keys does not hang' 'none of your keys' "$(go alice alice -n id)"
 inside sed -i '$a alow_users = []' /etc/fsrsh/fsrshd.toml
 check 'a typo in the settings lets nobody in' 'ended the login' "$(go alice alice -n id)"
 [ $failed = 0 ] || inside journalctl --no-pager -n 60 -o cat

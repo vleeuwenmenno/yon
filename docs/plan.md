@@ -35,7 +35,7 @@ Done when: from 266 ms away, `true` takes at most 0.7 s on a new connection and 
 **5. Packages.** Arch and Debian packages build and work. Left: Fedora, manual pages, and tests of upgrading and removing.
 Done when: each package installs, upgrades and is removed cleanly in a fresh virtual machine, with SELinux enforcing on Fedora.
 
-**6. Other people.**
+**6. Other people.** Two AI models have [reviewed](research.md#reviews) the code; people have not.
 External security review, and weeks of daily use on bad mobile links.
 
 **After that:** output made compact for AI agents, and limits on what an agent may run.

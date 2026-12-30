@@ -72,10 +72,6 @@ impl Server {
         client.challenge = challenge;
         client
     }
-
-    fn login(&self, session: SessionId, proof: Proof, open: Open) -> Login {
-        Login { user: self.user.clone(), session, proofs: vec![proof], open }
-    }
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -99,11 +95,10 @@ struct Client {
 }
 
 impl Client {
-    fn statement(&self, user: &str) -> Statement {
-        Statement::new(&self.challenge, &quic::unique(&self.connection).unwrap(), &self.host, user)
-    }
-    fn prove(&self, seed: u8, purpose: Purpose, user: &str) -> Proof {
-        Proof::sign(&key(seed), purpose, &self.statement(user)).unwrap()
+    /// A login with a proof by this key.
+    fn login(&self, user: &str, session: SessionId, (seed, purpose): (u8, Purpose), open: Open) -> Login {
+        let statement = Statement::new(&self.challenge, &quic::unique(&self.connection).unwrap(), &self.host, user, &session, &open);
+        Login { user: user.into(), session, proofs: vec![Proof::sign(&key(seed), purpose, &statement).unwrap()], open }
     }
     async fn say(&mut self, message: &ToServer) {
         message::send(&mut self.send, message).await.unwrap();
@@ -189,7 +184,7 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
 
     // The first connection dies without us hearing that the session started.
     let mut client = server.connect().await;
-    let login = server.login([7; 16], client.prove(1, Purpose::Login, &server.user), start(2));
+    let login = client.login(&server.user, [7; 16], (1, Purpose::Login), start(2));
     client.say(&ToServer::Login(login)).await;
     client.say(&input(0, first)).await;
     while ran() != "a" {
@@ -199,7 +194,7 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
 
     // Asking again gets the same session. It skips what it has, and takes what is new.
     let mut client = server.connect().await;
-    let login = server.login([7; 16], client.prove(1, Purpose::Login, &server.user), start(2));
+    let login = client.login(&server.user, [7; 16], (1, Purpose::Login), start(2));
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { proof: 0 }));
     client.say(&input(0, &format!("{first}{second}"))).await;
     client.watch(|s| s.meta.seen == (first.len() + second.len()) as u64).await;
@@ -207,7 +202,7 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
 
     // Returning needs only the key that was made for this session.
     let mut client = server.connect().await;
-    let login = server.login([7; 16], client.prove(2, Purpose::Return, &server.user), RETURN);
+    let login = client.login(&server.user, [7; 16], (2, Purpose::Return), RETURN);
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     client.say(&input(first.len(), second)).await;
     let done = first.len() + second.len();
@@ -226,7 +221,7 @@ async fn keystrokes_run_once_whatever_happens_to_the_connection() {
 async fn sessions_survive_the_server() {
     let mut server = Server::start("survive", &[1]);
     let mut client = server.connect().await;
-    let login = server.login([7; 16], client.prove(1, Purpose::Login, &server.user), start(2));
+    let login = client.login(&server.user, [7; 16], (1, Purpose::Login), start(2));
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     client.say(&input(0, " cd .ssh\r")).await;
     client.watch(|s| s.meta.seen == 9).await;
@@ -238,7 +233,7 @@ async fn sessions_survive_the_server() {
             assert!(closed.to_string().contains(&(Close::Restarting as u32).to_string()), "{closed}");
         }
         client = server.connect().await;
-        let login = server.login([7; 16], client.prove(2, Purpose::Return, &server.user), RETURN);
+        let login = client.login(&server.user, [7; 16], (2, Purpose::Return), RETURN);
         assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
         let line = format!(" pwd >> ../{}\r", signal.trim_start_matches('-'));
         client.say(&input(typed, &line)).await;
@@ -264,7 +259,7 @@ async fn a_restricted_key_does_what_it_may_and_no_more() {
         [(1, 1, run(2, "rm -rf x"), Some("only this\nrm -rf x\n")), (2, 1, start(2), None), (3, 4, run(2, "echo free"), Some("free\n")), (4, 4, start(2), None)]
     {
         let mut client = server.connect().await;
-        let login = server.login([number; 16], client.prove(seed, Purpose::Login, me), open);
+        let login = client.login(me, [number; 16], (seed, Purpose::Login), open);
         match (client.log_in(login).await, expected) {
             (ToClient::Accepted { .. }, Some(expected)) => assert_eq!(client.output().await, (expected.into(), 0)),
             (ToClient::Failed(why), None) => assert!(why.contains("terminal"), "{why}"),
@@ -272,7 +267,7 @@ async fn a_restricted_key_does_what_it_may_and_no_more() {
         }
     }
     let mut client = server.connect().await;
-    let elsewhere = server.login([5; 16], client.prove(3, Purpose::Login, me), run(2, "true"));
+    let elsewhere = client.login(me, [5; 16], (3, Purpose::Login), run(2, "true"));
     assert!(is_refused(&client.log_in(elsewhere).await), "from another network than it may");
 }
 
@@ -283,7 +278,7 @@ async fn a_command_continues_where_it_was() {
     let mut client = server.connect().await;
     // More than may wait, so it stops until we have confirmed some.
     let command = "head -c 9000000 /dev/zero | tr '\\0' x; cat; echo oops >&2; exit 9";
-    let login = server.login([7; 16], client.prove(1, Purpose::Login, me), run(2, command));
+    let login = client.login(me, [7; 16], (1, Purpose::Login), run(2, command));
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     let mut got = 0;
     while got < 3_000_000 {
@@ -296,7 +291,7 @@ async fn a_command_continues_where_it_was() {
 
     let mut client = server.connect().await;
     let output = Positions { out: got, err: 0 };
-    let login = server.login([7; 16], client.prove(2, Purpose::Return, me), Open::Return { lines: 0, output });
+    let login = client.login(me, [7; 16], (2, Purpose::Return), Open::Return { lines: 0, output });
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     client.say(&input(0, "\0\r\n~.")).await;
     client.say(&ToServer::InputEnd(5)).await;
@@ -325,7 +320,7 @@ async fn an_exit_that_got_lost_is_told_again() {
     let me = &server.user;
     for (number, open) in [(1, run(2, "exit 7")), (2, start(2))] {
         let mut client = server.connect().await;
-        let login = server.login([number; 16], client.prove(1, Purpose::Login, me), open);
+        let login = client.login(me, [number; 16], (1, Purpose::Login), open);
         assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
         if number == 2 {
             client.say(&input(0, " exit 7\r")).await;
@@ -334,7 +329,7 @@ async fn an_exit_that_got_lost_is_told_again() {
             while client.next().await != ToClient::Exit(7) {}
             client.connection.close(Close::Replaced.into(), b"");
             client = server.connect().await;
-            let login = server.login([number; 16], client.prove(2, Purpose::Return, me), RETURN);
+            let login = client.login(me, [number; 16], (2, Purpose::Return), RETURN);
             assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
         }
     }
@@ -349,7 +344,7 @@ async fn a_command_never_runs_twice() {
     };
     for (number, asked_before, starts) in [(7, None, true), (7, Some(1), false), (8, Some(1), true), (9, Some(7200), false), (10, Some(u32::MAX), false)] {
         let mut client = server.connect().await;
-        let login = server.login([number; 16], client.prove(1, Purpose::Login, &server.user), ask(asked_before));
+        let login = client.login(&server.user, [number; 16], (1, Purpose::Login), ask(asked_before));
         match client.log_in(login).await {
             ToClient::Accepted { .. } => assert!(starts, "{number} {asked_before:?}"),
             ToClient::Gone => assert!(!starts, "{number} {asked_before:?}"),
@@ -371,7 +366,7 @@ async fn a_command_never_runs_twice() {
 async fn leaving_ends_a_command() {
     let server = Server::start("leaving", &[1]);
     let mut client = server.connect().await;
-    let login = server.login([7; 16], client.prove(1, Purpose::Login, &server.user), run(2, "trap 'echo hup > hup; exit' HUP; echo ready; sleep 100 & wait"));
+    let login = client.login(&server.user, [7; 16], (1, Purpose::Login), run(2, "trap 'echo hup > hup; exit' HUP; echo ready; sleep 100 & wait"));
     assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
     assert!(matches!(client.next().await, ToClient::Output { .. }));
     client.connection.close(Close::Done.into(), b"");
@@ -386,26 +381,33 @@ async fn the_wrong_key_or_name_or_connection_is_refused() {
     let me = &server.user;
 
     let mut client = server.connect().await;
-    let stranger = server.login([1; 16], client.prove(9, Purpose::Login, me), start(2));
+    let stranger = client.login(me, [1; 16], (9, Purpose::Login), start(2));
     assert!(is_refused(&client.log_in(stranger).await), "an unknown key");
 
     let mut client = server.connect().await;
-    let mut other_user = server.login([1; 16], client.prove(1, Purpose::Login, "root2"), start(2));
+    let mut other_user = client.login("root2", [1; 16], (1, Purpose::Login), start(2));
     other_user.user = "root2".into();
     assert!(is_refused(&client.log_in(other_user).await), "another account");
 
     let mut client = server.connect().await;
-    let other_name = server.login([1; 16], client.prove(1, Purpose::Login, "root2"), start(2));
+    let mut other_name = client.login("root2", [1; 16], (1, Purpose::Login), start(2));
+    other_name.user = me.clone();
     assert!(is_refused(&client.log_in(other_name).await), "a proof for another account");
 
+    // What a network process in the wrong hands might try.
+    let mut client = server.connect().await;
+    let mut other_command = client.login(me, [1; 16], (1, Purpose::Login), run(2, "true"));
+    other_command.open = run(2, "echo gotcha > gotcha");
+    assert!(is_refused(&client.log_in(other_command).await), "another command than was signed");
+
     let (first, mut second) = (server.connect().await, server.connect().await);
-    let stolen = server.login([1; 16], first.prove(1, Purpose::Login, me), start(2));
+    let stolen = first.login(me, [1; 16], (1, Purpose::Login), start(2));
     assert!(is_refused(&second.log_in(stolen.clone()).await), "a proof made for another connection");
 
     // The same connection, but the challenge has been used.
     let mut client = server.connect().await;
-    let old = server.login([1; 16], client.prove(1, Purpose::Login, me), start(2));
-    let wrong = server.login([1; 16], client.prove(9, Purpose::Login, me), start(2));
+    let old = client.login(me, [1; 16], (1, Purpose::Login), start(2));
+    let wrong = client.login(me, [1; 16], (9, Purpose::Login), start(2));
     assert!(is_refused(&client.log_in(wrong).await));
     assert!(is_refused(&client.log_in(old.clone()).await), "a proof of an earlier challenge");
     client.say(&ToServer::Login(old)).await;
@@ -417,21 +419,21 @@ async fn a_session_belongs_to_the_client_that_started_it() {
     let server = Server::start("mine", &[1, 5]);
     let me = &server.user;
     let mut owner = server.connect().await;
-    let login = server.login([3; 16], owner.prove(1, Purpose::Login, me), start(2));
+    let login = owner.login(me, [3; 16], (1, Purpose::Login), start(2));
     assert!(matches!(owner.log_in(login).await, ToClient::Accepted { .. }));
 
     for (seed, purpose, what) in
         [(1, Purpose::Return, "the user's key"), (6, Purpose::Return, "another key"), (2, Purpose::Login, "a proof for something else")]
     {
         let mut thief = server.connect().await;
-        let login = server.login([3; 16], thief.prove(seed, purpose, me), RETURN);
+        let login = thief.login(me, [3; 16], (seed, purpose), RETURN);
         assert!(is_refused(&thief.log_in(login).await), "{what}");
     }
     let mut thief = server.connect().await;
-    let login = server.login([3; 16], thief.prove(5, Purpose::Login, me), start(6));
+    let login = thief.login(me, [3; 16], (5, Purpose::Login), start(6));
     assert!(matches!(thief.log_in(login).await, ToClient::Gone), "the same number, another return key");
     let mut lost = server.connect().await;
-    let login = server.login([4; 16], lost.prove(2, Purpose::Return, me), RETURN);
+    let login = lost.login(me, [4; 16], (2, Purpose::Return), RETURN);
     assert!(matches!(lost.log_in(login).await, ToClient::Gone), "no such session");
 
     // The owner noticed nothing.
@@ -447,6 +449,12 @@ async fn strangers_get_little() {
     let long = ToServer::Input { at: 0, bytes: vec![0; MAX_BEFORE_LOGIN + 1] };
     let _ = tokio::time::timeout(Duration::from_secs(2), message::send(&mut client.send, &long)).await;
     assert!(client.try_next().await.is_err());
+
+    // Many small messages are no way around that.
+    let mut client = server.connect().await;
+    let small = input(0, &"x".repeat(1000));
+    let flood = async { while message::send(&mut client.send, &small).await.is_ok() {} };
+    tokio::time::timeout(Duration::from_secs(5), flood).await.expect("the server hangs up");
 
     // Eight connections may wait to log in; the ninth is sent away until one leaves.
     let mut waiting = Vec::new();

@@ -4,10 +4,12 @@ post_install() {
 
 # Sessions run on; clients come back by themselves.
 post_upgrade() {
+  [ -d /run/systemd/system ] || return 0
   systemctl daemon-reload
   systemctl try-restart fsrshd.service
 }
 
 pre_remove() {
+  [ -d /run/systemd/system ] || return 0
   systemctl disable --now fsrshd.service fsrshd-login.socket
 }

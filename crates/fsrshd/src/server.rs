@@ -16,13 +16,19 @@ use std::time::Duration;
 use tokio::io::{BufReader, Interest};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 /// Time to log in; leaves a person time to compare a fingerprint.
 const LOGIN_TIME: Duration = Duration::from_secs(120);
 /// Connections that have not logged in: together, and from one address.
 const MAX_STRANGERS: usize = 64;
 const MAX_STRANGERS_PER_ADDRESS: usize = 8;
+/// What a client may send for each login attempt, with keystrokes.
+const MAX_PER_ATTEMPT: usize = 2 * MAX_BEFORE_LOGIN;
+/// Bytes from one session that wait for its client.
+const MAX_HELD: usize = 16 << 20;
+/// Time for the last messages to arrive.
+const LAST_WORDS: Duration = Duration::from_secs(5);
 
 /// Who decides about logins.
 pub enum Logins {
@@ -94,7 +100,7 @@ impl Server {
     pub async fn serve(self: Arc<Self>, endpoint: Endpoint) {
         let port = endpoint.local_addr().map_or(0, |a| a.port());
         while let Some(incoming) = endpoint.accept().await {
-            let address = incoming.remote_address().ip().to_canonical();
+            let address = network_of(incoming.remote_address().ip());
             let (total, here) = {
                 let strangers = lock(&self.strangers);
                 (strangers.values().sum::<usize>(), strangers.get(&address).copied().unwrap_or(0))
@@ -181,9 +187,12 @@ impl Server {
                 Answer::Gone => return Ok(Err(ToClient::Gone)),
                 Answer::Failed(why) => return Ok(Err(ToClient::Failed(why))),
             }
+            let mut left = MAX_PER_ATTEMPT;
             let login = loop {
                 // Keystrokes that were sent along with a refused login are dropped.
-                if let ToServer::Login(login) = message::receive(&mut channel.receive, MAX_BEFORE_LOGIN).await? {
+                let bytes = message::receive_bytes(&mut channel.receive, MAX_BEFORE_LOGIN).await?;
+                left = left.checked_sub(bytes.len() + 4).context("too much before the login")?;
+                if let ToServer::Login(login) = message::decode(&bytes)? {
                     break login;
                 }
             };
@@ -208,23 +217,27 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
     let (messages, messages_out) = mpsc::channel(MESSAGES_AHEAD);
     let (updates, updates_out) = mpsc::channel(256);
     let (scrollback, scrollback_out) = mpsc::channel(LINES_AHEAD);
-    let write = async {
+    // On a task of its own, so that it never stops in the middle of a message.
+    let writer = tokio::spawn(async move {
         while let Some(message) = waiting.recv().await {
-            message::send(&mut to_session, &message).await?;
+            if message::send(&mut to_session, &message).await.is_err() {
+                return;
+            }
         }
-        anyhow::Ok(())
-    };
-    // Both end when the session has let go of us: it is over, or another connection took our
-    // place. First, everything it said goes out.
+    });
+    // Ends when the session has let go of us: it is over, or another connection took our place.
+    // First, everything it said has to arrive.
     let session_ends = async {
         let read = read_session(BufReader::new(from_session), messages, updates, scrollback);
         let (read, sent) = tokio::join!(read, send_messages(send, messages_out, &session));
-        read.and(sent)?;
+        let mut send = sent?;
+        read?;
+        send.finish()?;
+        let _ = tokio::time::timeout(LAST_WORDS, send.stopped()).await;
         connection.close(Close::Done.into(), b"");
         anyhow::Ok(())
     };
     let end = tokio::select! {
-        end = write => end,
         end = session_ends => end,
         end = read_messages(receive, &session) => end,
         end = read_confirmations(&connection, &session) => end,
@@ -232,11 +245,16 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
         end = send_scrollback(&connection, scrollback_out, &session) => end,
     };
     let reason = connection.close_reason();
+    connection.close(Close::Confused.into(), b"");
     if matches!(&reason, Some(ConnectionError::ApplicationClosed(close)) if close.error_code == Close::Done.into()) {
         // The user left on purpose. Otherwise the session waits for them.
-        let _ = message::send(&mut to_session, &ToSession::Message(ToServer::Close)).await;
+        let _ = tokio::time::timeout(LAST_WORDS, session.send(ToSession::Message(ToServer::Close))).await;
     }
-    connection.close(Close::Confused.into(), b"");
+    drop(session);
+    let stop = writer.abort_handle();
+    if tokio::time::timeout(LAST_WORDS, writer).await.is_err() {
+        stop.abort();
+    }
     // Losing a connection is normal; anything else is worth a line in the log.
     if reason.is_some() { Ok(()) } else { end }
 }
@@ -245,52 +263,70 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
 async fn refuse(channel: &mut Channel, why: &ToClient) -> Result<()> {
     message::send(&mut channel.send, why).await?;
     channel.send.finish()?;
-    let _ = tokio::time::timeout(Duration::from_secs(5), channel.send.stopped()).await;
+    let _ = tokio::time::timeout(LAST_WORDS, channel.send.stopped()).await;
     Ok(())
 }
 
 async fn read_messages(mut receive: RecvStream, session: &mpsc::Sender<ToSession>) -> Result<()> {
     loop {
-        session.send(ToSession::Message(message::receive(&mut receive, MAX_MESSAGE).await?)).await?;
+        tell(session, ToSession::Message(message::receive(&mut receive, MAX_MESSAGE).await?)).await;
     }
 }
 
 async fn read_confirmations(connection: &Connection, session: &mpsc::Sender<ToSession>) -> Result<()> {
     loop {
         let screen = message::decode(&connection.read_datagram().await?)?;
-        session.send(ToSession::Confirm { screen, round_trip: connection.rtt().as_micros() as u64 }).await?;
+        tell(session, ToSession::Confirm { screen, round_trip: connection.rtt().as_micros() as u64 }).await;
     }
 }
 
+/// If the session is gone, waits for ever: its last words may still be on their way to the client.
+async fn tell(session: &mpsc::Sender<ToSession>, message: ToSession) {
+    if session.send(message).await.is_err() {
+        std::future::pending().await
+    }
+}
+
+/// Something from a session, counted as in our memory until dropped.
+struct Held<T> {
+    contents: T,
+    _room: OwnedSemaphorePermit,
+}
+
 /// Reads until the session closes. It never waits for the network, so that large messages do not
-/// keep the screen waiting, and never keeps more than a session is allowed to send ahead.
+/// keep the screen waiting. A session belongs to its user, who may have changed it, so what it
+/// can make us keep has limits.
 async fn read_session(
     mut session: BufReader<OwnedReadHalf>,
-    messages: mpsc::Sender<ToClient>,
-    updates: mpsc::Sender<Vec<u8>>,
-    scrollback: mpsc::Sender<Vec<u8>>,
+    messages: mpsc::Sender<Held<ToClient>>,
+    updates: mpsc::Sender<Held<Vec<u8>>>,
+    scrollback: mpsc::Sender<Held<Vec<u8>>>,
 ) -> Result<()> {
-    while let Ok(frame) = message::receive(&mut session, MAX_FRAME).await {
-        let is_allowed = match frame {
-            FromSession::Message(message) => messages.try_send(message).is_ok(),
-            FromSession::Lines(lines) => scrollback.try_send(lines).is_ok(),
+    let memory = Arc::new(Semaphore::new(MAX_HELD));
+    while let Ok(bytes) = message::receive_bytes(&mut session, MAX_FRAME).await {
+        let room = memory.clone().try_acquire_many_owned(bytes.len() as u32);
+        let is_allowed = match (message::decode(&bytes)?, room) {
+            (FromSession::Message(contents), Ok(_room)) => messages.try_send(Held { contents, _room }).is_ok(),
+            (FromSession::Lines(contents), Ok(_room)) => scrollback.try_send(Held { contents, _room }).is_ok(),
             // If there is no room it is lost, as in the network. A newer one follows.
-            FromSession::Update(update) => updates.try_send(update).is_ok() || !updates.is_closed(),
+            (FromSession::Update(contents), Ok(_room)) => updates.try_send(Held { contents, _room }).is_ok() || !updates.is_closed(),
+            (FromSession::Update(_), Err(_)) => true,
+            _ => false,
         };
         ensure!(is_allowed, "a session sends more than it may");
     }
     Ok(())
 }
 
-async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<ToClient>, session: &mpsc::Sender<ToSession>) -> Result<()> {
+async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<Held<ToClient>>, session: &mpsc::Sender<ToSession>) -> Result<SendStream> {
     while let Some(message) = messages.recv().await {
-        message::send(&mut send, &message).await?;
-        session.send(ToSession::MessageSent).await?;
+        message::send(&mut send, &message.contents).await?;
+        let _ = session.send(ToSession::MessageSent).await;
     }
-    Ok(())
+    Ok(send)
 }
 
-async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<Vec<u8>>, session: &mpsc::Sender<ToSession>) -> Result<()> {
+async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<Held<Vec<u8>>>, session: &mpsc::Sender<ToSession>) -> Result<()> {
     let mut stream = None;
     while let Some(batch) = batches.recv().await {
         if stream.is_none() {
@@ -299,18 +335,18 @@ async fn send_scrollback(connection: &Connection, mut batches: mpsc::Receiver<Ve
             stream = Some(new);
         }
         if let Some(stream) = &mut stream {
-            stream.write_all(&[&(batch.len() as u32).to_be_bytes()[..], &batch].concat()).await?;
-            session.send(ToSession::LinesSent).await?;
+            stream.write_all(&[&(batch.contents.len() as u32).to_be_bytes()[..], &batch.contents].concat()).await?;
+            let _ = session.send(ToSession::LinesSent).await;
         }
     }
     std::future::pending().await
 }
 
 /// Screens go in packets that may get lost, except those that do not fit in one.
-async fn send_updates(connection: &Connection, mut updates: mpsc::Receiver<Vec<u8>>) -> Result<()> {
+async fn send_updates(connection: &Connection, mut updates: mpsc::Receiver<Held<Vec<u8>>>) -> Result<()> {
     while let Some(update) = updates.recv().await {
-        if connection.max_datagram_size().is_some_and(|max| update.len() <= max) {
-            connection.send_datagram(update.into())?;
+        if connection.max_datagram_size().is_some_and(|max| update.contents.len() <= max) {
+            connection.send_datagram(update.contents.into())?;
             continue;
         }
         let connection = connection.clone();
@@ -319,12 +355,20 @@ async fn send_updates(connection: &Connection, mut updates: mpsc::Receiver<Vec<u
             stream.set_priority(1)?;
             // An empty message first: this is not scrollback.
             stream.write_all(&[0; 4]).await?;
-            stream.write_all(&update).await?;
+            stream.write_all(&update.contents).await?;
             stream.finish()?;
             anyhow::Ok(())
         });
     }
     std::future::pending().await
+}
+
+/// Who counts as one stranger: an address, or for IPv6 the network of one customer.
+fn network_of(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((v6.to_bits() & !u128::from(u64::MAX)).into()),
+        v4 => v4,
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

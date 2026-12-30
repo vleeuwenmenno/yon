@@ -1,13 +1,13 @@
 //! Runs a session in the user's terminal.
 
-use crate::connect::{Event, Link, clean, keep_connected};
+use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::log::Log;
 use crate::stats::{Offer, Stats, Traffic, bytes};
 use crate::target::Target;
 use crate::terminal::{self, Escape, RawMode};
 use anyhow::{Result, bail};
 use fsrsh_screen::{Counters, Painter, Predictor, Receiver, Screen};
-use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Size, Start, ToClient, ToServer};
+use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient, ToServer};
 use fsrsh_wire::quic::Close;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,7 +33,6 @@ struct Question {
 
 struct Ui {
     name: String,
-    command: Option<String>,
     painter: Painter,
     predictor: Predictor,
     receiver: Receiver,
@@ -86,15 +85,15 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let (send, mut events) = mpsc::channel(256);
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
-    let connector = tokio::spawn(keep_connected(target, send, stalled));
+    let connector = tokio::spawn(keep_connected(target, Wanted { terminal: true, command: options.command }, send, stalled));
 
-    let mut ui = Ui::new(name, options.command, row, options.predict, started);
+    let mut ui = Ui::new(name, row, options.predict, started);
     let offer = Offer::start();
     let mut resized = signal(SignalKind::window_change())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut hung_up = signal(SignalKind::hangup())?;
     let mut tick = tokio::time::interval(TICK);
-    let mut last_stall = Instant::now();
+    let (mut last_stall, mut pulse) = (Instant::now(), Pulse::new());
     let mut end = ui.typed(early);
 
     while end.is_none() {
@@ -125,8 +124,9 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 if let Some(offer) = &offer {
                     offer.update(&ui.stats());
                 }
-                let is_stalled = ui.link.is_some() && ui.status.is_none() && ui.waiting() > STALLED_AFTER && last_stall.elapsed() > STALLED_AGAIN;
-                if is_stalled {
+                // A program that does not read may leave keys waiting; that is no reason to reconnect.
+                let silence = pulse.silence(ui.link.as_ref().map(|(_, l)| l), ui.waiting() > Duration::ZERO);
+                if ui.link.is_some() && ui.status.is_none() && silence > STALLED_AFTER && last_stall.elapsed() > STALLED_AGAIN {
                     last_stall = now;
                     stall.send_modify(|n| *n += 1);
                 }
@@ -179,11 +179,10 @@ pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&L
 }
 
 impl Ui {
-    fn new(name: String, command: Option<String>, row: u16, predict: bool, started: Instant) -> Self {
+    fn new(name: String, row: u16, predict: bool, started: Instant) -> Self {
         let (cols, rows) = terminal::size();
         Self {
             name,
-            command,
             painter: Painter::new(cols, rows),
             predictor: Predictor::new(predict),
             receiver: Receiver::new(),
@@ -230,18 +229,22 @@ impl Ui {
             self.painter.bell(); // full: refuse visibly instead of losing something later
             return None;
         }
-        let (at, now) = (self.log.end(), Instant::now());
+        let now = Instant::now();
         self.predictor.typed(&keys, now);
         if keys == [0x1b] {
             self.predictor.paused(now);
         }
         self.log.bytes.extend(&keys);
+        self.send_input();
+        None
+    }
+
+    fn send_input(&mut self) {
         if let Some((_, link)) = &self.link {
-            for message in self.log.messages(at) {
+            for message in self.log.unsent() {
                 let _ = link.to_server.send(message);
             }
         }
-        None
     }
 
     async fn handle(&mut self, event: Event, keyboard: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Option<End> {
@@ -264,8 +267,7 @@ impl Ui {
                 self.screen = starting_screen(row);
                 let (cols, rows) = terminal::size();
                 self.painter = Painter::new(cols, rows);
-                let terminal = Some(Size { cols, rows, cursor_row: row });
-                let _ = reply.send(Start { return_key: [0; 32], terminal, command: self.command.clone(), asked_before: None, language: language() });
+                let _ = reply.send(Size { cols, rows, cursor_row: row });
                 return self.typed(early);
             }
             Event::Up { number, mut login, link } => {
@@ -273,9 +275,7 @@ impl Ui {
                     *lines = self.painter.lines_received();
                 }
                 let (cols, rows) = terminal::size();
-                let mut messages = vec![ToServer::Login(login), ToServer::Resize { cols, rows }];
-                messages.extend(self.log.messages(self.log.start));
-                for message in messages {
+                for message in [ToServer::Login(login), ToServer::Resize { cols, rows }] {
                     let _ = link.to_server.send(message);
                 }
                 self.traffic.count(self.link.as_ref());
@@ -284,9 +284,15 @@ impl Ui {
                 self.link = Some((number, link));
                 self.sent = true;
                 self.down = None;
+                self.log.restart();
+                self.send_input();
             }
             Event::Refused => self.sent = false,
-            Event::Ready => self.status = None,
+            Event::Ready => {
+                self.status = None;
+                self.log.ready();
+                self.send_input();
+            }
             Event::Down(number) if current == Some(number) => {
                 self.traffic.count(self.link.as_ref());
                 self.link = None;
@@ -474,11 +480,6 @@ fn starting_screen(row: u16) -> Arc<Screen> {
     screen.meta.cy = row.min(screen.meta.rows - 1);
     screen.meta.kept = screen.meta.cy.into();
     Arc::new(screen)
-}
-
-/// The language settings to pass on.
-pub fn language() -> Vec<(String, String)> {
-    std::env::vars().filter(|(name, _)| name == "LANG" || name.starts_with("LC_")).collect()
 }
 
 fn confirmation(screen: u64) -> Vec<u8> {

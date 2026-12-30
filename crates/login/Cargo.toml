@@ -20,5 +20,5 @@ fsrsh-wire = { path = "../wire", default-features = false }
 getrandom = { version = "0.3", features = ["std"] }
 lexopt = "0.3"
 libc = "0.2"
-nix = { version = "0.31", features = ["process", "user"] }
+nix = { version = "0.31", features = ["fs", "process", "signal", "user"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std"] }

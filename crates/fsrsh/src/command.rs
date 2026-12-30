@@ -1,13 +1,13 @@
 //! Runs a single command: its input and output are ours, and nothing else is shown.
 
-use crate::connect::{Event, Link, clean, keep_connected};
+use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::log::Log;
 use crate::stats::{Traffic, bytes};
 use crate::target::Target;
-use crate::terminal;
-use crate::ui::{language, say_goodbye};
+use crate::terminal::Prompt;
+use crate::ui::say_goodbye;
 use anyhow::{Context, Result, bail, ensure};
-use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Positions, Start, ToClient, ToServer};
+use fsrsh_wire::message::{MAX_WAITING_INPUT, Open, Positions, ToClient, ToServer};
 use std::io::{IsTerminal, Read, Write};
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
@@ -51,7 +51,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let (send, mut events) = mpsc::channel(256);
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
-    let connector = tokio::spawn(keep_connected(target, send, stalled));
+    let connector = tokio::spawn(keep_connected(target, Wanted { terminal: false, command: options.command }, send, stalled));
     let mut input = if options.input { None } else { Some(mpsc::channel(1).1) };
     // The user may still have to answer questions on the same terminal.
     let is_typed = std::io::stdin().is_terminal();
@@ -63,7 +63,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let mut tick = tokio::time::interval(TICK);
     let mut traffic = Traffic::default();
     let mut waiting = Some((format!("connecting to {name}"), Instant::now()));
-    let mut heard = (0, Instant::now());
+    let (mut last_stall, mut pulse) = (Instant::now(), Pulse::new());
 
     let end = loop {
         if let Some(code) = job.exit.filter(|_| job.written == job.got) {
@@ -75,16 +75,24 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 Some(Event::Status(status)) => waiting = Some((status, Instant::now())),
                 Some(Event::Ready) => {
                     waiting = None;
+                    job.log.ready();
+                    job.send_input();
                     input.get_or_insert_with(read_input);
                 }
                 Some(Event::Ask { question, hidden, answer }) => {
-                    match tokio::task::block_in_place(|| terminal::ask(&question, hidden)) {
-                        Ok(text) => drop(answer.send(text)),
+                    let mut prompt = match Prompt::start(&question, hidden) {
+                        Ok(prompt) => prompt,
                         Err(e) => break Err(e.context(format!("cannot ask you this without a terminal; run fsrsh {name} by hand once"))),
+                    };
+                    tokio::select! {
+                        text = prompt.answer() => match text {
+                            Ok(text) => drop(answer.send(text)),
+                            Err(e) => break Err(e),
+                        },
+                        _ = interrupted.recv() => break Ok(130),
+                        _ = terminated.recv() => break Ok(143),
+                        _ = hung_up.recv() => break Ok(129),
                     }
-                }
-                Some(Event::Prepare(reply)) => {
-                    drop(reply.send(Start { return_key: [0; 32], terminal: None, command: options.command.clone(), asked_before: None, language: language() }));
                 }
                 Some(Event::Up { number, mut login, link }) => {
                     if let Open::Return { output, .. } = &mut login.open {
@@ -98,7 +106,8 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                     traffic.count(job.link.as_ref());
                     traffic.restart();
                     job.link = Some((number, link));
-                    job.send_input(job.log.start);
+                    job.log.restart();
+                    job.send_input();
                 }
                 Some(Event::Down(number)) if job.is_current(number) => {
                     traffic.count(job.link.as_ref());
@@ -115,12 +124,11 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 None => break Ok(255),
             },
             bytes = next(&mut input), if may_read => {
-                let at = job.log.end();
                 match bytes {
                     Some(bytes) => job.log.bytes.extend(bytes),
                     None => job.input_ended = true,
                 }
-                job.send_input(at);
+                job.send_input();
             }
             done = written.recv() => {
                 // Nobody reads our output any more, so nobody needs the command.
@@ -141,11 +149,10 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 {
                     eprintln!("fsrsh: {status}; still trying (Ctrl-C stops)");
                 }
-                let packets = job.link.as_ref().map_or(0, |(_, l)| l.connection.stats().udp_rx.datagrams);
-                if packets != heard.0 || job.log.bytes.is_empty() {
-                    heard = (packets, Instant::now());
-                } else if heard.1.elapsed() > STALLED_AFTER && job.link.is_some() {
-                    heard.1 = Instant::now();
+                // A command that does not read may leave input waiting; that is no reason to reconnect.
+                let silence = pulse.silence(job.link.as_ref().map(|(_, l)| l), !job.log.bytes.is_empty());
+                if job.link.is_some() && silence > STALLED_AFTER && last_stall.elapsed() > STALLED_AFTER {
+                    last_stall = Instant::now();
                     stall.send_modify(|n| *n += 1);
                 }
             }
@@ -172,12 +179,12 @@ impl Job {
         }
     }
 
-    /// Sends the input from this position on, and its end if that is known.
-    fn send_input(&mut self, from: u64) {
-        for message in self.log.messages(from) {
+    /// Sends the input that this connection has not got yet, and then where it ends.
+    fn send_input(&mut self) {
+        for message in self.log.unsent() {
             self.tell(message);
         }
-        if self.input_ended {
+        if self.input_ended && self.log.is_sent() {
             self.tell(ToServer::InputEnd(self.log.end()));
         }
     }

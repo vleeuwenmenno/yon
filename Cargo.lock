@@ -631,6 +631,8 @@ dependencies = [
  "quinn-proto",
  "rustls",
  "serde",
+ "sha2",
+ "signature",
  "ssh-encoding",
  "ssh-key",
  "tokio",

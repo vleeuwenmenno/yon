@@ -20,6 +20,8 @@ pub struct Settings {
     /// Files with the keys that may log in: from the home directory, or absolute. `%u` stands for
     /// the user name.
     pub authorized_keys: Vec<PathBuf>,
+    /// Sessions one user can have at a time.
+    pub sessions_per_user: u16,
     /// Days after which a session ends if nobody returns.
     pub abandoned_days: u16,
 }
@@ -32,6 +34,7 @@ impl Default for Settings {
             allow_groups: Vec::new(),
             root_login: false,
             authorized_keys: vec![".ssh/authorized_keys".into()],
+            sessions_per_user: 50,
             abandoned_days: 3,
         }
     }

@@ -58,6 +58,8 @@ fn main() {
 fn run() -> Result<()> {
     let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     socket.set_read_timeout(Some(PATIENCE)).context("started by hand? fsrshd starts this program")?;
+    // Reading a user's files can take for ever if the user wants it to. This ends the process.
+    nix::unistd::alarm::set(PATIENCE.as_secs() as u32 * MAX_ATTEMPTS as u32);
     let server = Server::find()?;
     for _ in 0..MAX_ATTEMPTS {
         let mut challenge = [0; 32];
@@ -69,7 +71,7 @@ fn run() -> Result<()> {
         };
         let login = &request.login;
         ensure!(login.proofs.len() <= MAX_PROOFS, "too many proofs");
-        let statement = Statement::new(&challenge, &request.unique, &server.host, &login.user);
+        let statement = Statement::new(&challenge, &request.unique, &server.host, &login.user, &login.session, &login.open);
         let done = match &login.open {
             Open::Return { .. } => server.return_to(&mut socket, &request, &statement)?,
             Open::Start(start) => match server.check(&request, &statement)? {
@@ -187,18 +189,18 @@ impl Server {
             log(&format!("{}: not starting a session for {} that may have run before", request.client, account.name));
             return Ok(send(socket, &Answer::Gone)?);
         }
-        let new = match self.sessions.owner(session) {
-            None => self.sessions.claim(session, &owner)?,
-            Some(_) => None,
-        };
-        let Some((place, listener, mut first)) = new else {
-            if self.sessions.owner(session) != Some(owner) {
-                return Ok(send(socket, &Answer::Gone)?);
-            }
-            return self.connect(socket, request, proof);
-        };
+        if let Some(known) = self.sessions.owner(session) {
+            return if known == owner { self.connect(socket, request, proof) } else { Ok(send(socket, &Answer::Gone)?) };
+        }
+        nix::unistd::alarm::cancel();
+        let mut refusal = None;
         if start.terminal.is_some() && !allowed.terminal {
-            return Ok(send(socket, &Answer::Failed("this key may not have a terminal; give a command".into()))?);
+            refusal = Some("this key may not have a terminal; give a command".into());
+        } else if self.sessions.count(&account.name) >= self.settings.sessions_per_user.into() {
+            refusal = Some(format!("{} already has {} sessions", account.name, self.settings.sessions_per_user));
+        }
+        if let Some(why) = refusal {
+            return Ok(send(socket, &Answer::Failed(why))?);
         }
 
         // From here on, PAM's rules hold. It moves this process, and what it starts, into a
@@ -223,6 +225,11 @@ impl Server {
                 }
             }
         }
+        let Some((place, listener, mut first)) = self.sessions.claim(session, &owner)? else {
+            // The same client asked twice at the same time, and the other one won.
+            return self.connect(socket, request, proof);
+        };
+
         let mut start = start.clone();
         add_language(&mut environment, &start.language);
         add_connection(&mut environment, request.client, request.server);
@@ -241,6 +248,8 @@ impl Server {
         }
         system::run_as(&mut command, account.uid, account.gid);
         let mut child = command.spawn().context("cannot start fsrsh-session")?;
+        // systemd ends a session by asking all its processes to stop. Ours goes last, to clean up.
+        system::ignore_requests_to_stop();
         if let Err(e) = send(&mut first, &setup).map_err(Into::into).and_then(|()| accept(socket, proof, &first)) {
             // The session runs, and the client can still return to it.
             log(&format!("{}: lost while logging in: {e:#}", request.client));

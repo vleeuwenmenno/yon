@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use rustix::stdio::{stdin, stdout};
 use rustix::termios::{LocalModes, OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -42,24 +43,43 @@ pub fn write(text: &str) {
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
-/// Asks a question on the user's terminal, even if our input and output go elsewhere.
-pub fn ask(question: &str, hidden: bool) -> Result<String> {
-    let mut terminal = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").context("no terminal")?;
-    terminal.write_all(question.replace("\r\n", "\n").as_bytes())?;
-    let old = tcgetattr(&terminal)?;
-    if hidden {
-        let mut quiet = old.clone();
-        quiet.local_modes.remove(LocalModes::ECHO);
-        tcsetattr(&terminal, OptionalActions::Flush, &quiet)?;
+/// A question on the user's terminal, even if our input and output go elsewhere. Dropping it
+/// leaves the terminal as it was.
+pub struct Prompt {
+    terminal: File,
+    old: Termios,
+}
+
+impl Prompt {
+    pub fn start(question: &str, hidden: bool) -> Result<Self> {
+        let mut terminal = File::options().read(true).write(true).open("/dev/tty").context("no terminal")?;
+        terminal.write_all(question.replace("\r\n", "\n").as_bytes())?;
+        let old = tcgetattr(&terminal)?;
+        if hidden {
+            let mut quiet = old.clone();
+            quiet.local_modes.remove(LocalModes::ECHO);
+            quiet.local_modes.insert(LocalModes::ECHONL);
+            tcsetattr(&terminal, OptionalActions::Flush, &quiet)?;
+        }
+        Ok(Self { terminal, old })
     }
-    let mut answer = String::new();
-    let read = BufReader::new(&terminal).read_line(&mut answer);
-    if hidden {
-        tcsetattr(&terminal, OptionalActions::Now, &old)?;
-        writeln!(&terminal)?;
+
+    /// Waits for a line. On a thread of its own, so that waiting can be given up.
+    pub async fn answer(&mut self) -> Result<String> {
+        let terminal = self.terminal.try_clone()?;
+        let read = tokio::task::spawn_blocking(move || {
+            let mut answer = String::new();
+            BufReader::new(terminal).read_line(&mut answer).map(|count| (count, answer))
+        });
+        let (count, answer) = read.await??;
+        anyhow::ensure!(count > 0, "no answer");
+        Ok(answer.trim_end_matches(['\r', '\n']).to_owned())
     }
-    anyhow::ensure!(read? > 0, "no answer");
-    Ok(answer.trim_end_matches(['\r', '\n']).to_owned())
+}
+impl Drop for Prompt {
+    fn drop(&mut self) {
+        let _ = tcsetattr(&self.terminal, OptionalActions::Now, &self.old);
+    }
 }
 
 /// Reads the keyboard from now on, on a thread of its own. Closes when the terminal is gone.

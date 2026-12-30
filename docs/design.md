@@ -94,7 +94,9 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 
 **A locked password does not block keys,** as with OpenSSH and PAM: many cloud images lock it on purpose. To block an account, let it expire (`usermod -e 1`). Existing sessions continue, as with SSH.
 
-**Security keys must be touched** if they are of the `sk-` kind, as OpenSSH demands.
+**Security keys must be touched** if they are of the `sk-ssh-ed25519` kind, as OpenSSH demands. The `sk-ecdsa` kind does not work yet, because of an error in the `ssh-key` library.
+
+**One user cannot lock out the others.** Each can have 50 sessions, of 512 in all. A login that takes longer than 6.5 minutes is ended.
 
 **Coming back needs no key.** For each session the client makes a key of its own, kept only in memory, and proves that one when it returns. Otherwise every lost connection would ask for a touch on a security key.
 
@@ -117,7 +119,7 @@ Rules for sharing `authorized_keys`:
 
 **Compression** is limited to a single update at a time. This gives up some savings, but avoids history shared across updates. One leak remains: attacker-controlled text and a secret can appear in the same update. See the open questions.
 
-**Timing.** Packet timing can reveal typing rhythm. OpenSSH hides it with extra packets, which cost bandwidth. fsrsh does not hide it by default, says so in its manual, and offers a setting that does.
+**Timing.** Packet timing can reveal typing rhythm. OpenSSH hides it with extra packets, which cost bandwidth. fsrsh does not hide it. **Planned:** a setting that does.
 
 ## Typing on a slow link
 
@@ -131,7 +133,7 @@ So you can type a command, press Enter, type the next one, and lose signal in be
 
 Limits:
 
-- If the server reboots, the session is gone. The client then says how many keystrokes were not delivered, and shows them only if asked, since they may include a password.
+- If the server reboots, the session is gone. The client then says how many keystrokes were not delivered, but does not show them, since they may include a password.
 - Keys typed ahead go to whatever program is running when they arrive, exactly as in SSH.
 - Programs can be slow to read. Input waits in the session process, because the kernel's own terminal buffer is small and would drop the excess.
 - The log has a size limit. When it is full, the client refuses more input visibly instead of dropping it.
@@ -189,9 +191,11 @@ SSH sends nothing at all when idle. It cannot notice a dead link either.
 
 Each client opens a Unix socket in `$XDG_RUNTIME_DIR/fsrsh/`. `fsrsh stat` connects to it and shows, live:
 
-- bytes and packets per second, each way, split into screen, input, keep-alive and overhead
-- round-trip time, loss, and age of the screen being shown
-- bytes the program wrote compared with bytes sent
+- bytes per second each way, and in total
+- round-trip time and packet loss
+- how long keys take to appear, and how long the oldest one has been waiting
+
+**Planned:** bytes split into screen, input, keep-alive and overhead, and compared with what the program wrote.
 
 The same socket offers line-delimited JSON, so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check fsrsh's own accounting.
 

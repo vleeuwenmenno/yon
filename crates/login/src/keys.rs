@@ -4,10 +4,10 @@ use crate::system::{local_time, universal_time};
 use fsrsh_local::log;
 use nix::unistd::Uid;
 use ssh_key::{HashAlg, PublicKey};
-use std::fs::Metadata;
+use std::fs::{Metadata, OpenOptions};
 use std::io::{Error, Read, Result};
 use std::net::IpAddr;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -112,8 +112,11 @@ fn is_from(list: &str, client: IpAddr) -> std::result::Result<bool, String> {
         let (forbids, pattern) = item.strip_prefix('!').map_or((false, item), |p| (true, p));
         let is_address = !pattern.is_empty() && pattern.bytes().all(|b| b"0123456789.*?/".contains(&b))
             || pattern.contains(':') && pattern.bytes().all(|b| b.is_ascii_hexdigit() || b":.*?/".contains(&b));
-        if forbids && !is_address {
-            return Err(format!("fsrsh does not look up host names, so it cannot forbid {pattern}"));
+        let literal = pattern.parse::<IpAddr>().ok().map(|ip| ip.to_canonical());
+        // An address of IPv6 can be written in many ways, so a pattern may miss some.
+        let is_exact = literal.is_some() || pattern.contains('/') || !pattern.contains(':');
+        if forbids && !(is_address && is_exact) {
+            return Err(format!("fsrsh cannot forbid {pattern}; use an address or a network"));
         }
         let is_match = match pattern.split_once('/') {
             Some((network, length)) => {
@@ -121,6 +124,7 @@ fn is_from(list: &str, client: IpAddr) -> std::result::Result<bool, String> {
                 let (network, length) = network.ok_or_else(|| format!("cannot read the network {pattern}"))?;
                 is_in_network(client, network, length).ok_or_else(|| format!("cannot read the network {pattern}"))?
             }
+            None if literal.is_some() => literal == Some(client),
             None => is_address && fits(pattern.as_bytes(), client.to_string().as_bytes()),
         };
         if is_match && forbids {
@@ -135,6 +139,11 @@ fn is_in_network(address: IpAddr, network: IpAddr, length: u32) -> Option<bool> 
     let bits = |ip: IpAddr| match ip {
         IpAddr::V4(ip) => (u128::from(ip.to_bits()) << 96, 32),
         IpAddr::V6(ip) => (ip.to_bits(), 128),
+    };
+    // Addresses of IPv4 can be written as IPv6.
+    let (network, length) = match network.to_canonical() {
+        IpAddr::V4(v4) if network.is_ipv6() => (IpAddr::V4(v4), length.checked_sub(96)?),
+        _ => (network, length),
     };
     let ((address, size), (network, network_size)) = (bits(address), bits(network));
     let mask = if length == 0 { 0 } else { u128::MAX << 128u32.checked_sub(length)? };
@@ -205,7 +214,8 @@ fn read_checked(path: &Path, home: &Path, owner: Uid) -> Result<String> {
             break;
         }
     }
-    let file = std::fs::File::open(&path)?;
+    // Opening a pipe would otherwise wait for someone to write to it.
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return Err(Error::other("not a normal file, or too large"));
@@ -265,6 +275,11 @@ mod tests {
             (format!("from=\"10.1.2.3/8\" {KEY}"), None),
             (format!("from=\"10.0.0.0/99\" {KEY}"), None),
             (format!("from=\"::/0\" {KEY}"), None),
+            (format!("from=\"*,!::ffff:10.1.2.3\" {KEY}"), None),
+            (format!("from=\"*,!::ffff:10.0.0.0/104\" {KEY}"), None),
+            (format!("from=\"*,!2001:0db8::*\" {KEY}"), None),
+            (format!("from=\"*,!2001:0db8::1\" {KEY}"), free.clone()),
+            (format!("no-pty,pty {KEY}"), free.clone()), // as OpenSSH does it: the last one counts
             (format!("from=\"\" {KEY}"), None),
             (format!("expiry-time=\"20200101\" {KEY}"), None),
             (format!("expiry-time=\"20990101\" {KEY}"), free.clone()),
@@ -280,6 +295,15 @@ mod tests {
         ] {
             assert_eq!(allows(&line, &key, client), expected, "{line}");
         }
+    }
+
+    #[test]
+    fn an_address_is_forbidden_however_it_is_written() {
+        let client = "2001:db8::1".parse().unwrap();
+        for list in ["*,!2001:0db8::1", "2001:db8::/32,!2001:db8:0:0::1", "*,!2001:DB8::/64"] {
+            assert_eq!(is_from(list, client), Ok(false), "{list}");
+        }
+        assert_eq!(is_from("2001:0DB8::1", client), Ok(true));
     }
 
     #[test]
@@ -321,6 +345,8 @@ mod tests {
         mode(&dir, 0o700);
         assert!(find(&file, &dir));
         assert!(!find(&dir.join("missing"), &dir));
+        nix::unistd::mkfifo(&dir.join("pipe"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        assert!(!find(&dir.join("pipe"), &dir), "and does not wait");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

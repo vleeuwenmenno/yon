@@ -6,7 +6,7 @@ use crate::network;
 use crate::target::Target;
 use anyhow::{Context, Result, anyhow, bail};
 use fsrsh_screen::Batch;
-use fsrsh_wire::message::{self, Login, MAX_ATTEMPTS, MAX_MESSAGE, Open, Positions, SessionId, Start, ToClient, ToServer};
+use fsrsh_wire::message::{self, Login, MAX_ATTEMPTS, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
 use fsrsh_wire::proof::{HostKey, Proof, Purpose, Statement};
 use fsrsh_wire::quic::{self, Close, SERVER_NAME};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
@@ -35,6 +35,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// three round trips, and this much at least.
 const SETTLE: Duration = Duration::from_millis(200);
 const PROOF_OF_LIFE: Duration = Duration::from_millis(700);
+/// Silence after which we ask for a sign of life.
+const NUDGE: Duration = Duration::from_millis(1500);
 /// Largest screen update.
 const MAX_UPDATE: usize = 4 << 20;
 /// TLS alert `no_application_protocol`, as QUIC reports it.
@@ -49,8 +51,8 @@ pub enum Event {
         hidden: bool,
         answer: oneshot::Sender<String>,
     },
-    /// Where should the session start?
-    Prepare(oneshot::Sender<Start>),
+    /// Where should the session start? Not asked if it needs no terminal.
+    Prepare(oneshot::Sender<Size>),
     /// Connected. Send the login, and then everything typed that is not confirmed.
     Up {
         number: u64,
@@ -77,10 +79,48 @@ pub struct Link {
     pub to_server: mpsc::UnboundedSender<ToServer>,
 }
 
+/// Notices that nothing at all arrives any more.
+pub struct Pulse {
+    packets: u64,
+    heard: Instant,
+}
+
+impl Pulse {
+    pub fn new() -> Self {
+        Self { packets: 0, heard: Instant::now() }
+    }
+
+    /// How long nothing arrived while something should have. Call it now and then; it asks for a
+    /// sign of life first.
+    pub fn silence(&mut self, link: Option<&Link>, is_owed: bool) -> Duration {
+        let packets = link.map_or(0, |l| l.connection.stats().udp_rx.datagrams);
+        if packets != self.packets || !is_owed {
+            *self = Self { packets, heard: Instant::now() };
+        }
+        let silence = self.heard.elapsed();
+        if let Some(link) = link.filter(|_| silence > NUDGE) {
+            nudge(&link.connection);
+        }
+        silence
+    }
+}
+
+/// Sends something that has to be acknowledged, and means nothing.
+fn nudge(connection: &Connection) {
+    let _ = connection.send_datagram(message::encode(&0u64)[4..].to_vec().into());
+}
+
+/// What the session is for. The user's key signs this.
+pub struct Wanted {
+    pub terminal: bool,
+    /// What to run instead of the login shell.
+    pub command: Option<String>,
+}
+
 /// Keeps the session connected until `events` closes. `stalled` changes when the server no
 /// longer answers.
-pub async fn keep_connected(target: Target, events: mpsc::Sender<Event>, stalled: watch::Receiver<u32>) {
-    let result = Connector::new(target, events.clone()).run(stalled).await;
+pub async fn keep_connected(target: Target, wanted: Wanted, events: mpsc::Sender<Event>, stalled: watch::Receiver<u32>) {
+    let result = Connector::new(target, wanted, events.clone()).run(stalled).await;
     if let Err(e) = result {
         let _ = events.send(Event::Failed(e)).await;
     }
@@ -88,6 +128,7 @@ pub async fn keep_connected(target: Target, events: mpsc::Sender<Event>, stalled
 
 struct Connector {
     target: Target,
+    wanted: Wanted,
     events: mpsc::Sender<Event>,
     session: SessionId,
     return_key: PrivateKey,
@@ -110,12 +151,25 @@ struct Active {
 }
 
 impl Connector {
-    fn new(target: Target, events: mpsc::Sender<Event>) -> Self {
+    fn new(target: Target, wanted: Wanted, events: mpsc::Sender<Event>) -> Self {
         let (mut session, mut seed) = ([0; 16], [0; 32]);
         aws_lc_rs::rand::fill(&mut session).expect("the system has random numbers");
         aws_lc_rs::rand::fill(&mut seed).expect("the system has random numbers");
         let return_key = Ed25519Keypair::from_seed(&seed).into();
-        Self { target, events, session, return_key, start: None, asked: None, host: None, keys: None, logged_in: false, number: 0, network: network::watch() }
+        Self {
+            target,
+            wanted,
+            events,
+            session,
+            return_key,
+            start: None,
+            asked: None,
+            host: None,
+            keys: None,
+            logged_in: false,
+            number: 0,
+            network: network::watch(),
+        }
     }
 
     async fn run(mut self, mut stalled: watch::Receiver<u32>) -> Result<()> {
@@ -180,6 +234,7 @@ impl Connector {
                 Err(anyhow!("{} ended the login; the log of fsrshd there tells why", self.target.name).into())
             }
             Err(Failure::Temporary) => {
+                self.tell(Event::Down(self.number)).await?;
                 connection.close(Close::Replaced.into(), b"");
                 self.keys = None; // offer the same ones again
                 Err(Failure::Temporary)
@@ -240,7 +295,8 @@ impl Connector {
         let number = self.number;
         for _ in 0..MAX_ATTEMPTS {
             let unique = quic::unique(connection).context("no handshake")?;
-            let statement = Statement::new(&challenge, &unique, &host, &self.target.user);
+            let open = if self.logged_in { Open::Return { lines: 0, output: Positions::default() } } else { Open::Start(self.start_with(None)?) };
+            let statement = Statement::new(&challenge, &unique, &host, &self.target.user, &self.session, &open);
             let (proofs, prints, open) = if self.logged_in {
                 // What is missing is filled in by the user interface, which knows.
                 (
@@ -335,15 +391,29 @@ impl Connector {
         Ok((proofs, prints))
     }
 
-    /// Size and place of the terminal, asked once: a second request for the same session must
+    /// What to ask of the server. Without a size yet, it is good enough to sign.
+    fn start_with(&self, size: Option<Size>) -> Result<Start> {
+        let size = size.unwrap_or(Size { cols: 80, rows: 24, cursor_row: 0 });
+        Ok(Start {
+            return_key: self.return_key.public_key().key_data().ed25519().context("an Ed25519 key")?.0,
+            terminal: self.wanted.terminal.then_some(size),
+            command: self.wanted.command.clone(),
+            asked_before: None,
+            language: std::env::vars().filter(|(name, _)| name == "LANG" || name.starts_with("LC_")).collect(),
+        })
+    }
+
+    /// Size and place of the terminal are asked once: a second request for the same session must
     /// not differ from the first.
     async fn prepare(&mut self) -> Result<Start> {
         if self.start.is_none() {
-            let (answer, wait) = oneshot::channel();
-            self.tell(Event::Prepare(answer)).await?;
-            let mut start = wait.await?;
-            start.return_key = self.return_key.public_key().key_data().ed25519().context("an Ed25519 key")?.0;
-            self.start = Some(start);
+            let mut size = None;
+            if self.wanted.terminal {
+                let (answer, wait) = oneshot::channel();
+                self.tell(Event::Prepare(answer)).await?;
+                size = Some(wait.await?);
+            }
+            self.start = Some(self.start_with(size)?);
         }
         let mut start = self.start.clone().context("just set")?;
         start.asked_before = self.asked.map(|at| at.elapsed().as_secs() as u32);
@@ -460,8 +530,7 @@ async fn silence_after_a_change(connection: &Connection, network: &mut watch::Re
         tokio::time::sleep(SETTLE).await;
         network.mark_unchanged();
         let before = received();
-        // Confirms nothing, but has to be acknowledged.
-        let _ = connection.send_datagram(message::encode(&0u64)[4..].to_vec().into());
+        nudge(connection);
         tokio::time::sleep(PROOF_OF_LIFE.max(connection.rtt() * 3)).await;
         if received() == before {
             return;

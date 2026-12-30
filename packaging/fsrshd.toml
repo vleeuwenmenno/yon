@@ -14,5 +14,8 @@
 # Files with keys, from the home directory or absolute. %u is the user name.
 #authorized_keys = [".ssh/authorized_keys"]
 
+# Sessions one user can have at a time. All together can have 512.
+#sessions_per_user = 50
+
 # A session ends if nobody returns to it for this long.
 #abandoned_days = 3

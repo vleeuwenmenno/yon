@@ -70,7 +70,7 @@ impl Key {
 
     /// The user has to do something for each signature.
     fn needs_user(&self) -> bool {
-        self.locked().is_some() || matches!(self.public.algorithm(), Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256)
+        self.locked().is_some() || self.public.algorithm() == Algorithm::SkEd25519
     }
 }
 
@@ -125,10 +125,9 @@ impl Keys {
             keys.extend(held.iter().filter(|k| !is_wanted(k)).filter_map(agent));
         }
         keys.retain(|key| {
-            let supported = matches!(
-                key.public.algorithm(),
-                Algorithm::Ed25519 | Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256 | Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 }
-            );
+            // `sk-ecdsa` keys wait for a fix in the ssh-key library, which writes their signatures
+            // down wrongly.
+            let supported = matches!(key.public.algorithm(), Algorithm::Ed25519 | Algorithm::SkEd25519 | Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 });
             if !supported {
                 problems.push(format!("fsrsh does not support {} keys", key.public.algorithm()));
             }

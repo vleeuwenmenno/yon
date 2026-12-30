@@ -208,6 +208,15 @@ pub fn run_as(command: &mut Command, uid: Uid, gid: Gid) {
     unsafe { command.pre_exec(switch) };
 }
 
+/// From now on, this process ends only by itself or by force. Programs it started before are not
+/// affected.
+pub fn ignore_requests_to_stop() {
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: ignoring a signal installs no code of ours.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
+}
+
 /// Time since the machine started, including sleep.
 pub fn uptime() -> Duration {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };

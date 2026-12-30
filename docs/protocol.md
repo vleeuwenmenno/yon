@@ -34,9 +34,11 @@ A key proof is an OpenSSH `SSHSIG` signature with namespace `fsrsh-login-1` over
 - the challenge
 - 32 bytes exported from the TLS connection, label `fsrsh login 1`
 - the hash in the host key's fingerprint
-- the user name
+- the user name, the session number, and for a new session its return key, its command, and whether it has a terminal
 
-**Before login** a connection has one stream, which the server opens, and may send 64 KB. It gets 2 minutes, which leaves time to read a fingerprint. At most 64 connections wait at once, and 8 per address. When half are in use, the server makes new clients prove their address first, at the cost of a round trip.
+The last line keeps a network process in the wrong hands from asking for something else than the user did. It could still lie about the client's address, which `from=` and the log depend on.
+
+**Before login** a connection has one stream, which the server opens, and may send 128 KB for each attempt. It gets 2 minutes, which leaves time to read a fingerprint. At most 64 connections wait at once, and 8 per address, or per /64 network for IPv6. When half are in use, the server makes new clients prove their address first, at the cost of a round trip.
 
 ## Returning to a session
 
@@ -47,6 +49,8 @@ The number comes from the client because a connection can die just before the se
 That session may have ended in the meantime, and starting it again would run the command twice. So the client says how long ago it first asked. The server remembers ended sessions for an hour. If this one ended, or the machine started since, or it is too long ago to know, it starts nothing, and the client says that the command may or may not have run.
 
 Both are kept only in the client's memory. A new connection replaces the old one.
+
+**Input sent along with a login** is limited to 32 KB, because a refused login throws it away. The rest follows once the client is in.
 
 ## Channels
 
@@ -62,7 +66,7 @@ Keystrokes carry their position in everything ever typed in the session. The ser
 
 Messages are a 4-byte length and `postcard` data. The limit after decompression is 4 MB for screens and scrollback, and 1 MB for anything else. A longer message closes the connection. So does a control character in screen text, since it could carry a command for the user's terminal. Each screen update and each batch of lines is compressed on its own.
 
-Titles and clipboard text come from programs on the server. The client strips control characters. Programs may set the clipboard, but never read it.
+Titles and clipboard text come from programs on the server. The client strips control characters from titles, and passes clipboard text on in encoded form. Programs may set the clipboard, but never read it.
 
 ## Commands
 
@@ -80,7 +84,7 @@ Losing the connection does not stop the command. The client reconnects and says 
 | Network → session | A client is there, its messages, its confirmations, and which messages went out |
 | Session → network | Messages, updates, scrollback |
 
-A session may be 8 messages and 4 batches of scrollback ahead of what went out. The network process disconnects one that sends more, so no session can fill its memory.
+A session may be 8 messages and 4 batches of scrollback ahead of what went out. The network process disconnects one that sends more, and keeps at most 16 MB for one, so no session can fill its memory.
 
 ## Changing the protocol
 

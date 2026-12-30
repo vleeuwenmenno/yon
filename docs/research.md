@@ -200,11 +200,11 @@ Limits: one server, one evening, no real mobile network yet.
 
 ## The system service
 
-`tests/service.sh` installs the service in a container with systemd and logs in from outside. All 25 checks pass on Debian 13, Ubuntu 26.04, Arch Linux and Fedora, 30 December 2026.
+`tests/service.sh` installs the service in a container with systemd and logs in from outside. All 28 checks pass on Debian 13, Ubuntu 26.04, Arch Linux and Fedora, 30 December 2026.
 
 - **PAM gives each login its own systemd session,** also when it comes from our service. The design depended on it.
 - A command keeps running, and all its output arrives, while `fsrshd` is first restarted and then killed.
-- Refused as intended: a wrong key, an unknown account, root, an expired account, an account the settings leave out, a link to another user's keys, and any login while the settings contain a typo.
+- Refused as intended: a wrong key, an unknown account, root, an expired account, an account the settings leave out, a link to another user's keys, any login while the settings contain a typo, a 51st session (tested with a limit of 2), and a pipe in place of `authorized_keys`.
 - The Fedora container has no SELinux, so that is untested.
 
 **Moving** (`tests/moving.sh`, 266 ms). A program prints the time five times a second and nobody types:
@@ -218,6 +218,13 @@ Limits: one server, one evening, no real mobile network yet.
 | `fsrshd` crashed and started again | 0.5 s |
 
 **Splitting the server costs little.** Letters still appear at once. Ctrl-C during endless output takes 0.41 s instead of 0.28 s.
+
+## Reviews
+
+Two AI models reviewed the code on 30 December 2026. That is no replacement for the external review.
+
+- **GPT-6.3 Astra** covered correctness only, and declined to look for security holes. It found five errors, all fixed: among them a command that could run twice, and a client that waited for ever for an exit status.
+- **Gemini 4 Neon** covered both. It found no way in without a valid key, and 21 problems. Four were serious: the touch of a security key could be skipped, a compromised network process could swap the command a user signed for, and one user could block or crash the service for all. All are fixed except one that was wrong: OpenSSH reads `no-pty,pty` as we do (tested).
 
 ## Single commands
 

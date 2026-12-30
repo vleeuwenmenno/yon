@@ -4,7 +4,7 @@ use crate::connect::Link;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream as Reader;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -49,6 +49,11 @@ impl Offer {
     pub fn start() -> Option<Self> {
         let dir = dir()?;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+        // It may have been there already, open to others.
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+            return None;
+        }
         let path = dir.join(std::process::id().to_string());
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).ok()?;

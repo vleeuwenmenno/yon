@@ -80,6 +80,12 @@ impl Sessions {
         }
     }
 
+    /// How many sessions this user has.
+    pub fn count(&self, user: &str) -> usize {
+        let owners = fs::read_dir(&self.0).into_iter().flatten().flatten().filter_map(|e| fs::read_to_string(e.path().join("owner")).ok());
+        owners.filter(|text| text.split_once(' ').is_some_and(|(_, u)| u == user)).count()
+    }
+
     /// Whether this session was there and has ended, not too long ago.
     pub fn has_ended(&self, session: &SessionId) -> bool {
         self.dir(session).with_extension(&ENDED[1..]).exists()
@@ -152,6 +158,7 @@ mod tests {
         assert_eq!(sessions.owner(&[7; 16]), Some(owner.clone()));
         assert!(sessions.claim(&[7; 16], &owner).unwrap().is_none(), "exists");
         assert!(sessions.connect(&[7; 16]).unwrap().is_some());
+        assert_eq!((sessions.count("me and more"), sessions.count("me")), (1, 0));
         assert!(!sessions.has_ended(&[7; 16]));
         drop(new);
         assert!(sessions.has_ended(&[7; 16]) && !sessions.has_ended(&[8; 16]));
