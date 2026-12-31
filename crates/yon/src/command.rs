@@ -3,9 +3,10 @@
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::forward::Forward;
 use crate::log::Log;
-use crate::stats::{Kind, Offer, Stats, Traffic, bytes};
+use crate::stats::{Kind, Offer, Stats, Traffic, summary};
+use crate::style::{self, Ink, Pen};
 use crate::target::Target;
-use crate::terminal::Prompt;
+use crate::terminal::{self, Prompt};
 use crate::ui::say_goodbye;
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{IsTerminal, Read, Write};
@@ -20,6 +21,9 @@ const TICK: Duration = Duration::from_millis(500);
 const TELL_AFTER: Duration = Duration::from_secs(3);
 /// Input that is not confirmed, with nothing arriving at all: try another connection.
 const STALLED_AFTER: Duration = Duration::from_secs(4);
+/// Something turns while we connect, if that takes longer than this.
+const TURN: Duration = Duration::from_millis(100);
+const TURN_AFTER: Duration = Duration::from_millis(500);
 const PIECE: usize = 32 << 10;
 
 pub struct Options {
@@ -56,7 +60,8 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
     let numbers = forward.numbers.clone();
-    let mut tunnels = if options.only_tunnels { forward.describe() } else { Vec::new() };
+    let pen = Pen::err();
+    let mut tunnels = options.only_tunnels.then(|| forward.describe(pen));
     let wanted = Wanted { terminal: false, command: options.command, only_tunnels: options.only_tunnels, forward };
     let connector = tokio::spawn(keep_connected(target, wanted, send, stalled));
     let mut input = if options.input { None } else { Some(mpsc::channel(1).1) };
@@ -68,6 +73,8 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     let mut terminated = signal(SignalKind::terminate())?;
     let mut hung_up = signal(SignalKind::hangup())?;
     let mut tick = tokio::time::interval(TICK);
+    let mut turn = tokio::time::interval(TURN);
+    let mut spinner = Spinner { may_turn: std::io::stderr().is_terminal(), is_shown: false, started };
     let mut traffic = Traffic::new(numbers.clone());
     let kind = if options.only_tunnels { Kind::Tunnels } else { Kind::Command };
     let offer = Offer::start();
@@ -87,12 +94,16 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     waiting = None;
                     traffic.connections += 1;
                     connected_at = Some(Instant::now());
-                    tunnels.drain(..).for_each(|line| remark(&line));
+                    spinner.stop();
+                    if let Some(tunnels) = tunnels.take() {
+                        remark(&format!("{} {}\n{tunnels}", pen.paint(Ink::Title, "TUNNELS"), pen.paint(Ink::Strong, &name)));
+                    }
                     job.log.ready();
                     job.send_input();
                     input.get_or_insert_with(read_input);
                 }
                 Some(Event::Ask { question, hidden, answer }) => {
+                    spinner.stop();
                     let mut prompt = match Prompt::start(&question, hidden) {
                         Ok(prompt) => prompt,
                         Err(e) => break Err(e.context(format!("cannot ask you this without a terminal; run yon {name} by hand once"))),
@@ -122,11 +133,11 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     job.log.restart();
                     job.send_input();
                 }
-                Some(Event::Notice(text)) => remark(&text),
+                Some(Event::Notice(text)) => remark(&format!("{} {text}", pen.paint(Ink::Title, "yon"))),
                 Some(Event::Down(number, restarts)) if job.is_current(number) => {
                     traffic.count(job.link.as_ref());
                     job.link = None;
-                    let status = if restarts { format!("yond on {name} restarts") } else { format!("no connection to {name}") };
+                    let status = if restarts { format!("yond on {name} is restarting") } else { format!("no connection to {name}") };
                     waiting = Some((status, Instant::now()));
                 }
                 Some(Event::Message(number, message)) if job.is_current(number) => {
@@ -157,6 +168,11 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
             _ = interrupted.recv() => break Ok(130),
             _ = terminated.recv() => break Ok(143),
             _ = hung_up.recv() => break Ok(129),
+            _ = turn.tick(), if spinner.may_turn => {
+                if let Some((status, since)) = &waiting {
+                    spinner.show(status, *since, pen);
+                }
+            }
             _ = tick.tick() => {
                 traffic.count(job.link.as_ref());
                 if let Some(offer) = &offer {
@@ -172,10 +188,11 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                         ..traffic.stats()
                     });
                 }
-                if waiting.as_ref().is_some_and(|(_, since)| since.elapsed() > TELL_AFTER) && std::io::stderr().is_terminal()
+                // Before the first answer nothing else is on this line.
+                if !spinner.may_turn && waiting.as_ref().is_some_and(|(_, since)| since.elapsed() > TELL_AFTER) && std::io::stderr().is_terminal()
                     && let Some((status, _)) = waiting.take()
                 {
-                    eprintln!("yon: {status}; still trying (Ctrl-C stops)");
+                    eprintln!("{} {status}; still trying {}", pen.paint(Ink::Warning, "yon"), pen.paint(Ink::Quiet, "· Ctrl-C stops"));
                 }
                 // A command that does not read may leave input waiting; that is no reason to reconnect.
                 let silence = pulse.silence(job.link.as_ref().map(|(_, l)| l), !job.log.bytes.is_empty() || numbers.waiting.load(Ordering::Relaxed) > 0);
@@ -187,12 +204,12 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
         }
     };
     traffic.count(job.link.as_ref());
+    spinner.stop();
     drop(offer);
     events.close(); // or a new connection would replace the one we close
     say_goodbye(connector, job.link.as_ref().map(|(_, l)| l), job.exit.is_some()).await;
     if options.summary {
-        let (sent, received) = (traffic.sent.total as f64, traffic.received.total as f64);
-        eprintln!("yon: {:.2} s, {} sent, {} received", started.elapsed().as_secs_f64(), bytes(sent), bytes(received));
+        eprintln!("{}", summary(&Stats { kind, seconds: started.elapsed().as_secs(), ..traffic.stats() }, pen));
     }
     end
 }
@@ -238,10 +255,36 @@ impl Job {
     }
 }
 
+/// One line that shows that something happens, until the first answer.
+struct Spinner {
+    may_turn: bool,
+    is_shown: bool,
+    started: Instant,
+}
+impl Spinner {
+    fn show(&mut self, status: &str, since: Instant, pen: Pen) {
+        if self.started.elapsed() < TURN_AFTER {
+            return;
+        }
+        let waited = if since.elapsed() > TELL_AFTER { format!(" for {} s · Ctrl-C stops", since.elapsed().as_secs()) } else { String::new() };
+        let room = usize::from(terminal::size().0).saturating_sub(3);
+        let text: String = format!("{status}{waited}").chars().take(room).collect();
+        eprint!("\r\x1b[K{} {text}", pen.paint(Ink::Accent, style::spinner(self.started.elapsed().as_millis())));
+        self.is_shown = true;
+    }
+    /// Removes the line for good.
+    fn stop(&mut self) {
+        if std::mem::take(&mut self.is_shown) {
+            eprint!("\r\x1b[K");
+        }
+        self.may_turn = false;
+    }
+}
+
 /// Tells a person. Scripts get only what the command says.
 fn remark(text: &str) {
     if std::io::stderr().is_terminal() {
-        eprintln!("yon: {text}");
+        eprintln!("{text}");
     }
 }
 

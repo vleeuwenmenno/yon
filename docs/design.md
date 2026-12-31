@@ -204,7 +204,9 @@ Each client opens a Unix socket in `$XDG_RUNTIME_DIR/yon/`. `yon stat` connects 
 - round-trip time, packet loss, reconnects
 - how long keys take to appear, how many guesses were wrong, and how long the oldest key has been waiting
 
-The same socket offers line-delimited JSON, so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check yon's own accounting.
+In a terminal this is a live view, made with [ratatui](https://ratatui.rs). In a file or pipe it is plain text, once. All of yon's own words use the 16 colours of the user's theme, and none in a file or if `NO_COLOR` is set.
+
+The same socket offers line-delimited JSON (`yon stat --json`), so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check yon's own accounting.
 
 ## Budgets
 

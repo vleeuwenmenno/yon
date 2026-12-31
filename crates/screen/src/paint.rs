@@ -82,7 +82,7 @@ impl Painter {
 
     /// Shows a screen: `view` is what to show, `screen` the server's version it was made from.
     /// `note` replaces the bottom row, to say that the connection is gone for example.
-    pub fn paint(&mut self, screen: &Screen, view: &View, note: Option<&str>) {
+    pub fn paint(&mut self, screen: &Screen, view: &View, note: Option<&Note>) {
         let height = self.rows.len();
         if view.rows.len() != height || usize::from(screen.meta.cols) != self.cols {
             return; // resizing: wait for a screen that fits
@@ -94,8 +94,10 @@ impl Painter {
         self.started |= *screen != Screen::blank(screen.meta.cols, screen.meta.rows);
         let users = if screen.meta.alt { 0 } else { screen.meta.kept.saturating_sub(self.next_line.min(screen.meta.scrolled)) as usize };
         for y in users.min(height)..height {
-            let is_note = note.is_some() && y == height - 1;
-            let row = if is_note { with_note(&view.rows[y], note.unwrap_or_default()) } else { view.rows[y].clone() };
+            let row = match note {
+                Some(note) if y == height - 1 => with_note(&view.rows[y], note),
+                _ => view.rows[y].clone(),
+            };
             // While connecting, leave alone what may be below the cursor.
             if self.started || self.rows[y].is_some() || used(&row) > 0 {
                 self.draw_row(y, &row);
@@ -286,10 +288,29 @@ impl Painter {
     }
 }
 
-fn with_note(row: &Row, note: &str) -> Row {
+/// Something that is not part of the session, shown on the bottom row.
+pub struct Note<'a> {
+    /// A word on a coloured ground.
+    pub badge: &'a str,
+    /// One of the terminal's 16 colours. Without one, the note is shown inverse.
+    pub colour: Option<u8>,
+    /// The rest.
+    pub text: &'a str,
+}
+
+fn with_note(row: &Row, note: &Note) -> Row {
     let mut row = (**row).clone();
-    let style = Style { flags: Flags::INVERSE, ..Style::default() };
-    for (cell, c) in row.iter_mut().zip(note.chars()) {
+    let plain = Style { flags: Flags::INVERSE, ..Style::default() };
+    let (badge, text) = match note.colour {
+        Some(colour) => (
+            Style { fg: Colour::Indexed(0), bg: Colour::Indexed(colour), flags: Flags::BOLD, ..Style::default() },
+            Style { fg: Colour::Indexed(252), bg: Colour::Indexed(236), ..Style::default() },
+        ),
+        None => (plain, plain),
+    };
+    let badge = format!(" {} ", note.badge).chars().map(|c| (c, badge)).collect::<Vec<_>>();
+    let text = format!(" {} ", note.text).chars().map(|c| (c, text)).collect::<Vec<_>>();
+    for (cell, (c, style)) in row.iter_mut().zip(badge.into_iter().chain(text)) {
         *cell = Cell { c, style, extra: None };
     }
     Arc::new(row)

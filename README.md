@@ -66,16 +66,18 @@ yon -t myserver htop               # one command that needs a terminal
 yon -L 8080:localhost:80 myserver  # port 8080 here leads to port 80 there; also with a command
 yon -N -L 8080:db:5432 myserver    # only the tunnel, until Ctrl-C
 yon -A myserver                    # programs there can sign with the SSH agent you have here
-yon stat                           # live bandwidth and latency of sessions, commands and tunnels; -v shows much more
+yon stat                           # live view of your sessions, commands and tunnels
 yon --keys myserver                # which of your keys it will try, and in what order
 ```
 
 The first time, it asks:
 
 ```
-myserver ([10.0.0.7]:444) is not known yet. Its key is
-  SHA256:…
-Compare it with the server's own: ssh-keygen -lf /etc/yon/host_key.pub
+NEW SERVER myserver is not known yet ([10.0.0.7]:444)
+
+  Its key is        SHA256:…
+  Compare it with   ssh-keygen -lf /etc/yon/host_key.pub on the server
+
 Is it the same, and do you want to go on? (yes/no)
 ```
 

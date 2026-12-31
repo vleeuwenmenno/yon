@@ -4,6 +4,7 @@ use crate::files::{self, Known};
 use crate::forward::{self, Forward};
 use crate::keys::Keys;
 use crate::network;
+use crate::style::{Ink, Pen};
 use crate::target::Target;
 use anyhow::{Context, Result, anyhow, bail};
 use quinn::{Connection, ConnectionError, RecvStream, SendStream};
@@ -276,10 +277,18 @@ impl Connector {
                 file.display()
             ),
             Known::No => {
+                let pen = Pen::terminal();
                 let mut question = format!(
-                    "{name} ({known_as}) is not known yet. Its key is\r\n  {print}\r\n\
-                     Compare it with the server's own: ssh-keygen -lf /etc/yon/host_key.pub\r\n\
-                     Is it the same, and do you want to go on? (yes/no) "
+                    "{} {} is not known yet {}\r\n\r\n\
+                     \x20 Its key is        {}\r\n\
+                     \x20 Compare it with   {} on the server\r\n\r\n\
+                     Is it the same, and do you want to go on? {} ",
+                    pen.paint(Ink::Warning, "NEW SERVER"),
+                    pen.paint(Ink::Strong, name),
+                    pen.paint(Ink::Quiet, format!("({known_as})")),
+                    pen.paint(Ink::Strong, &print),
+                    pen.paint(Ink::Name, "ssh-keygen -lf /etc/yon/host_key.pub"),
+                    pen.paint(Ink::Accent, "(yes/no)"),
                 );
                 loop {
                     match self.ask(question, false).await?.trim() {

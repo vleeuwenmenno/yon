@@ -1,6 +1,7 @@
 //! Tunnels to ports that the server can reach, and lending the user's SSH agent to it.
 
 use crate::connect::{Event, clean};
+use crate::style::{Ink, Pen};
 use crate::target::Target;
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, RecvStream, SendStream};
@@ -83,11 +84,15 @@ impl Forward {
         Ok(Self { listeners, agent, numbers: Arc::new(Numbers { ports, ..Numbers::default() }) })
     }
 
-    /// Lines that tell where the tunnels are.
-    pub fn describe(&self) -> Vec<String> {
-        let line =
-            |(listener, _, to): &(std::net::TcpListener, usize, Tunnel)| Some(format!("{} leads to {}:{}", listener.local_addr().ok()?, to.host, to.port));
-        self.listeners.iter().filter_map(line).collect()
+    /// Tells where the tunnels are.
+    pub fn describe(&self, pen: Pen) -> String {
+        let width = self.numbers.ports.iter().map(|p| p.name.len()).max().unwrap_or(0);
+        let mut text = String::new();
+        for port in &self.numbers.ports {
+            let name = format!("{:<width$}", port.name);
+            text += &format!("  port {} {} {}\n", pen.paint(Ink::Name, name), pen.paint(Ink::Quiet, "→"), pen.paint(Ink::Strong, &port.to));
+        }
+        text + &pen.paint(Ink::Quiet, "  Ctrl-C closes, yon stat shows the traffic")
     }
 
     /// Serves the ports, over whatever connection there is at the moment, until dropped.

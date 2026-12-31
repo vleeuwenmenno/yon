@@ -18,7 +18,7 @@ mod update;
 
 pub use codec::DecodeError;
 pub use history::{Batch, History};
-pub use paint::Painter;
+pub use paint::{Note, Painter};
 pub use predict::{Counters, Predictor, View};
 pub use screen::{Cell, Colour, Extra, Flags, MAX_COLS, MAX_ROWS, Meta, Modes, Row, Screen, Style};
 pub use sync::{Receiver, Sender};

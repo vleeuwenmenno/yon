@@ -31,7 +31,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(row.iter().all(|cell| !cell.c.is_control()));
         }
         let view = predictor.view(&screen, now);
-        painter.paint(&screen, &view, Some("note"));
+        painter.paint(&screen, &view, Some(&yon_screen::Note { badge: "note", colour: Some(3), text: "text" }));
         painter.take_output();
     }
 });

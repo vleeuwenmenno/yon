@@ -1,14 +1,16 @@
 //! Live numbers about running sessions, for `yon stat` and for scripts. Never any content.
 
 use crate::connect::Link;
+use crate::dashboard;
 use crate::forward::Numbers;
+use crate::style::{Ink, Pen};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, IsTerminal};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream as Reader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,7 +105,7 @@ pub struct Stats {
     pub connected: bool,
 }
 
-/// How to show them.
+/// How to show them outside a terminal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Table,
@@ -177,34 +179,53 @@ impl Drop for Offer {
     }
 }
 
-/// `yon stat`: shows every session of this user, once a second.
+/// `yon stat`: every session of this user, live. In a file or pipe: once, as text.
 pub fn show(format: Format) -> Result<()> {
     let dir = dir().context("there is no private directory for sockets: XDG_RUNTIME_DIR is not set")?;
-    loop {
-        let mut sessions = Vec::new();
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            match Reader::connect(entry.path()) {
-                Ok(socket) => {
-                    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-                    let mut line = String::new();
-                    if BufReader::new(socket).read_line(&mut line).is_ok() {
-                        sessions.extend(serde_json::from_str::<Stats>(&line));
-                    }
-                }
-                // Left behind by a client that was killed.
-                Err(_) => drop(std::fs::remove_file(entry.path())),
-            }
+    if format == Format::Json {
+        loop {
+            sample(&dir).iter().try_for_each(|(_, s)| serde_json::to_string(s).map(|line| println!("{line}")))?;
+            std::thread::sleep(Duration::from_secs(1));
         }
-        sessions.sort_by_key(|s| std::cmp::Reverse(s.seconds));
-        if format == Format::Json {
-            sessions.iter().try_for_each(|s| serde_json::to_string(s).map(|line| println!("{line}")))?;
-        } else {
-            let text = if format == Format::Detailed { details(&sessions) } else { table(&sessions) };
-            print!("\x1b[H\x1b[2J{text}");
-            std::io::Write::flush(&mut std::io::stdout())?;
-        }
-        std::thread::sleep(Duration::from_secs(1));
     }
+    if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+        return dashboard::run(dir);
+    }
+    let sessions: Vec<Stats> = sample(&dir).into_iter().map(|(_, s)| s).collect();
+    print!("{}", if format == Format::Detailed { details(&sessions) } else { table(&sessions) });
+    Ok(())
+}
+
+/// The newest numbers of each session, oldest first, with a name that stays the same.
+pub fn sample(dir: &Path) -> Vec<(String, Stats)> {
+    let mut sessions = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match Reader::connect(entry.path()) {
+            Ok(socket) => {
+                let mut line = String::new();
+                if socket.set_read_timeout(Some(Duration::from_secs(2))).is_ok() && BufReader::new(socket).read_line(&mut line).is_ok() {
+                    sessions.extend(serde_json::from_str::<Stats>(&line).map(|s| (entry.file_name().to_string_lossy().into_owned(), s)));
+                }
+            }
+            // Left behind by a client that was killed.
+            Err(_) => drop(std::fs::remove_file(entry.path())),
+        }
+    }
+    sessions.sort_by_key(|(_, s)| std::cmp::Reverse(s.seconds));
+    sessions
+}
+
+/// What `--stats` prints at the end.
+pub fn summary(s: &Stats, pen: Pen) -> String {
+    let mut facts =
+        vec![format!("{} {}", pen.paint(Ink::Name, "↓"), bytes(s.received as f64)), format!("{} {}", pen.paint(Ink::Accent, "↑"), bytes(s.sent as f64))];
+    facts.push(format!("{} of {} packets lost", s.lost_packets, s.packets));
+    if s.kind == Kind::Terminal {
+        facts.push(format!("first screen after {:.2} s", s.first_screen_ms / 1000.0));
+        facts.push(format!("keys shown after {:.0} ms", s.key_ms));
+        facts.push(format!("{} of {} guesses wrong", s.guessed_wrong, s.guessed));
+    }
+    format!("{} {}  {}", pen.paint(Ink::Title, "yon"), pen.paint(Ink::Strong, time(s.seconds)), facts.join(&pen.paint(Ink::Quiet, " · ")))
 }
 
 fn table(sessions: &[Stats]) -> String {
@@ -239,7 +260,7 @@ fn table(sessions: &[Stats]) -> String {
     if sessions.is_empty() {
         out += "no sessions\n";
     }
-    out + "\nIP bytes, headers included. More with yon stat -v. Ctrl-C leaves.\n"
+    out + "\nIP bytes, headers included. More with yon stat -v.\n"
 }
 
 /// Everything there is to know about each session.
@@ -250,7 +271,7 @@ fn details(sessions: &[Stats]) -> String {
         let share = |part: u64, of: u64| 100.0 * part as f64 / of.max(1) as f64;
         let size = |n: u64| bytes(n as f64);
         let state = if s.connected { format!("connected for {}", time(s.connected_seconds)) } else { "NO CONNECTION, trying".into() };
-        out += &format!("\x1b[1m{}\x1b[0m  {}  {}, {state}\n\n", s.host, s.address, s.kind.name());
+        out += &format!("{}  {}  {}, {state}\n\n", s.host, s.address, s.kind.name());
         let mut line = |name: &str, text: String| out += &format!("  {name:<12}{text}\n");
         let is_terminal = s.kind == Kind::Terminal;
         let first = if is_terminal { format!(" first screen after {:.2} s,", s.first_screen_ms / 1000.0) } else { String::new() };
@@ -306,7 +327,7 @@ fn details(sessions: &[Stats]) -> String {
     if sessions.is_empty() {
         out += "no sessions\n\n";
     }
-    out + "IP bytes. Packaging is headers, encryption, acknowledgements and the login. Tunnels are counted without. Ctrl-C leaves.\n"
+    out + "IP bytes. Packaging is headers, encryption, acknowledgements and the login. Tunnels are counted without.\n"
 }
 
 /// A small chart, the highest value at full height.
@@ -316,7 +337,7 @@ fn bars(values: &[u64]) -> String {
     values.iter().map(|v| if *v == 0 { ' ' } else { HEIGHTS[(v * 7 / most) as usize] }).collect()
 }
 
-fn time(seconds: u64) -> String {
+pub fn time(seconds: u64) -> String {
     match seconds {
         s if s < 60 => format!("{s} s"),
         s if s < 3600 => format!("{} min {} s", s / 60, s % 60),

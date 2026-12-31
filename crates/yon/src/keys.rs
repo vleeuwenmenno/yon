@@ -1,6 +1,7 @@
 //! The user's SSH keys: files, and those an SSH agent holds.
 
 use crate::files;
+use crate::style::{Ink, Pen};
 use crate::target::{Options, Target};
 use anyhow::{Context, Result, bail};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
@@ -168,15 +169,25 @@ impl Keys {
         Self { keys: keys.into(), sure, problems }
     }
 
-    fn describe(&self) -> String {
-        let width = self.keys.iter().map(|k| k.name.chars().count()).max().unwrap_or(0);
-        let mut text = String::from(if self.keys.is_empty() { "There are none that yon can use.\n" } else { "In this order:\n" });
-        for (n, key) in self.keys.iter().enumerate() {
-            let last = if n == 0 && self.sure { ", worked last time" } else { "" };
-            text += &format!("  {:<11}  {}  {:width$}  {}{last}\n", kind(&key.public), key.fingerprint(), key.name, key.place());
+    /// Two lines for each key, so that it fits a narrow terminal too.
+    fn describe(&self, pen: Pen) -> String {
+        let mut text = String::new();
+        if self.keys.is_empty() {
+            text += &format!("  {}\n", pen.paint(Ink::Bad, "There are none that yon can use."));
         }
-        for (n, problem) in self.problems.iter().enumerate() {
-            text += &format!("{}  {problem}\n", if n == 0 { "\nNot used:\n" } else { "" });
+        let width = self.keys.iter().map(|k| k.name.chars().count()).max().unwrap_or(0);
+        for (n, key) in self.keys.iter().enumerate() {
+            let last = if n == 0 && self.sure { pen.paint(Ink::Good, "✓ worked last time") } else { String::new() };
+            let name = pen.paint(Ink::Strong, format!("{:<width$}", if key.name.is_empty() { "(no name)" } else { &key.name }));
+            text += format!("  {}  {name}  {last}", pen.paint(Ink::Accent, n + 1)).trim_end();
+            text +=
+                &format!("\n     {} {}\n", pen.paint(Ink::Name, kind(&key.public)), pen.paint(Ink::Quiet, format!("{} · {}", key.fingerprint(), key.place())));
+        }
+        if !self.problems.is_empty() {
+            text += &format!("\n{}\n", pen.paint(Ink::Warning, "NOT USED"));
+        }
+        for problem in &self.problems {
+            text += &format!("  {problem}\n");
         }
         text.trim_end().into()
     }
@@ -197,16 +208,18 @@ impl Keys {
 }
 
 /// What `yon --keys` prints. Without a host, the keys for one that no setting mentions.
-pub fn list(mut options: Options) -> Result<String> {
+pub fn list(mut options: Options, pen: Pen) -> Result<String> {
     let any = options.host.is_empty();
     if any {
         options.host = "host.invalid".into();
     }
     let target = Target::find(options)?;
     let last = files::last_key(&target.known_as());
-    let whose = if any { "any host; yon --keys HOST shows them for one".into() } else { format!("{}@{}", target.user, target.name) };
-    let agent = target.agent.as_ref().map_or("none".into(), |a| a.display().to_string());
-    Ok(format!("Keys for {whose}\nSSH agent: {agent}\n\n{}", Keys::find(&target, last.as_deref()).describe()))
+    let whose = if any { "for any host; name one to see its own".into() } else { format!("for {}@{}", target.user, target.name) };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let agent = target.agent.as_ref().map_or("none".into(), |a| a.display().to_string().replacen(&home, "~", usize::from(!home.is_empty())));
+    let (title, agent) = (pen.paint(Ink::Title, "KEYS"), format!("SSH agent  {agent}"));
+    Ok(format!("\n{title} {}\n{}\n\n{}\n", pen.paint(Ink::Strong, whose), pen.paint(Ink::Quiet, agent), Keys::find(&target, last.as_deref()).describe(pen)))
 }
 
 /// Without characters that could do something to a terminal.
@@ -317,10 +330,10 @@ mod tests {
         let mut locked = Keys::find(&target, Some(&prints[0])).next_batch().remove(0);
         assert!(locked.locked().is_some() && !locked.unlock("wrong") && locked.unlock("secret") && locked.locked().is_none());
 
-        let text = Keys::find(&target, Some(&prints[3])).describe();
-        let lines: Vec<_> = text.lines().skip(1).collect();
-        assert!(lines.len() == 5 && lines[0].contains(&prints[3]) && lines[0].ends_with("/3, worked last time"), "{text}");
-        assert!(lines[4].contains(&prints[0]) && lines[4].ends_with("/0, asks for its passphrase"), "{text}");
+        let text = Keys::find(&target, Some(&prints[3])).describe(Pen::plain());
+        let lines: Vec<_> = text.lines().collect();
+        assert!(lines.len() == 10 && lines[0].ends_with("worked last time") && lines[1].contains(&prints[3]) && lines[1].contains("/3"), "{text}");
+        assert!(lines[9].contains(&prints[0]) && lines[9].contains("/0, asks for its passphrase"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,7 +3,8 @@
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::forward::{Forward, Numbers};
 use crate::log::Log;
-use crate::stats::{Offer, Stats, Traffic, bytes};
+use crate::stats::{Offer, Stats, Traffic, summary};
+use crate::style::Pen;
 use crate::target::Target;
 use crate::terminal::{self, Escape, RawMode};
 use anyhow::{Result, bail};
@@ -12,7 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
-use yon_screen::{Counters, Painter, Predictor, Receiver, Screen};
+use yon_screen::{Counters, Note, Painter, Predictor, Receiver, Screen};
 use yon_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient, ToServer};
 use yon_wire::quic::Close;
 
@@ -26,6 +27,11 @@ const STALLED_AGAIN: Duration = Duration::from_secs(5);
 const GOODBYE: Duration = Duration::from_secs(1);
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(5);
+/// Colours of the terminal's theme.
+const RED: u8 = 1;
+const YELLOW: u8 = 3;
+const MAGENTA: u8 = 5;
+const CYAN: u8 = 6;
 const CTRL_C: u8 = 3;
 /// How often to ask the server how much the program printed.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
@@ -39,6 +45,7 @@ struct Question {
 
 struct Ui {
     name: String,
+    pen: Pen,
     painter: Painter,
     predictor: Predictor,
     receiver: Receiver,
@@ -162,7 +169,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     say_goodbye(connector, ui.link.as_ref().map(|(_, l)| l), matches!(end, End::Exit(_))).await;
     drop(raw);
     if options.summary {
-        ui.print_summary();
+        eprintln!("{}", summary(&ui.stats(), Pen::err()));
     }
     match end {
         End::Exit(code) | End::Leave(code) => Ok(code),
@@ -202,6 +209,7 @@ impl Ui {
         let (cols, rows) = terminal::size();
         Self {
             name,
+            pen: Pen::terminal(),
             painter: Painter::new(cols, rows),
             predictor: Predictor::new(predict),
             receiver: Receiver::new(),
@@ -387,25 +395,26 @@ impl Ui {
         self.predictor.waiting_since().map_or(Duration::ZERO, |at| at.elapsed())
     }
 
-    fn note(&self) -> Option<String> {
+    fn note(&self) -> Option<(&'static str, u8, String)> {
         let waiting = self.waiting();
-        let keys = |n: usize| if n > 0 { format!("; {n} keystrokes waiting, none lost") } else { String::new() };
-        let text = match (&self.status, self.down) {
-            (Some((status, since)), _) if since.elapsed() > TELL_AFTER => format!("{status} for {} s (Ctrl-C stops)", since.elapsed().as_secs()),
+        let keys = |n: usize| if n > 0 { format!(" · {n} keystrokes waiting, none lost") } else { String::new() };
+        Some(match (&self.status, self.down) {
+            (Some((status, since)), _) if since.elapsed() > TELL_AFTER => {
+                ("yon", MAGENTA, format!("{status} for {} s · Ctrl-C stops", since.elapsed().as_secs()))
+            }
             (Some(_), _) => return None,
             (None, Some(since)) if since.elapsed() > TELL_AFTER => {
-                let what = if self.restarts { format!("yond on {} restarts, gone", self.name) } else { format!("no connection to {}", self.name) };
-                format!("{what} for {} s{} (Enter ~ . leaves)", since.elapsed().as_secs(), keys(self.log.bytes.len()))
+                let what = if self.restarts { format!("yond on {} is restarting, gone", self.name) } else { format!("no connection to {}", self.name) };
+                ("OFFLINE", RED, format!("{what} for {} s{} · Enter ~ . leaves", since.elapsed().as_secs(), keys(self.log.bytes.len())))
             }
             (None, _) if waiting > TELL_AFTER => {
-                format!("no answer from {} for {} s{} (Enter ~ . leaves)", self.name, waiting.as_secs(), keys(self.log.bytes.len()))
+                ("WAITING", YELLOW, format!("no answer from {} for {} s{} · Enter ~ . leaves", self.name, waiting.as_secs(), keys(self.log.bytes.len())))
             }
             _ => match &self.notice {
-                Some((text, since)) if since.elapsed() < NOTICE => text.clone(),
+                Some((text, since)) if since.elapsed() < NOTICE => ("yon", CYAN, text.clone()),
                 _ => return None,
             },
-        };
-        Some(format!(" {text} "))
+        })
     }
 
     fn draw(&mut self) {
@@ -413,7 +422,9 @@ impl Ui {
             return;
         }
         let view = self.predictor.view(&self.screen, Instant::now());
-        self.painter.paint(&self.screen, &view, self.note().as_deref());
+        let note = self.note();
+        let note = note.as_ref().map(|(badge, colour, text)| Note { badge, colour: self.pen.has_colour().then_some(*colour), text });
+        self.painter.paint(&self.screen, &view, note.as_ref());
         self.flush();
     }
 
@@ -462,22 +473,6 @@ impl Ui {
             connected: self.link.is_some(),
             ..self.traffic.stats()
         }
-    }
-
-    fn print_summary(&self) {
-        let s = self.stats();
-        eprintln!(
-            "yon: {} s, first screen after {:.2} s, {} sent, {} received, {} of {} packets lost, keys shown after {:.0} ms, {} of {} guesses wrong",
-            s.seconds,
-            self.first_screen.unwrap_or_default().as_secs_f64(),
-            bytes(s.sent as f64),
-            bytes(s.received as f64),
-            s.lost_packets,
-            s.packets,
-            s.key_ms,
-            s.guessed_wrong,
-            s.guessed
-        );
     }
 }
 

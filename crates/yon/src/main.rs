@@ -2,12 +2,14 @@
 
 mod command;
 mod connect;
+mod dashboard;
 mod files;
 mod forward;
 mod keys;
 mod log;
 mod network;
 mod stats;
+mod style;
 mod target;
 mod terminal;
 mod ui;
@@ -15,29 +17,48 @@ mod ui;
 use anyhow::{Result, bail};
 use forward::Forward;
 use std::io::IsTerminal;
+use style::{Ink, Pen};
 use target::{Options, Target};
 
 const HELP: &str = "\
 A remote terminal for slow and unreliable links.
 
-usage: yon [OPTIONS] [USER@]HOST [COMMAND...]
-       yon stat [-v|--json]        live numbers of running sessions; -v shows much more
-       yon --keys [HOST]           your keys, in the order yon tries them
+Usage:
+  yon [OPTIONS] [USER@]HOST [COMMAND...]
+  yon stat [--json]         your sessions and tunnels, live
+  yon --keys [HOST]         your keys, in the order yon tries them
 
-  -p, --port PORT    UDP port of yond (444 unless set)
-  -l, --login USER   account on the server
-  -i, --key FILE     use only this key
-  -t                 run COMMAND in a terminal, for programs such as htop
-  -n                 give COMMAND no input
+Examples:
+  yon myserver              a terminal
+  yon myserver uptime       one command
+  yon -t myserver htop      one command that needs a terminal
+  yon -L 8080:localhost:80 myserver
+                            port 8080 here leads to port 80 there
+
+Connecting:
+  -p, --port PORT           UDP port of yond, 444 unless set
+  -l, --login USER          account on the server
+  -i, --key FILE            use only this key
+
+Commands:
+  -t                        run it in a terminal
+  -n                        give it no input
+
+Tunnels and keys:
   -L [ADDRESS:]PORT:HOST:HOSTPORT
-                     lead a port here to one that the server can reach
-  -N                 run nothing, for tunnels alone
-  -A                 let programs on the server use your SSH agent
-      --no-predict   show only what the server has confirmed
-      --stats        print a summary at the end
+                            lead a port here to one the server can reach
+  -N                        run nothing, for tunnels alone
+  -A                        let programs on the server use your SSH agent
+
+Showing:
+      --no-predict          show only what the server has confirmed
+      --stats               print a summary at the end
+  -h, --help
+  -V, --version
 
 HOST can be a name from ~/.ssh/config. Settings are in ~/.config/yon/config.toml.
-Inside a session, Enter ~ . leaves at once. Like ssh, yon ends with the status of COMMAND, or 255.";
+Inside a session, Enter ~ . leaves at once.
+Like ssh, yon ends with the status of COMMAND, or 255.";
 
 enum Task {
     Terminal(Options, Vec<String>, ui::Options),
@@ -51,7 +72,7 @@ fn main() {
     let code = match run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("yon: {}", format!("{e:#}").replace('\r', ""));
+            eprintln!("{}", Pen::err().error(&format!("{e:#}")));
             255
         }
     };
@@ -62,7 +83,7 @@ fn run() -> Result<i32> {
     match task()? {
         Task::Print(text) => println!("{text}"),
         Task::Stat(format) => stats::show(format)?,
-        Task::Keys(options) => println!("{}", keys::list(options)?),
+        Task::Keys(options) => println!("{}", keys::list(options, Pen::out())?),
         Task::Terminal(options, tunnels, ui) => return connect(options, &tunnels, |target, forward| ui::run(target, ui, forward)),
         Task::Command(options, tunnels, command) => return connect(options, &tunnels, |target, forward| command::run(target, command, forward)),
     }
@@ -101,8 +122,8 @@ fn task() -> Result<Task> {
             Short('A') => options.forward_agent = true,
             Short('t') => terminal = true,
             Short('n') => input = false,
-            Short('h') | Long("help") => return Ok(Task::Print(HELP.into())),
-            Short('V') | Long("version") => return Ok(Task::Print(format!("yon {}", env!("CARGO_PKG_VERSION")))),
+            Short('h') | Long("help") => return Ok(Task::Print(Pen::out().help(HELP))),
+            Short('V') | Long("version") => return Ok(Task::Print(format!("{} {}", Pen::out().paint(Ink::Strong, "yon"), env!("CARGO_PKG_VERSION")))),
             Value(value) if host.is_none() => host = Some(value.string()?),
             // The rest is the command, with its own options.
             Value(word) => {
@@ -116,7 +137,7 @@ fn task() -> Result<Task> {
     }
     match host.as_deref() {
         None if keys => Ok(Task::Keys(options)),
-        None => Ok(Task::Print(HELP.into())),
+        None => Ok(Task::Print(Pen::out().help(HELP))),
         Some("stat") => Ok(Task::Stat(format)),
         Some(host) => {
             // The last @, because user names can contain one.
