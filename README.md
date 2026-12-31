@@ -64,6 +64,7 @@ yon myserver uptime                # one command
 tar c . | yon myserver 'tar x -C /srv'
 yon -t myserver htop               # one command that needs a terminal
 yon stat                           # live bandwidth and latency of running sessions; -v shows much more
+yon --keys myserver                # which of your keys it will try, and in what order
 ```
 
 The first time, it asks:

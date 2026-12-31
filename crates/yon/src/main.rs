@@ -20,6 +20,7 @@ A remote terminal for slow and unreliable links.
 
 usage: yon [OPTIONS] [USER@]HOST [COMMAND...]
        yon stat [-v|--json]        live numbers of running sessions; -v shows much more
+       yon --keys [HOST]           your keys, in the order yon tries them
 
   -p, --port PORT    UDP port of yond (444 unless set)
   -l, --login USER   account on the server
@@ -36,6 +37,7 @@ enum Task {
     Terminal(Options, ui::Options),
     Command(Options, command::Options),
     Stat(stats::Format),
+    Keys(Options),
     Print(String),
 }
 
@@ -54,6 +56,7 @@ fn run() -> Result<i32> {
     match task()? {
         Task::Print(text) => println!("{text}"),
         Task::Stat(format) => stats::show(format)?,
+        Task::Keys(options) => println!("{}", keys::list(options)?),
         Task::Terminal(options, ui) => return connect(options, |target| ui::run(target, ui)),
         Task::Command(options, command) => return connect(options, |target| command::run(target, command)),
     }
@@ -72,7 +75,7 @@ fn task() -> Result<Task> {
     use lexopt::prelude::*;
     let mut options = Options::default();
     let (mut predict, mut summary, mut format) = (true, false, stats::Format::Table);
-    let (mut terminal, mut input) = (false, true);
+    let (mut terminal, mut input, mut keys) = (false, true, false);
     let (mut host, mut words) = (None::<String>, Vec::new());
     let mut parser = lexopt::Parser::from_env();
     while let Some(arg) = parser.next()? {
@@ -80,6 +83,7 @@ fn task() -> Result<Task> {
             Short('p') | Long("port") => options.port = Some(parser.value()?.parse()?),
             Short('l') | Long("login") => options.user = Some(parser.value()?.string()?),
             Short('i') | Long("key") => options.key = Some(parser.value()?.into()),
+            Long("keys") => keys = true,
             Long("no-predict") => predict = false,
             Long("stats") => summary = true,
             Long("json") => format = stats::Format::Json,
@@ -100,6 +104,7 @@ fn task() -> Result<Task> {
         }
     }
     match host.as_deref() {
+        None if keys => Ok(Task::Keys(options)),
         None => Ok(Task::Print(HELP.into())),
         Some("stat") => Ok(Task::Stat(format)),
         Some(host) => {
@@ -107,6 +112,9 @@ fn task() -> Result<Task> {
             match host.rsplit_once('@') {
                 Some((user, host)) => (options.user, options.host) = (Some(user.into()), host.into()),
                 None => options.host = host.into(),
+            }
+            if keys {
+                return Ok(Task::Keys(options));
             }
             // Joined by spaces, as SSH does: the remote shell takes it apart again.
             let command = Some(words.join(" ")).filter(|c| !c.is_empty());

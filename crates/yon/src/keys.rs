@@ -1,6 +1,7 @@
 //! The user's SSH keys: files, and those an SSH agent holds.
 
-use crate::target::Target;
+use crate::files;
+use crate::target::{Options, Target};
 use anyhow::{Context, Result, bail};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ const SIGNED: u8 = 14;
 #[derive(Clone)]
 enum Source {
     Agent(PathBuf),
-    File(Box<PrivateKey>),
+    File(PathBuf, Box<PrivateKey>),
     /// A file with a passphrase.
     Locked(PathBuf, Box<PrivateKey>),
 }
@@ -34,6 +35,8 @@ enum Source {
 #[derive(Clone)]
 pub struct Key {
     public: PublicKey,
+    /// The comment in the file or the agent: often an address, or the key's name in a password manager.
+    name: String,
     source: Source,
 }
 
@@ -49,9 +52,9 @@ impl Key {
 
     /// Whether the passphrase was right.
     pub fn unlock(&mut self, passphrase: &str) -> bool {
-        let Source::Locked(_, key) = &self.source else { return true };
+        let Source::Locked(path, key) = &self.source else { return true };
         let Ok(key) = key.decrypt(passphrase) else { return false };
-        self.source = Source::File(Box::new(key));
+        self.source = Source::File(path.clone(), Box::new(key));
         true
     }
 
@@ -63,14 +66,33 @@ impl Key {
                 let signature = agent_sign(socket, &self.public, &data)?;
                 Ok(Proof::from_agent(&self.public, Purpose::Login, signature)?)
             }
-            Source::File(key) => Ok(Proof::sign(key, Purpose::Login, statement)?),
+            Source::File(_, key) => Ok(Proof::sign(key, Purpose::Login, statement)?),
             Source::Locked(path, _) => bail!("{} is locked", path.display()),
         }
+    }
+
+    /// Where it is and what it asks of the user.
+    fn place(&self) -> String {
+        let place = match &self.source {
+            Source::Agent(_) => "in the SSH agent".into(),
+            Source::File(path, _) => path.display().to_string(),
+            Source::Locked(path, _) => format!("{}, asks for its passphrase", path.display()),
+        };
+        if self.public.algorithm() == Algorithm::SkEd25519 { place + ", must be touched" } else { place }
     }
 
     /// The user has to do something for each signature.
     fn needs_user(&self) -> bool {
         self.locked().is_some() || self.public.algorithm() == Algorithm::SkEd25519
+    }
+}
+
+/// The kind of key in the words people know.
+fn kind(key: &PublicKey) -> &'static str {
+    match key.algorithm() {
+        Algorithm::Ed25519 => "Ed25519",
+        Algorithm::SkEd25519 => "Ed25519-SK",
+        _ => "ECDSA",
     }
 }
 
@@ -97,8 +119,9 @@ impl Keys {
                         let public = key.public_key().clone();
                         let locked = key.is_encrypted();
                         wanted.push(public.clone());
-                        let source = if locked { Source::Locked(path.clone(), Box::new(key)) } else { Source::File(Box::new(key)) };
-                        files.push(Key { public, source });
+                        let name = printable(key.comment());
+                        let source = if locked { Source::Locked } else { Source::File }(path.clone(), Box::new(key));
+                        files.push(Key { public, name, source });
                     }
                     // The configured key may be the public half of one in the agent.
                     Err(e) => match PublicKey::from_openssh(&String::from_utf8_lossy(&text)) {
@@ -117,19 +140,25 @@ impl Keys {
             }),
             None => Vec::new(),
         };
-        let agent = |public: &PublicKey| target.agent.as_ref().map(|a| Key { public: public.clone(), source: Source::Agent(a.clone()) });
+        let agent = |public: &PublicKey| {
+            let source = Source::Agent(target.agent.clone()?);
+            Some(Key { public: public.clone(), name: printable(public.comment()), source })
+        };
         let is_wanted = |key: &PublicKey| wanted.iter().any(|w| w.key_data() == key.key_data());
         let mut keys: Vec<Key> = held.iter().filter(|k| is_wanted(k)).filter_map(agent).collect();
         keys.extend(files.into_iter().filter(|f| !held.iter().any(|h| h.key_data() == f.public.key_data())));
+        let others = held.iter().filter(|k| !is_wanted(k));
         if !target.only_these {
-            keys.extend(held.iter().filter(|k| !is_wanted(k)).filter_map(agent));
+            keys.extend(others.filter_map(agent));
+        } else if let count @ 1.. = others.count() {
+            problems.push(format!("keys in the SSH agent that the settings leave out: {count}"));
         }
         keys.retain(|key| {
             // `sk-ecdsa` keys wait for a fix in the ssh-key library, which writes their signatures
             // down wrongly.
             let supported = matches!(key.public.algorithm(), Algorithm::Ed25519 | Algorithm::SkEd25519 | Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 });
             if !supported {
-                problems.push(format!("yon does not support {} keys", key.public.algorithm()));
+                problems.push(format!("yon does not support {} keys: {} {}", key.public.algorithm(), key.fingerprint(), key.name));
             }
             supported
         });
@@ -137,6 +166,19 @@ impl Keys {
         keys.sort_by_key(|key| (Some(key.fingerprint().as_str()) != last, key.needs_user()));
         let sure = keys.first().is_some_and(|key| Some(key.fingerprint().as_str()) == last);
         Self { keys: keys.into(), sure, problems }
+    }
+
+    fn describe(&self) -> String {
+        let width = self.keys.iter().map(|k| k.name.chars().count()).max().unwrap_or(0);
+        let mut text = String::from(if self.keys.is_empty() { "There are none that yon can use.\n" } else { "In this order:\n" });
+        for (n, key) in self.keys.iter().enumerate() {
+            let last = if n == 0 && self.sure { ", worked last time" } else { "" };
+            text += &format!("  {:<11}  {}  {:width$}  {}{last}\n", kind(&key.public), key.fingerprint(), key.name, key.place());
+        }
+        for (n, problem) in self.problems.iter().enumerate() {
+            text += &format!("{}  {problem}\n", if n == 0 { "\nNot used:\n" } else { "" });
+        }
+        text.trim_end().into()
     }
 
     /// The keys to offer next: several at once, because each refusal costs a round trip. A key
@@ -154,6 +196,24 @@ impl Keys {
     }
 }
 
+/// What `yon --keys` prints. Without a host, the keys for one that no setting mentions.
+pub fn list(mut options: Options) -> Result<String> {
+    let any = options.host.is_empty();
+    if any {
+        options.host = "host.invalid".into();
+    }
+    let target = Target::find(options)?;
+    let last = files::last_key(&target.known_as());
+    let whose = if any { "any host; yon --keys HOST shows them for one".into() } else { format!("{}@{}", target.user, target.name) };
+    let agent = target.agent.as_ref().map_or("none".into(), |a| a.display().to_string());
+    Ok(format!("Keys for {whose}\nSSH agent: {agent}\n\n{}", Keys::find(&target, last.as_deref()).describe()))
+}
+
+/// Without characters that could do something to a terminal.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 fn agent_list(socket: &Path) -> Result<Vec<PublicKey>> {
     let answer = ask_agent(socket, LIST, &[])?;
     let mut rest = answer.strip_prefix(&[LISTED]).context("refused")?;
@@ -161,8 +221,12 @@ fn agent_list(socket: &Path) -> Result<Vec<PublicKey>> {
     let mut keys = Vec::new();
     for _ in 0..count.min(1000) {
         let key = take_string(&mut rest)?;
-        take_string(&mut rest)?; // comment
-        keys.extend(PublicKey::from_bytes(key)); // certificates and unknown kinds are skipped
+        let comment = String::from_utf8_lossy(take_string(&mut rest)?).into_owned();
+        // Certificates and unknown kinds are skipped.
+        keys.extend(PublicKey::from_bytes(key).map(|mut key| {
+            key.set_comment(comment);
+            key
+        }));
     }
     Ok(keys)
 }
@@ -251,6 +315,11 @@ mod tests {
 
         let mut locked = Keys::find(&target, Some(&prints[0])).next_batch().remove(0);
         assert!(locked.locked().is_some() && !locked.unlock("wrong") && locked.unlock("secret") && locked.locked().is_none());
+
+        let text = Keys::find(&target, Some(&prints[3])).describe();
+        let lines: Vec<_> = text.lines().skip(1).collect();
+        assert!(lines.len() == 5 && lines[0].contains(&prints[3]) && lines[0].ends_with("/3, worked last time"), "{text}");
+        assert!(lines[4].contains(&prints[0]) && lines[4].ends_with("/0, asks for its passphrase"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
