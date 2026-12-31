@@ -100,10 +100,14 @@ check 'six at the same moment get two places' '^2$' "$(inside sh -c 'ls -d /run/
 check 'one user cannot take all places' 'already has 2 sessions' "$(go alice alice -n id)"
 inside loginctl terminate-user alice; wait
 check 'an ended systemd session cleans up' '^0$' "$(sleep 1; inside sh -c 'ls -d /run/yon/sessions/*/ 2>/dev/null | wc -l')"
-go alice alice -n 'sleep 60' >"$work/stop" & job=$!; sleep 1.5; inside systemctl poweroff; wait $job
-check 'a machine that stops says so' 'shutting down' "$(cat "$work/stop")"
-docker wait "$name" >/dev/null; docker start "$name" >/dev/null
-for _ in $(seq 100); do inside systemctl is-active -q yond && break; sleep .2; done
+silent=0
+for try in $(seq "${STOPS:-3}"); do # a race between what gets killed first
+  go alice alice -n 'sleep 60' >"$work/stop" & job=$!; sleep 1.5; inside systemctl poweroff 2>/dev/null; wait $job
+  grep -q 'shutting down' "$work/stop" || { silent=$((silent + 1)); echo "try $try: $(cat "$work/stop")"; }
+  docker wait "$name" >/dev/null; docker start "$name" >/dev/null
+  for _ in $(seq 100); do inside systemctl is-active -q yond && break; sleep .2; done
+done
+check 'a machine that stops says so' '^0$' "$silent"
 check 'and it is there again after the start' '^alice$' "$(go alice alice -n id -un)"
 inside sh -c 'mv ~alice/.ssh/authorized_keys ~alice/.ssh/mine; mkfifo ~alice/.ssh/authorized_keys; chown alice ~alice/.ssh/authorized_keys'
 check 'a pipe instead of keys does not hang' 'none of your keys' "$(go alice alice -n id)"

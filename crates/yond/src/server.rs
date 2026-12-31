@@ -42,6 +42,9 @@ const LAST_WORDS: Duration = Duration::from_secs(5);
 /// If a session ends without a word, the machine may be stopping. We hear that within this time.
 const REASON: Duration = Duration::from_secs(2);
 
+/// When the machine stops, it also kills programs. Their end waits this long for that news.
+const KILLED: Duration = Duration::from_millis(500);
+
 /// Who decides about logins.
 pub enum Logins {
     /// A systemd service that runs as root.
@@ -380,6 +383,10 @@ async fn read_session(
 
 async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<Held<ToClient>>, session: &mpsc::Sender<ToSession>) -> Result<SendStream> {
     while let Some(message) = messages.recv().await {
+        // The status after a hangup, a kill, or a request to stop.
+        if matches!(message.contents, ToClient::Exit(129 | 137 | 143)) {
+            tokio::time::sleep(KILLED).await;
+        }
         message::send(&mut send, &message.contents).await?;
         let _ = session.send(ToSession::MessageSent).await;
     }
