@@ -14,25 +14,26 @@ A change that breaks a rule does not merge. To change a rule, edit this file in 
 8. Every parser that reads network or program output is fuzzed.
 9. A changed server key always stops the connection. No flag skips the check.
 10. Login is by key only, never by password.
-11. An `authorized_keys` entry with a restriction yon does not enforce is refused, never treated as unrestricted.
+11. The SSH agent is lent only when the user asks, for listing keys and signing, and never longer than the connection.
+12. An `authorized_keys` entry with a restriction yon does not enforce is refused, never treated as unrestricted.
 
 ## Bandwidth and latency
 
-12. Every performance claim links to a reproducible benchmark.
-13. Bandwidth means IP bytes in both directions, including headers and acknowledgements.
-14. Compare against mosh as well as SSH. Beating SSH alone proves little.
-15. A change that breaks a [budget](docs/design.md#budgets) needs the budget changed first.
-16. Slow links drop old screens, never the newest one. No queue grows without a limit.
+13. Every performance claim links to a reproducible benchmark.
+14. Bandwidth means IP bytes in both directions, including headers and acknowledgements.
+15. Compare against mosh as well as SSH. Beating SSH alone proves little.
+16. A change that breaks a [budget](docs/design.md#budgets) needs the budget changed first.
+17. Slow links drop old screens, never the newest one. No queue grows without a limit.
 
 ## Correctness
 
-17. After the link settles, the client's screen equals the server's screen exactly.
-18. Keystrokes arrive once and in order, including across a reconnect. If that becomes impossible, the user is told that input was not delivered.
-19. Unsupported terminal features are listed in the docs, not silently mangled.
+18. After the link settles, the client's screen equals the server's screen exactly.
+19. Keystrokes arrive once and in order, including across a reconnect. If that becomes impossible, the user is told that input was not delivered.
+20. Unsupported terminal features are listed in the docs, not silently mangled.
 
 ## Scope and writing
 
-20. yon does interactive terminals and single commands. File copies and forwarding stay with SSH.
-21. Installing a package never opens a port. Starting the server is the administrator's choice.
-22. Docs describe what exists. Anything planned is marked as planned.
-23. Each fact lives in one file; other files link to it.
+21. yon does interactive terminals, single commands, tunnels to ports the server can reach, and lending out the SSH agent. File copies, and ports opened on the server, stay with SSH.
+22. Installing a package never opens a port. Starting the server is the administrator's choice.
+23. Docs describe what exists. Anything planned is marked as planned.
+24. Each fact lives in one file; other files link to it.
