@@ -37,4 +37,7 @@ jobs:
         with: { path: files, merge-multiple: true }
       - run: cd files && sha256sum ./* > SHA256SUMS && cat SHA256SUMS
       # A draft: a person looks at it before anyone else can.
-      - run: gh release create "$GITHUB_REF_NAME" --draft --title "yon ${GITHUB_REF_NAME#v}" --generate-notes files/*
+      # Versions below 1.0 are pre-releases.
+      - run: |
+          case $GITHUB_REF_NAME in v0.*) early=--prerelease ;; *) early= ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $early --title "yon ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md files/*

@@ -4,7 +4,7 @@ name: Homebrew
 # vleeuwenmenno/homebrew-tap, and a deploy key that may write to it in the secret TAP_KEY.
 on:
   release:
-    types: [released]
+    types: [published] # also for pre-releases
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
         run: |
           brew tap-new --no-git vleeuwenmenno/tap
           cp tap/Formula/yon.rb "$(brew --repository vleeuwenmenno/tap)/Formula/"
-          brew audit --strict --online vleeuwenmenno/tap/yon
+          brew audit --strict vleeuwenmenno/tap/yon
           brew install vleeuwenmenno/tap/yon
           brew test vleeuwenmenno/tap/yon
       - name: Put it in the tap

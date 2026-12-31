@@ -1,0 +1,6 @@
+An early version, for trying out. **Nobody outside the project has reviewed its security yet**, so let the server listen only on a private network or VPN.
+
+- **Server and client, Linux:** the `.deb` (Debian, Ubuntu), `.rpm` (Fedora) or `.pkg.tar.zst` (Arch) for your processor. `amd64` and `x86_64` are PCs; `arm64` and `aarch64` are ARM.
+- **Client, macOS:** `brew install vleeuwenmenno/tap/yon`
+
+[How to set it up](https://github.com/vleeuwenmenno/yon#install). Both ends need the same version for now. `SHA256SUMS` has the checksums.

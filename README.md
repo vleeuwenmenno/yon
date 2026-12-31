@@ -33,7 +33,7 @@ yon keeps a copy of the screen on both ends and sends only the difference. If th
 
 ## Install
 
-Linux on the server; Linux or macOS on your side. Packages are made by [CI](.github/workflows/ci.yml) for PCs and ARM, or by you with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
+Linux on the server; Linux or macOS on your side. Get a package for PC or ARM from the [releases](https://github.com/vleeuwenmenno/yon/releases), or make one with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
 
 ```sh
 sudo apt install ./yon_*.deb          # Debian 12, Ubuntu 24.04 or later
@@ -41,7 +41,11 @@ sudo dnf install ./yon-*.rpm          # Fedora; not tested with SELinux yet
 sudo pacman -U yon-*.pkg.tar.zst      # Arch
 ```
 
-On a Mac, unpack `yon-*-macos-universal.tar.gz` and put `yon` in `/usr/local/bin`. If a browser downloaded it, macOS blocks it until you run `xattr -d com.apple.quarantine yon`.
+On a Mac, which gets the client only:
+
+```sh
+brew install vleeuwenmenno/tap/yon
+```
 
 On a server, set `listen` in `/etc/yon/yond.toml` to its VPN address, then:
 
