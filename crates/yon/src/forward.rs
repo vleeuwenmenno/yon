@@ -2,6 +2,7 @@
 
 use crate::connect::{Event, clean};
 use crate::style::{Ink, Pen};
+use crate::system::{self, AsyncAgent};
 use crate::target::Target;
 use anyhow::{Context, Result, bail, ensure};
 use quinn::{Connection, RecvStream, SendStream};
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use yon_wire::message::{self, MAX_TUNNEL, Tunnel, TunnelAnswer};
@@ -260,10 +261,10 @@ async fn serve((mut send, mut receive): (SendStream, RecvStream), path: PathBuf,
     }
 }
 
-async fn ask(agent: &mut Option<UnixStream>, path: &Path, wish: &[u8]) -> std::io::Result<Vec<u8>> {
+async fn ask(agent: &mut Option<AsyncAgent>, path: &Path, wish: &[u8]) -> std::io::Result<Vec<u8>> {
     let agent = match agent {
         Some(agent) => agent,
-        None => agent.insert(UnixStream::connect(path).await?),
+        None => agent.insert(system::open_agent_async(path).await?),
     };
     tokio::io::AsyncWriteExt::write_all(agent, &framed(wish)).await?;
     message::receive_bytes(agent, MAX_AGENT).await

@@ -195,7 +195,7 @@ SSH sends nothing at all when idle. It cannot notice a dead link either.
 
 ## Measuring
 
-Each client opens a Unix socket in `$XDG_RUNTIME_DIR/yon/`. `yon stat` connects to it and shows, live:
+Each client opens a Unix socket in `$XDG_RUNTIME_DIR/yon/`. On Windows it is a local port, and a file that only the user can read holds a secret that must be shown first. `yon stat` connects to it and shows, live:
 
 - bytes per second each way, now and over the last minute
 - how much of that is screens, scrollback, typing and tunnels, and how much is packaging

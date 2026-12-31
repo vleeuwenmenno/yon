@@ -1,41 +1,25 @@
 //! The user's own terminal: raw mode, size, keyboard, and where the cursor is.
 
-use anyhow::{Context, Result};
-use rustix::stdio::{stdin, stdout};
-use rustix::termios::{LocalModes, OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use crate::system::{self, Keyboard};
+use anyhow::Result;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+pub use crate::system::Prompt;
 
 /// A terminal answers at once, unless it is itself far away.
 const CURSOR_PATIENCE: Duration = Duration::from_millis(1500);
 
 /// Every key goes to us, until dropped.
-pub struct RawMode(Termios);
-
-impl RawMode {
-    pub fn start() -> Result<Self> {
-        anyhow::ensure!(isatty(stdin()) && isatty(stdout()), "this needs a terminal for both input and output");
-        let old = tcgetattr(stdin()).context("cannot control the terminal")?;
-        let mut raw = old.clone();
-        raw.make_raw();
-        tcsetattr(stdin(), OptionalActions::Drain, &raw)?;
-        Ok(Self(old))
-    }
-}
-impl Drop for RawMode {
-    fn drop(&mut self) {
-        let _ = tcsetattr(stdin(), OptionalActions::Drain, &self.0);
-    }
+pub fn raw_mode() -> Result<system::RawMode> {
+    anyhow::ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal(), "this needs a terminal for both input and output");
+    system::RawMode::start()
 }
 
 /// Columns and rows.
 pub fn size() -> (u16, u16) {
-    match tcgetwinsize(stdout()) {
-        Ok(size) if size.ws_col > 0 && size.ws_row > 0 => (size.ws_col, size.ws_row),
-        _ => (80, 24),
-    }
+    system::size().filter(|(cols, rows)| *cols > 0 && *rows > 0).unwrap_or((80, 24))
 }
 
 pub fn write(text: &str) {
@@ -43,55 +27,14 @@ pub fn write(text: &str) {
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
-/// A question on the user's terminal, even if our input and output go elsewhere. Dropping it
-/// leaves the terminal as it was.
-pub struct Prompt {
-    terminal: File,
-    old: Termios,
-}
-
-impl Prompt {
-    pub fn start(question: &str, hidden: bool) -> Result<Self> {
-        let mut terminal = File::options().read(true).write(true).open("/dev/tty").context("no terminal")?;
-        terminal.write_all(question.replace("\r\n", "\n").as_bytes())?;
-        let old = tcgetattr(&terminal)?;
-        if hidden {
-            let mut quiet = old.clone();
-            quiet.local_modes.remove(LocalModes::ECHO);
-            quiet.local_modes.insert(LocalModes::ECHONL);
-            tcsetattr(&terminal, OptionalActions::Flush, &quiet)?;
-        }
-        Ok(Self { terminal, old })
-    }
-
-    /// Waits for a line. On a thread of its own, so that waiting can be given up.
-    pub async fn answer(&mut self) -> Result<String> {
-        let terminal = self.terminal.try_clone()?;
-        let read = tokio::task::spawn_blocking(move || {
-            let mut answer = String::new();
-            BufReader::new(terminal).read_line(&mut answer).map(|count| (count, answer))
-        });
-        let (count, answer) = read.await??;
-        anyhow::ensure!(count > 0, "no answer");
-        Ok(answer.trim_end_matches(['\r', '\n']).to_owned())
-    }
-}
-impl Drop for Prompt {
-    fn drop(&mut self) {
-        let _ = tcsetattr(&self.terminal, OptionalActions::Now, &self.old);
-    }
-}
-
 /// Reads the keyboard from now on, on a thread of its own. Closes when the terminal is gone.
 pub fn keyboard() -> mpsc::UnboundedReceiver<Vec<u8>> {
     let (send, receive) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        let mut buffer = [0; 4096];
-        loop {
-            match std::io::stdin().lock().read(&mut buffer) {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Ok(count @ 1..) if send.send(buffer[..count].to_vec()).is_ok() => {}
-                _ => return,
+        let mut keyboard = Keyboard::new();
+        while let Some(keys) = keyboard.read() {
+            if send.send(keys).is_err() {
+                return;
             }
         }
     });

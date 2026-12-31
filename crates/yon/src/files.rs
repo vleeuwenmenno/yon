@@ -1,10 +1,8 @@
 //! What the client remembers: the keys of servers, and which of the user's keys worked where.
 
-use crate::target::{config_dir, state_dir};
+use crate::system::{config_dir, make_private_dir, private_file, state_dir};
 use anyhow::{Context, Result};
-use std::fs::{DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use yon_wire::proof::HostKey;
 
@@ -39,7 +37,7 @@ pub fn check_host(file: &Path, name: &str, key: &HostKey) -> Result<Known> {
 
 pub fn remember_host(file: &Path, name: &str, key: &HostKey) -> Result<()> {
     make_dir(file)?;
-    let mut out = OpenOptions::new().append(true).create(true).mode(0o600).open(file).with_context(|| file.display().to_string())?;
+    let mut out = private_file().append(true).create(true).open(file).with_context(|| file.display().to_string())?;
     // A file edited by hand may lack its last line break.
     let gap = if read(file)?.is_empty() || read(file)?.ends_with('\n') { "" } else { "\n" };
     out.write_all(format!("{gap}{name} {}\n", key.to_openssh()).as_bytes())?;
@@ -77,7 +75,7 @@ fn read(file: &Path) -> Result<String> {
 
 fn make_dir(file: &Path) -> Result<()> {
     let dir = file.parent().unwrap_or(file);
-    DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| dir.display().to_string())
+    make_private_dir(dir).with_context(|| dir.display().to_string())
 }
 
 #[cfg(test)]

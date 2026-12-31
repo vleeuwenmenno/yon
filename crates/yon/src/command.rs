@@ -5,6 +5,7 @@ use crate::forward::Forward;
 use crate::log::Log;
 use crate::stats::{Kind, Offer, Stats, Traffic, summary};
 use crate::style::{self, Ink, Pen};
+use crate::system;
 use crate::target::Target;
 use crate::terminal::{self, Prompt};
 use crate::ui::say_goodbye;
@@ -12,7 +13,6 @@ use anyhow::{Context, Result, bail, ensure};
 use std::io::{IsTerminal, Read, Write};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use yon_wire::message::{MAX_WAITING_INPUT, Open, Positions, ToClient, ToServer};
 
@@ -69,9 +69,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     let is_typed = std::io::stdin().is_terminal();
     let (out, mut written) = write_output();
     let mut job = Job { link: None, log: Log::default(), input_ended: false, got: Positions::default(), written: Positions::default(), out, exit: None };
-    let mut interrupted = signal(SignalKind::interrupt())?;
-    let mut terminated = signal(SignalKind::terminate())?;
-    let mut hung_up = signal(SignalKind::hangup())?;
+    let mut interrupted = system::interrupted()?;
+    let mut terminated = system::terminated()?;
+    let mut hung_up = system::hung_up()?;
     let mut tick = tokio::time::interval(TICK);
     let mut turn = tokio::time::interval(TURN);
     let mut spinner = Spinner { may_turn: std::io::stderr().is_terminal(), is_shown: false, started };
@@ -300,9 +300,10 @@ async fn next(input: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
 fn read_input() -> mpsc::Receiver<Vec<u8>> {
     let (send, receive) = mpsc::channel(2);
     std::thread::spawn(move || {
+        let is_typed = std::io::stdin().is_terminal();
         let mut buffer = vec![0; PIECE];
         while let Ok(read) = std::io::stdin().read(&mut buffer) {
-            if read == 0 || send.blocking_send(buffer[..read].to_vec()).is_err() {
+            if read == 0 || send.blocking_send(system::input(&buffer[..read], is_typed)).is_err() {
                 return;
             }
         }
@@ -316,12 +317,14 @@ fn write_output() -> (std::sync::mpsc::Sender<Piece>, mpsc::UnboundedReceiver<(b
     let (send, pieces) = std::sync::mpsc::channel::<Piece>();
     let (report, written) = mpsc::unbounded_channel();
     std::thread::spawn(move || {
+        let (is_out_shown, is_err_shown) = (std::io::stdout().is_terminal(), std::io::stderr().is_terminal());
+        let (mut held_out, mut held_err) = (Vec::new(), Vec::new());
         for Piece { err, bytes } in pieces {
             let done = if err {
-                std::io::stderr().write_all(&bytes)
+                system::write_out(&mut std::io::stderr(), is_err_shown, &mut held_err, &bytes)
             } else {
                 let mut out = std::io::stdout().lock();
-                out.write_all(&bytes).and_then(|()| out.flush())
+                system::write_out(&mut out, is_out_shown, &mut held_out, &bytes).and_then(|()| out.flush())
             };
             if done.is_err() || report.send((err, bytes.len() as u64)).is_err() {
                 return;

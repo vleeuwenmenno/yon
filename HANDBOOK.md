@@ -54,6 +54,8 @@ cargo audit                                            # known holes in librarie
 cd poc/out && ../feel.sh yon cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
 ```
 
+`tests/windows.py` runs on Windows only, in CI: `yon.exe` in a real console, with a server in WSL.
+
 CI runs everything except the simulated links and the fuzzing, and tries the packages on Debian, Ubuntu, Fedora and Arch.
 
 ## Releasing

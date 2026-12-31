@@ -33,7 +33,7 @@ yon keeps a copy of the screen on both ends and sends only the difference. If th
 
 ## Install
 
-Linux on the server; Linux or macOS on your side. Get a package for PC or ARM from the [releases](https://github.com/vleeuwenmenno/yon/releases), or make one with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
+Linux on the server; Linux, macOS or Windows on your side. Get a package for PC or ARM from the [releases](https://github.com/vleeuwenmenno/yon/releases), or make one with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
 
 ```sh
 sudo apt install ./yon_*.deb          # Debian 12, Ubuntu 24.04 or later
@@ -45,6 +45,12 @@ On a Mac, which gets the client only:
 
 ```sh
 brew install vleeuwenmenno/tap/yon
+```
+
+On Windows 10 or later, also the client only, in PowerShell. It installs for you alone, and updates if you run it again:
+
+```powershell
+irm https://raw.githubusercontent.com/vleeuwenmenno/yon/main/packaging/install.ps1 | iex
 ```
 
 On a server, set `listen` in `/etc/yon/yond.toml` to its VPN address, then:
@@ -87,7 +93,7 @@ A tunnel survives a change of network. If yond itself restarts, what was going t
 
 **`-A` has a risk, as with SSH:** while you are connected, root on that server can also ask your agent to sign. Use it only with servers you trust, and preferably with an agent that asks you each time.
 
-Settings are optional, in `~/.config/yon/config.toml`:
+Settings are optional, in `~/.config/yon/config.toml`, on Windows `%APPDATA%\yon\config.toml`:
 
 ```toml
 port = 4440                 # for every server

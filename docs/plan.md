@@ -34,7 +34,7 @@ Done when: from 266 ms away, `true` takes at most 0.7 s on a new connection and 
 
 **4b. Tunnels and the SSH agent.** `-L`, `-N` and `-A` are done: [results](research.md#tunnels).
 
-**5. Packages.** Debian, Fedora and Arch, for PCs and ARM, and a client for macOS, all made by [CI](../.github/workflows/ci.yml). Left: manual pages, a test of upgrading, SELinux, and Windows, whose terminal, keyboard and SSH agent need code of their own.
+**5. Packages.** Debian, Fedora and Arch, for PCs and ARM, and a client for macOS and Windows, all made by [CI](../.github/workflows/ci.yml). Left: manual pages, a test of upgrading, and SELinux. A server for Windows is not planned yet: accounts, logins and terminals all work differently there.
 Done when: each package installs, upgrades and is removed cleanly in a fresh virtual machine, with SELinux enforcing on Fedora.
 
 **6. Other people.** Two AI models have [reviewed](research.md#reviews) the code; people have not.

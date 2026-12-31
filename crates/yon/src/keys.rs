@@ -2,12 +2,12 @@
 
 use crate::files;
 use crate::style::{Ink, Pen};
+use crate::system;
 use crate::target::{Options, Target};
 use anyhow::{Context, Result, bail};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yon_wire::message::MAX_PROOFS;
@@ -216,7 +216,7 @@ pub fn list(mut options: Options, pen: Pen) -> Result<String> {
     let target = Target::find(options)?;
     let last = files::last_key(&target.known_as());
     let whose = if any { "for any host; name one to see its own".into() } else { format!("for {}@{}", target.user, target.name) };
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = system::home().display().to_string();
     let agent = target.agent.as_ref().map_or("none".into(), |a| a.display().to_string().replacen(&home, "~", usize::from(!home.is_empty())));
     let (title, agent) = (pen.paint(Ink::Title, "KEYS"), format!("SSH agent  {agent}"));
     Ok(format!("\n{title} {}\n{}\n\n{}\n", pen.paint(Ink::Strong, whose), pen.paint(Ink::Quiet, agent), Keys::find(&target, last.as_deref()).describe(pen)))
@@ -258,8 +258,7 @@ fn agent_sign(socket: &Path, key: &PublicKey, data: &[u8]) -> Result<Signature> 
 
 /// One question and its answer: a length, a number for the kind, and the contents.
 fn ask_agent(socket: &Path, kind: u8, contents: &[u8]) -> Result<Vec<u8>> {
-    let mut agent = UnixStream::connect(socket).with_context(|| socket.display().to_string())?;
-    agent.set_read_timeout(Some(AGENT_PATIENCE))?;
+    let mut agent = system::open_agent(socket, AGENT_PATIENCE).with_context(|| socket.display().to_string())?;
     let length = (contents.len() as u32 + 1).to_be_bytes();
     agent.write_all(&[&length, &[kind][..], contents].concat())?;
     let mut length = [0; 4];
@@ -330,10 +329,11 @@ mod tests {
         let mut locked = Keys::find(&target, Some(&prints[0])).next_batch().remove(0);
         assert!(locked.locked().is_some() && !locked.unlock("wrong") && locked.unlock("secret") && locked.locked().is_none());
 
+        let at = |n: usize| dir.join(n.to_string()).display().to_string();
         let text = Keys::find(&target, Some(&prints[3])).describe(Pen::plain());
         let lines: Vec<_> = text.lines().collect();
-        assert!(lines.len() == 10 && lines[0].ends_with("worked last time") && lines[1].contains(&prints[3]) && lines[1].contains("/3"), "{text}");
-        assert!(lines[9].contains(&prints[0]) && lines[9].contains("/0, asks for its passphrase"), "{text}");
+        assert!(lines.len() == 10 && lines[0].ends_with("worked last time") && lines[1].contains(&prints[3]) && lines[1].contains(&at(3)), "{text}");
+        assert!(lines[9].contains(&prints[0]) && lines[9].contains(&format!("{}, asks for its passphrase", at(0))), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

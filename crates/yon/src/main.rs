@@ -10,6 +10,7 @@ mod log;
 mod network;
 mod stats;
 mod style;
+mod system;
 mod target;
 mod terminal;
 mod ui;
@@ -56,7 +57,7 @@ Showing:
   -h, --help
   -V, --version
 
-HOST can be a name from ~/.ssh/config. Settings are in ~/.config/yon/config.toml.
+HOST can be a name from ~/.ssh/config. Settings are in SETTINGS.
 Inside a session, Enter ~ . leaves at once.
 Like ssh, yon ends with the status of COMMAND, or 255.";
 
@@ -69,6 +70,7 @@ enum Task {
 }
 
 fn main() {
+    system::prepare();
     let code = match run() {
         Ok(code) => code,
         Err(e) => {
@@ -122,7 +124,7 @@ fn task() -> Result<Task> {
             Short('A') => options.forward_agent = true,
             Short('t') => terminal = true,
             Short('n') => input = false,
-            Short('h') | Long("help") => return Ok(Task::Print(Pen::out().help(HELP))),
+            Short('h') | Long("help") => return Ok(Task::Print(Pen::out().help(&HELP.replace("SETTINGS", &target::config_path().display().to_string())))),
             Short('V') | Long("version") => return Ok(Task::Print(format!("{} {}", Pen::out().paint(Ink::Strong, "yon"), env!("CARGO_PKG_VERSION")))),
             Value(value) if host.is_none() => host = Some(value.string()?),
             // The rest is the command, with its own options.
@@ -137,7 +139,7 @@ fn task() -> Result<Task> {
     }
     match host.as_deref() {
         None if keys => Ok(Task::Keys(options)),
-        None => Ok(Task::Print(Pen::out().help(HELP))),
+        None => Ok(Task::Print(Pen::out().help(&HELP.replace("SETTINGS", &target::config_path().display().to_string())))),
         Some("stat") => Ok(Task::Stat(format)),
         Some(host) => {
             // The last @, because user names can contain one.

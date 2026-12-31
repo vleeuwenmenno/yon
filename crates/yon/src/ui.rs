@@ -5,13 +5,13 @@ use crate::forward::{Forward, Numbers};
 use crate::log::Log;
 use crate::stats::{Offer, Stats, Traffic, summary};
 use crate::style::Pen;
+use crate::system;
 use crate::target::Target;
-use crate::terminal::{self, Escape, RawMode};
+use crate::terminal::{self, Escape};
 use anyhow::{Result, bail};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 use yon_screen::{Counters, Note, Painter, Predictor, Receiver, Screen};
 use yon_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient, ToServer};
@@ -96,7 +96,7 @@ pub struct Options {
 
 pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i32> {
     let started = Instant::now();
-    let raw = RawMode::start()?;
+    let raw = terminal::raw_mode()?;
     let mut keyboard = terminal::keyboard();
     let mut early = Vec::new();
     let row = terminal::cursor_row(&mut keyboard, &mut early).await;
@@ -109,9 +109,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
 
     let mut ui = Ui::new(name, row, options.predict, started, tunnels);
     let offer = Offer::start();
-    let mut resized = signal(SignalKind::window_change())?;
-    let mut terminated = signal(SignalKind::terminate())?;
-    let mut hung_up = signal(SignalKind::hangup())?;
+    let mut resized = system::resized()?;
+    let mut terminated = system::terminated()?;
+    let mut hung_up = system::hung_up()?;
     let mut tick = tokio::time::interval(TICK);
     let (mut last_stall, mut pulse) = (Instant::now(), Pulse::new());
     let mut last_question = started;

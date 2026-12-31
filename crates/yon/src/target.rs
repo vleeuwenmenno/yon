@@ -1,5 +1,6 @@
 //! Where to connect: what `ssh` would do with the same name, plus our own settings.
 
+use crate::system::{self, config_dir, default_agent, home};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -64,10 +65,10 @@ impl Target {
             Some(answer) => Self::from_ssh(&options.host, &answer, ours.address.is_none())?,
             None => Self {
                 address: options.host.clone(),
-                user: std::env::var("USER").context("USER is not set")?,
+                user: system::user().context("cannot tell who you are; use USER@HOST")?,
                 key_files: ["id_ed25519", "id_ecdsa"].map(|f| home().join(".ssh").join(f)).into(),
                 only_these: false,
-                agent: std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from),
+                agent: agent_of_environment(),
                 forward_agent: false,
                 name: options.host.clone(),
                 port: DEFAULT_PORT,
@@ -96,7 +97,7 @@ impl Target {
             }
         }
         let agent = match one("identityagent") {
-            None | Some("SSH_AUTH_SOCK") => std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from),
+            None | Some("SSH_AUTH_SOCK") => agent_of_environment(),
             Some("none") => None,
             Some(path) => match path.strip_prefix('$') {
                 Some(variable) => std::env::var_os(variable.trim_matches(['{', '}'])).map(PathBuf::from),
@@ -153,24 +154,14 @@ fn read_config() -> Result<Config> {
     }
 }
 
-fn config_path() -> PathBuf {
+pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
-pub fn config_dir() -> PathBuf {
-    base_dir("XDG_CONFIG_HOME", ".config")
-}
-pub fn state_dir() -> PathBuf {
-    base_dir("XDG_STATE_HOME", ".local/state")
-}
-fn base_dir(variable: &str, default: &str) -> PathBuf {
-    let dir = std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute());
-    dir.unwrap_or_else(|| home().join(default)).join("yon")
-}
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+fn agent_of_environment() -> Option<PathBuf> {
+    std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from).or_else(default_agent)
 }
 fn expand(path: &str) -> PathBuf {
-    path.strip_prefix("~/").map_or_else(|| Path::new(path).into(), |rest| home().join(rest))
+    path.strip_prefix("~/").or(path.strip_prefix("~\\").filter(|_| cfg!(windows))).map_or_else(|| Path::new(path).into(), |rest| home().join(rest))
 }
 
 #[cfg(test)]

@@ -610,7 +610,8 @@ async fn dial(host: &str, port: u16, network: &mut watch::Receiver<u32>) -> Resu
                     result
                 });
             }
-            _ if addresses.len() == 1 => bail!("cannot connect to {address}"),
+            Ok((Err(e), _)) if addresses.len() == 1 => bail!("cannot connect to {address}: {e}"),
+            Err(e) if addresses.len() == 1 => bail!("cannot open a UDP socket: {e}"),
             _ => {}
         }
         next = Instant::now() + if tried + 1 < addresses.len() { NEXT_ADDRESS } else { NEXT_ATTEMPT };

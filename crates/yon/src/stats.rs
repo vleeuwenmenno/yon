@@ -4,19 +4,17 @@ use crate::connect::Link;
 use crate::dashboard;
 use crate::forward::Numbers;
 use crate::style::{Ink, Pen};
+use crate::system::{self, Listener};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, IsTerminal};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::net::UnixStream as Reader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
-use tokio::net::UnixListener;
 use tokio::sync::watch;
 
 /// `yon stat` looks once a second.
@@ -121,31 +119,16 @@ pub struct Offer {
     looked: Arc<Mutex<Option<Instant>>>,
 }
 
-fn dir() -> Option<PathBuf> {
-    // Only its owner can enter this directory, which protects the socket. On macOS that is what
-    // TMPDIR is for.
-    let name = if cfg!(target_os = "macos") { "TMPDIR" } else { "XDG_RUNTIME_DIR" };
-    std::env::var_os(name).map(|d| PathBuf::from(d).join("yon"))
-}
-
 impl Offer {
     /// `None` if there is no place for a socket. The session works without.
     pub fn start() -> Option<Self> {
-        let dir = dir()?;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
-        // It may have been there already, open to others.
-        let meta = std::fs::symlink_metadata(&dir).ok()?;
-        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
-            return None;
-        }
-        let path = dir.join(std::process::id().to_string());
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).ok()?;
+        let path = system::offers_dir()?.join(std::process::id().to_string());
+        let listener = Listener::bind(&path)?;
         let (numbers, newest) = watch::channel(String::new());
         let looked = Arc::new(Mutex::new(None));
         let looks = looked.clone();
         tokio::spawn(async move {
-            while let Ok((mut reader, _)) = listener.accept().await {
+            while let Ok(mut reader) = listener.accept().await {
                 *looks.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
                 let mut newest = newest.clone();
                 newest.mark_changed();
@@ -181,7 +164,7 @@ impl Drop for Offer {
 
 /// `yon stat`: every session of this user, live. In a file or pipe: once, as text.
 pub fn show(format: Format) -> Result<()> {
-    let dir = dir().context("there is no private directory for sockets: XDG_RUNTIME_DIR is not set")?;
+    let dir = system::offers_dir().context("there is no private directory for sockets: XDG_RUNTIME_DIR is not set")?;
     if format == Format::Json {
         loop {
             sample(&dir).iter().try_for_each(|(_, s)| serde_json::to_string(s).map(|line| println!("{line}")))?;
@@ -200,10 +183,10 @@ pub fn show(format: Format) -> Result<()> {
 pub fn sample(dir: &Path) -> Vec<(String, Stats)> {
     let mut sessions = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        match Reader::connect(entry.path()) {
+        match system::connect(&entry.path(), Duration::from_secs(2)) {
             Ok(socket) => {
                 let mut line = String::new();
-                if socket.set_read_timeout(Some(Duration::from_secs(2))).is_ok() && BufReader::new(socket).read_line(&mut line).is_ok() {
+                if BufReader::new(socket).read_line(&mut line).is_ok() {
                     sessions.extend(serde_json::from_str::<Stats>(&line).map(|s| (entry.file_name().to_string_lossy().into_owned(), s)));
                 }
             }
