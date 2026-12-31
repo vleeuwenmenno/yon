@@ -1,6 +1,7 @@
 //! Live numbers about running sessions, for `yon stat` and for scripts. Never any content.
 
 use crate::connect::Link;
+use crate::forward::Numbers;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -8,6 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream as Reader;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,9 +20,44 @@ use tokio::sync::watch;
 /// `yon stat` looks once a second.
 const WATCHED: Duration = Duration::from_secs(3);
 
+/// What a session is for.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Terminal,
+    Command,
+    Tunnels,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Command => "command",
+            Self::Tunnels => "tunnels only",
+        }
+    }
+}
+
+/// One port of `-L`. Bytes are contents, without headers.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct TunnelStats {
+    pub port: String,
+    pub to: String,
+    pub open: u64,
+    pub opened: u64,
+    pub sent: u64,
+    pub received: u64,
+    pub sent_per_second: f64,
+    pub received_per_second: f64,
+}
+
 /// One moment of one session. Bytes are IP bytes, with headers, unless noted.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[serde(default)]
 pub struct Stats {
+    pub kind: Kind,
     pub host: String,
     pub address: String,
     pub seconds: u64,
@@ -40,11 +77,15 @@ pub struct Stats {
     pub screens: u64,
     pub screen_bytes: u64,
     pub history_bytes: u64,
+    /// Of a command.
+    pub input_bytes: u64,
+    pub output_bytes: u64,
     /// Bytes that programs printed on the server. Only known while someone looks.
     pub printed: Option<u64>,
     /// Bytes that went through tunnels.
     pub tunnels_sent: u64,
     pub tunnels_received: u64,
+    pub tunnels: Vec<TunnelStats>,
     pub packets: u64,
     pub lost_packets: u64,
     pub packets_received: u64,
@@ -170,19 +211,30 @@ fn table(sessions: &[Stats]) -> String {
     let mut out =
         format!("{:<20}{:>12}{:>12}{:>12}{:>11}{:>8}{:>10}{:>10}\n", "server", "up/s", "down/s", "total", "round trip", "lost", "key shown", "waiting");
     for s in sessions {
+        let typing =
+            if s.kind == Kind::Terminal { format!("{:>7.0} ms{:>8.1} s", s.key_ms, s.waiting_ms as f64 / 1000.0) } else { format!("{:>20}", s.kind.name()) };
         let lost = 100.0 * s.lost_packets as f64 / s.packets.max(1) as f64;
         out += &format!(
-            "{:<20}{:>12}{:>12}{:>12}{:>8.0} ms{:>6.1} %{:>7.0} ms{:>8.1} s{}\n",
+            "{:<20}{:>12}{:>12}{:>12}{:>8.0} ms{:>6.1} %{typing}{}\n",
             s.host.chars().take(19).collect::<String>(),
             bytes(s.sent_per_second),
             bytes(s.received_per_second),
             bytes((s.sent + s.received) as f64),
             s.round_trip_ms,
             lost,
-            s.key_ms,
-            s.waiting_ms as f64 / 1000.0,
             if s.connected { "" } else { "  no connection" }
         );
+        for t in &s.tunnels {
+            out += &format!(
+                "{:<20}{:>12}{:>12}{:>12}   to {}, {} open\n",
+                format!("  port {}", t.port),
+                bytes(t.sent_per_second),
+                bytes(t.received_per_second),
+                bytes((t.sent + t.received) as f64),
+                t.to,
+                t.open
+            );
+        }
     }
     if sessions.is_empty() {
         out += "no sessions\n";
@@ -198,48 +250,41 @@ fn details(sessions: &[Stats]) -> String {
         let share = |part: u64, of: u64| 100.0 * part as f64 / of.max(1) as f64;
         let size = |n: u64| bytes(n as f64);
         let state = if s.connected { format!("connected for {}", time(s.connected_seconds)) } else { "NO CONNECTION, trying".into() };
-        out += &format!("\x1b[1m{}\x1b[0m  {}  {state}\n\n", s.host, s.address);
+        out += &format!("\x1b[1m{}\x1b[0m  {}  {}, {state}\n\n", s.host, s.address, s.kind.name());
         let mut line = |name: &str, text: String| out += &format!("  {name:<12}{text}\n");
-        line(
-            "session",
-            format!(
-                "{} old, first screen after {:.2} s, {} new connections since",
-                time(s.seconds),
-                s.first_screen_ms / 1000.0,
-                s.connections.saturating_sub(1)
-            ),
-        );
+        let is_terminal = s.kind == Kind::Terminal;
+        let first = if is_terminal { format!(" first screen after {:.2} s,", s.first_screen_ms / 1000.0) } else { String::new() };
+        line("session", format!("{} old,{first} {} new connections since", time(s.seconds), s.connections.saturating_sub(1)));
         line("round trip", format!("{:.0} ms now, {:.0} to {:.0} ms so far", s.round_trip_ms, s.round_trip_min_ms, s.round_trip_max_ms));
         line("packets", format!("{} sent, {} received, {} lost ({:.1} %)", s.packets, s.packets_received, s.lost_packets, share(s.lost_packets, s.packets)));
         let waiting = if s.waiting_ms > 0 { format!(", oldest waiting {:.1} s", s.waiting_ms as f64 / 1000.0) } else { String::new() };
-        line("typing", format!("keys shown after {:.0} ms, 95 % within {:.0} ms{waiting}", s.key_ms, s.key_p95_ms));
-        line("guesses", format!("{} shown ahead of the server, {} wrong", s.guessed, s.guessed_wrong));
+        if is_terminal {
+            line("typing", format!("keys shown after {:.0} ms, 95 % within {:.0} ms{waiting}", s.key_ms, s.key_p95_ms));
+            line("guesses", format!("{} shown ahead of the server, {} wrong", s.guessed, s.guessed_wrong));
+        }
         line("total", format!("{}, on average {}/s", size(total), bytes(total as f64 / s.seconds.max(1) as f64)));
-        let contents = s.screen_bytes + s.history_bytes + s.tunnels_received;
-        let tunnels = |n: u64| if s.tunnels_sent + s.tunnels_received > 0 { format!("{} tunnels, ", size(n)) } else { String::new() };
-        let rest = |total: u64, contents: u64| size(total.saturating_sub(contents));
-        line(
-            "  down",
-            format!(
-                "{:>9}   {} in {} screens, {} scrollback, {}{} packaging",
-                size(s.received),
-                size(s.screen_bytes),
-                s.screens,
-                size(s.history_bytes),
-                tunnels(s.tunnels_received),
-                rest(s.received, contents)
-            ),
-        );
-        line(
-            "  up",
-            format!(
-                "{:>9}   {} typed, {}{} packaging and confirmations",
-                size(s.sent),
-                size(s.typed),
-                tunnels(s.tunnels_sent),
-                rest(s.sent, s.typed + s.tunnels_sent)
-            ),
-        );
+        let (mut down, mut up) = (Vec::new(), Vec::new());
+        match s.kind {
+            Kind::Terminal => {
+                down.push(format!("{} in {} screens", size(s.screen_bytes), s.screens));
+                down.push(format!("{} scrollback", size(s.history_bytes)));
+                up.push(format!("{} typed", size(s.typed)));
+            }
+            Kind::Command => {
+                down.push(format!("{} output", size(s.output_bytes)));
+                up.push(format!("{} input", size(s.input_bytes)));
+            }
+            Kind::Tunnels => {}
+        }
+        if !s.tunnels.is_empty() {
+            down.push(format!("{} tunnels", size(s.tunnels_received)));
+            up.push(format!("{} tunnels", size(s.tunnels_sent)));
+        }
+        let contents = s.screen_bytes + s.history_bytes + s.output_bytes + s.tunnels_received;
+        down.push(format!("{} packaging", size(s.received.saturating_sub(contents))));
+        up.push(format!("{} packaging and confirmations", size(s.sent.saturating_sub(s.typed + s.input_bytes + s.tunnels_sent))));
+        line("  down", format!("{:>9}   {}", size(s.received), down.join(", ")));
+        line("  up", format!("{:>9}   {}", size(s.sent), up.join(", ")));
         match s.printed {
             Some(printed) if printed > total => line("programs", format!("printed {}; yon needed {:.1} % of that", size(printed), share(total, printed))),
             Some(printed) => line("programs", format!("printed {}", size(printed))),
@@ -249,13 +294,19 @@ fn details(sessions: &[Stats]) -> String {
             let most = history.iter().copied().max().unwrap_or(0);
             line(if name == "down" { "last minute" } else { "" }, format!("{name:<5}{:<60} {}/s now, {}/s at most", bars(history), bytes(now), size(most)));
         }
+        for (n, t) in s.tunnels.iter().enumerate() {
+            line(if n == 0 { "tunnels" } else { "" }, format!("port {} to {}: {} open now, {} so far", t.port, t.to, t.open, t.opened));
+            for (name, total, now) in [("down", t.received, t.received_per_second), ("up", t.sent, t.sent_per_second)] {
+                line("", format!("  {name:<5}{:>9}   {}/s now", size(total), bytes(now)));
+            }
+        }
         line("security", "TLS 1.3, X25519 with ML-KEM-768 (post-quantum)".into());
         out += "\n";
     }
     if sessions.is_empty() {
         out += "no sessions\n\n";
     }
-    out + "IP bytes. Packaging is headers, encryption, acknowledgements and the login. Ctrl-C leaves.\n"
+    out + "IP bytes. Packaging is headers, encryption, acknowledgements and the login. Tunnels are counted without. Ctrl-C leaves.\n"
 }
 
 /// A small chart, the highest value at full height.
@@ -323,8 +374,15 @@ pub struct Traffic {
     /// Bytes sent and received in each of the last 60 seconds.
     pub minute: VecDeque<(u64, u64)>,
     second: Option<(Instant, u64, u64)>,
+    /// What went through tunnels, and for each port the bytes sent and received.
+    pub tunnels: Arc<Numbers>,
+    ports: Vec<(Counter, Counter)>,
 }
 impl Traffic {
+    pub fn new(tunnels: Arc<Numbers>) -> Self {
+        Self { tunnels, ..Self::default() }
+    }
+
     pub fn count(&mut self, link: Option<&(u64, Link)>) {
         if let Some((_, link)) = link {
             let (stats, is_v6) = (link.connection.stats(), !link.connection.remote_address().ip().to_canonical().is_ipv4());
@@ -341,6 +399,11 @@ impl Traffic {
                 self.slowest = self.slowest.max(stats.path.rtt);
             }
         }
+        self.ports.resize_with(self.tunnels.ports.len(), Default::default);
+        for (port, (sent, received)) in self.tunnels.ports.iter().zip(&mut self.ports) {
+            sent.set(port.passed.sent.load(Ordering::Relaxed));
+            received.set(port.passed.received.load(Ordering::Relaxed));
+        }
         let (at, sent, received) = *self.second.get_or_insert_with(|| (Instant::now(), 0, 0));
         if at.elapsed() >= Duration::from_millis(990) {
             self.minute.push_back((self.sent.total - sent, self.received.total - received));
@@ -351,12 +414,53 @@ impl Traffic {
         }
         let since = self.marked.get_or_insert_with(Instant::now).elapsed();
         if since > Duration::from_millis(900) {
-            for counter in [&mut self.sent, &mut self.received] {
+            let ports = self.ports.iter_mut().flat_map(|(sent, received)| [sent, received]);
+            for counter in [&mut self.sent, &mut self.received].into_iter().chain(ports) {
                 counter.mark(since.as_secs_f64());
             }
             self.marked = Some(Instant::now());
         }
     }
+    /// What is known of any session. The caller fills in the rest.
+    pub fn stats(&self) -> Stats {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let tunnels = self.tunnels.ports.iter().zip(&self.ports).map(|(port, (sent, received))| TunnelStats {
+            port: port.name.clone(),
+            to: port.to.clone(),
+            open: port.open.load(Ordering::Relaxed),
+            opened: port.opened.load(Ordering::Relaxed),
+            sent: sent.total,
+            received: received.total,
+            sent_per_second: sent.rate,
+            received_per_second: received.rate,
+        });
+        let tunnels: Vec<_> = tunnels.collect();
+        Stats {
+            connections: self.connections,
+            sent: self.sent.total,
+            received: self.received.total,
+            sent_per_second: self.sent.rate,
+            received_per_second: self.received.rate,
+            sent_history: self.minute.iter().map(|(sent, _)| *sent).collect(),
+            received_history: self.minute.iter().map(|(_, received)| *received).collect(),
+            typed: self.typed,
+            screens: self.screens,
+            screen_bytes: self.screen,
+            history_bytes: self.history,
+            printed: self.printed,
+            tunnels_sent: tunnels.iter().map(|t| t.sent).sum(),
+            tunnels_received: tunnels.iter().map(|t| t.received).sum(),
+            tunnels,
+            packets: self.packets.total,
+            lost_packets: self.lost.total,
+            packets_received: self.packets_received.total,
+            round_trip_ms: ms(self.round_trip),
+            round_trip_min_ms: ms(self.fastest.unwrap_or_default()),
+            round_trip_max_ms: ms(self.slowest),
+            ..Stats::default()
+        }
+    }
+
     /// A new connection starts counting at zero.
     pub fn restart(&mut self) {
         for counter in [&mut self.sent, &mut self.received, &mut self.packets, &mut self.lost, &mut self.packets_received] {
@@ -377,5 +481,21 @@ mod tests {
         let text = details(&[stats]);
         assert!(text.contains("500 B in 0 screens, 0 B scrollback, 2.5 KB packaging"), "{text}");
         assert!(text.contains("yon needed 1.0 %"), "{text}");
+
+        // Tunnels alone: nothing about typing, and each port by itself.
+        let tunnel = TunnelStats {
+            port: "8081".into(),
+            to: "db:80".into(),
+            open: 2,
+            opened: 9,
+            received: 2_000_000,
+            received_per_second: 5e5,
+            ..TunnelStats::default()
+        };
+        let stats = Stats { kind: Kind::Tunnels, received: 2_100_000, tunnels_received: 2_000_000, tunnels: vec![tunnel], ..Stats::default() };
+        let text = details(std::slice::from_ref(&stats));
+        assert!(text.contains("2.0 MB tunnels, 100.0 KB packaging") && !text.contains("typing"), "{text}");
+        assert!(text.contains("port 8081 to db:80: 2 open now, 9 so far") && text.contains("2.0 MB   500.0 KB/s now"), "{text}");
+        assert!(table(&[stats]).contains("to db:80, 2 open"));
     }
 }

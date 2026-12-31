@@ -3,7 +3,7 @@
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::forward::Forward;
 use crate::log::Log;
-use crate::stats::{Traffic, bytes};
+use crate::stats::{Kind, Offer, Stats, Traffic, bytes};
 use crate::target::Target;
 use crate::terminal::Prompt;
 use crate::ui::say_goodbye;
@@ -68,7 +68,10 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     let mut terminated = signal(SignalKind::terminate())?;
     let mut hung_up = signal(SignalKind::hangup())?;
     let mut tick = tokio::time::interval(TICK);
-    let mut traffic = Traffic::default();
+    let mut traffic = Traffic::new(numbers.clone());
+    let kind = if options.only_tunnels { Kind::Tunnels } else { Kind::Command };
+    let offer = Offer::start();
+    let mut connected_at = None;
     let mut waiting = Some((format!("connecting to {name}"), Instant::now()));
     let (mut last_stall, mut pulse) = (Instant::now(), Pulse::new());
 
@@ -82,6 +85,8 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                 Some(Event::Status(status)) => waiting = Some((status, Instant::now())),
                 Some(Event::Ready) => {
                     waiting = None;
+                    traffic.connections += 1;
+                    connected_at = Some(Instant::now());
                     tunnels.drain(..).for_each(|line| remark(&line));
                     job.log.ready();
                     job.send_input();
@@ -154,6 +159,19 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
             _ = hung_up.recv() => break Ok(129),
             _ = tick.tick() => {
                 traffic.count(job.link.as_ref());
+                if let Some(offer) = &offer {
+                    offer.update(&Stats {
+                        kind,
+                        host: name.clone(),
+                        address: job.link.as_ref().map_or(String::new(), |(_, link)| link.connection.remote_address().to_string()),
+                        seconds: started.elapsed().as_secs(),
+                        connected: job.link.is_some(),
+                        connected_seconds: connected_at.filter(|_| job.link.is_some()).map_or(0, |at| at.elapsed().as_secs()),
+                        input_bytes: job.log.end(),
+                        output_bytes: job.got.out + job.got.err,
+                        ..traffic.stats()
+                    });
+                }
                 if waiting.as_ref().is_some_and(|(_, since)| since.elapsed() > TELL_AFTER) && std::io::stderr().is_terminal()
                     && let Some((status, _)) = waiting.take()
                 {
@@ -169,6 +187,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
         }
     };
     traffic.count(job.link.as_ref());
+    drop(offer);
     events.close(); // or a new connection would replace the one we close
     say_goodbye(connector, job.link.as_ref().map(|(_, l)| l), job.exit.is_some()).await;
     if options.summary {

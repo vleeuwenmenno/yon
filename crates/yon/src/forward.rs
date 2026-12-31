@@ -8,7 +8,7 @@ use std::io::{Error, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{mpsc, watch};
@@ -28,14 +28,28 @@ const FAILURE: u8 = 5;
 /// What the user sees of all tunnels.
 #[derive(Default)]
 pub struct Numbers {
-    pub passed: Passed,
+    /// One for each `-L`.
+    pub ports: Vec<Port>,
     /// Tunnels that the server has not answered yet.
     pub waiting: AtomicUsize,
+}
+
+/// A port here that leads somewhere, and what went through it.
+#[derive(Default)]
+pub struct Port {
+    /// As the user gave it: with an address if there was one.
+    pub name: String,
+    pub to: String,
+    pub passed: Passed,
+    /// Connections through it at the moment, and all there have been.
+    pub open: AtomicU64,
+    pub opened: AtomicU64,
 }
 
 /// One `-L`.
 #[derive(Debug, PartialEq, Eq)]
 struct Rule {
+    name: String,
     listen: Vec<SocketAddr>,
     to: Tunnel,
 }
@@ -43,7 +57,7 @@ struct Rule {
 /// What to pass on. The ports are open from the start, so that a port in use is an error at once.
 #[derive(Default)]
 pub struct Forward {
-    listeners: Vec<(std::net::TcpListener, Tunnel)>,
+    listeners: Vec<(std::net::TcpListener, usize, Tunnel)>,
     /// The agent to lend.
     pub agent: Option<PathBuf>,
     pub numbers: Arc<Numbers>,
@@ -51,35 +65,37 @@ pub struct Forward {
 
 impl Forward {
     pub fn open(target: &Target, rules: &[String]) -> Result<Self> {
-        let mut listeners = Vec::new();
+        let (mut listeners, mut ports) = (Vec::new(), Vec::new());
         for text in rules {
             let rule = Rule::parse(text).with_context(|| format!("-L {text}"))?;
             for (n, address) in rule.listen.iter().enumerate() {
                 match std::net::TcpListener::bind(address).and_then(|l| l.set_nonblocking(true).map(|()| l)) {
-                    Ok(listener) => listeners.push((listener, rule.to.clone())),
+                    Ok(listener) => listeners.push((listener, ports.len(), rule.to.clone())),
                     // The second is the same place in IPv6, which not every machine has.
                     Err(e) if n > 0 && e.kind() != ErrorKind::AddrInUse => {}
                     Err(e) => return Err(e).with_context(|| format!("cannot listen on {address}")),
                 }
             }
+            ports.push(Port { to: format!("{}:{}", rule.to.host, rule.to.port), name: rule.name, ..Port::default() });
         }
         let agent = target.agent.clone().filter(|_| target.forward_agent);
         ensure!(agent.is_some() || !target.forward_agent, "there is no SSH agent here to forward: SSH_AUTH_SOCK is not set");
-        Ok(Self { listeners, agent, numbers: Arc::default() })
+        Ok(Self { listeners, agent, numbers: Arc::new(Numbers { ports, ..Numbers::default() }) })
     }
 
     /// Lines that tell where the tunnels are.
     pub fn describe(&self) -> Vec<String> {
-        let line = |(listener, to): &(std::net::TcpListener, Tunnel)| Some(format!("{} leads to {}:{}", listener.local_addr().ok()?, to.host, to.port));
+        let line =
+            |(listener, _, to): &(std::net::TcpListener, usize, Tunnel)| Some(format!("{} leads to {}:{}", listener.local_addr().ok()?, to.host, to.port));
         self.listeners.iter().filter_map(line).collect()
     }
 
     /// Serves the ports, over whatever connection there is at the moment, until dropped.
     pub fn start(&mut self, connection: &watch::Sender<Option<Connection>>, events: &mpsc::Sender<Event>) -> Result<JoinSet<()>> {
         let mut tasks = JoinSet::new();
-        for (listener, to) in self.listeners.drain(..) {
+        for (listener, port, to) in self.listeners.drain(..) {
             let listener = TcpListener::from_std(listener)?;
-            tasks.spawn(listen(listener, to, connection.subscribe(), self.numbers.clone(), events.clone()));
+            tasks.spawn(listen(listener, port, to, connection.subscribe(), self.numbers.clone(), events.clone()));
         }
         Ok(tasks)
     }
@@ -103,7 +119,8 @@ impl Rule {
             Some("" | "*") => vec![Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()],
             Some(ip) => vec![ip.parse().with_context(|| format!("{ip:?} is not an address of this machine"))?],
         };
-        Ok(Self { listen: ips.into_iter().map(|ip| (ip, port).into()).collect(), to: Tunnel { host: host.into(), port: host_port } })
+        let name = address.map_or(port.to_string(), |a| format!("{a}:{port}"));
+        Ok(Self { name, listen: ips.into_iter().map(|ip| (ip, port).into()).collect(), to: Tunnel { host: host.into(), port: host_port } })
     }
 }
 
@@ -125,7 +142,14 @@ fn split(text: &str) -> Vec<&str> {
     parts
 }
 
-async fn listen(listener: TcpListener, to: Tunnel, connection: watch::Receiver<Option<Connection>>, numbers: Arc<Numbers>, events: mpsc::Sender<Event>) {
+async fn listen(
+    listener: TcpListener,
+    port: usize,
+    to: Tunnel,
+    connection: watch::Receiver<Option<Connection>>,
+    numbers: Arc<Numbers>,
+    events: mpsc::Sender<Event>,
+) {
     let mut tunnels = JoinSet::new();
     loop {
         let Ok((socket, _)) = listener.accept().await else {
@@ -133,7 +157,21 @@ async fn listen(listener: TcpListener, to: Tunnel, connection: watch::Receiver<O
             continue;
         };
         while tunnels.try_join_next().is_some() {}
-        tunnels.spawn(tunnel(socket, to.clone(), connection.clone(), numbers.clone(), events.clone()));
+        tunnels.spawn(tunnel(socket, port, to.clone(), connection.clone(), numbers.clone(), events.clone()));
+    }
+}
+
+/// Counts a connection, until dropped.
+struct Open<'a>(&'a AtomicU64);
+impl<'a> Open<'a> {
+    fn new(count: &'a AtomicU64) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -151,8 +189,18 @@ impl Drop for Waiting {
     }
 }
 
-async fn tunnel(mut socket: TcpStream, to: Tunnel, mut connection: watch::Receiver<Option<Connection>>, numbers: Arc<Numbers>, events: mpsc::Sender<Event>) {
+async fn tunnel(
+    mut socket: TcpStream,
+    port: usize,
+    to: Tunnel,
+    mut connection: watch::Receiver<Option<Connection>>,
+    numbers: Arc<Numbers>,
+    events: mpsc::Sender<Event>,
+) {
     let _ = socket.set_nodelay(true);
+    let port = &numbers.ports[port];
+    let _open = Open::new(&port.open);
+    port.opened.fetch_add(1, Ordering::Relaxed);
     let mut refusal = None;
     let result = async {
         let connection = tokio::time::timeout(COMING_BACK, connection.wait_for(Option::is_some)).await?.ok().and_then(|c| c.clone());
@@ -160,7 +208,7 @@ async fn tunnel(mut socket: TcpStream, to: Tunnel, mut connection: watch::Receiv
         let waiting = Waiting::new(&numbers);
         message::send(&mut send, &to).await?;
         // What the program says goes along at once, which saves a round trip.
-        join(&mut socket, (send, receive), &numbers.passed, async |receive| {
+        join(&mut socket, (send, receive), &port.passed, async |receive| {
             let answer: TunnelAnswer = message::receive(receive, MAX_TUNNEL).await?;
             drop(waiting);
             answer.map_err(|why| Error::other(refusal.insert(why).clone()))

@@ -2026,7 +2026,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "yon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "yon-local"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "rustix",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "yon-screen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "flate2",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "yon-session"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "rustix",
@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "yon-wire"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "postcard",
@@ -2096,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "yond"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "yond-login"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",

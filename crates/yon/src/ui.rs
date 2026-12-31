@@ -57,7 +57,6 @@ struct Ui {
     /// The server said that it restarts.
     restarts: bool,
     notice: Option<(String, Instant)>,
-    tunnels: Arc<Numbers>,
     traffic: Traffic,
     started: Instant,
     first_screen: Option<Duration>,
@@ -145,7 +144,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     }
                 }
                 // A program that does not read may leave keys waiting; that is no reason to reconnect.
-                let silence = pulse.silence(ui.link.as_ref().map(|(_, l)| l), ui.waiting() > Duration::ZERO || ui.tunnels.waiting.load(Ordering::Relaxed) > 0);
+                let silence = pulse.silence(ui.link.as_ref().map(|(_, l)| l), ui.waiting() > Duration::ZERO || ui.traffic.tunnels.waiting.load(Ordering::Relaxed) > 0);
                 if ui.link.is_some() && ui.status.is_none() && silence > STALLED_AFTER && last_stall.elapsed() > STALLED_AGAIN {
                     last_stall = now;
                     stall.send_modify(|n| *n += 1);
@@ -216,8 +215,7 @@ impl Ui {
             down: None,
             restarts: false,
             notice: None,
-            tunnels,
-            traffic: Traffic::default(),
+            traffic: Traffic::new(tunnels),
             started,
             first_screen: None,
             connected_at: None,
@@ -450,39 +448,19 @@ impl Ui {
         delays.sort_unstable();
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let delay = |part: usize| delays.get(delays.len() * part / 100).map_or(0.0, |d| ms(*d));
-        let traffic = &self.traffic;
         Stats {
             host: self.name.clone(),
             address: self.link.as_ref().map_or(String::new(), |(_, link)| link.connection.remote_address().to_string()),
             seconds: self.started.elapsed().as_secs(),
             first_screen_ms: self.first_screen.map_or(0.0, ms),
-            connections: traffic.connections,
             connected_seconds: self.connected_at.filter(|_| self.link.is_some()).map_or(0, |at| at.elapsed().as_secs()),
-            sent: traffic.sent.total,
-            received: traffic.received.total,
-            sent_per_second: traffic.sent.rate,
-            received_per_second: traffic.received.rate,
-            sent_history: traffic.minute.iter().map(|(sent, _)| *sent).collect(),
-            received_history: traffic.minute.iter().map(|(_, received)| *received).collect(),
-            typed: traffic.typed,
-            screens: traffic.screens,
-            screen_bytes: traffic.screen,
-            history_bytes: traffic.history,
-            printed: traffic.printed,
-            tunnels_sent: self.tunnels.passed.sent.load(Ordering::Relaxed),
-            tunnels_received: self.tunnels.passed.received.load(Ordering::Relaxed),
-            packets: traffic.packets.total,
-            lost_packets: traffic.lost.total,
-            packets_received: traffic.packets_received.total,
-            round_trip_ms: ms(traffic.round_trip),
-            round_trip_min_ms: ms(traffic.fastest.unwrap_or_default()),
-            round_trip_max_ms: ms(traffic.slowest),
             key_ms: delay(50),
             key_p95_ms: delay(95),
             waiting_ms: self.waiting().as_millis() as u64,
             guessed: counters.guessed - self.early_guesses.guessed,
             guessed_wrong: counters.wrong - self.early_guesses.wrong,
             connected: self.link.is_some(),
+            ..self.traffic.stats()
         }
     }
 

@@ -66,7 +66,7 @@ yon -t myserver htop               # one command that needs a terminal
 yon -L 8080:localhost:80 myserver  # port 8080 here leads to port 80 there; also with a command
 yon -N -L 8080:db:5432 myserver    # only the tunnel, until Ctrl-C
 yon -A myserver                    # programs there can sign with the SSH agent you have here
-yon stat                           # live bandwidth and latency of running sessions; -v shows much more
+yon stat                           # live bandwidth and latency of sessions, commands and tunnels; -v shows much more
 yon --keys myserver                # which of your keys it will try, and in what order
 ```
 
