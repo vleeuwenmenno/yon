@@ -151,6 +151,30 @@ fn tool(program: &str, arguments: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Gives something and all in it to the administrators as a group. It may belong to the one who
+/// runs this, and an owner can always change who may write to it. So any program of that user could,
+/// without being asked to act as administrator.
+fn own(path: &Path) -> Result<()> {
+    tool("icacls.exe", &[&path.display().to_string(), "/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"])
+}
+
+/// Lets a key in with all rights of an administrator.
+pub fn allow_administrator(key: &str) -> Result<()> {
+    let key: ssh_key::PublicKey = key.parse().context("that is not a public key in the form of OpenSSH")?;
+    let file = administrator_keys();
+    ensure!(system_dir().join("yond.toml").exists(), "install the service first");
+    let mut text = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.context("run this in a window that was started as administrator")?,
+    };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text += &format!("{}\n", key.to_openssh()?);
+    std::fs::write(&file, text).context("run this in a window that was started as administrator")?;
+    own(&file)
+}
+
 /// Installs both services, or updates them. Settings and keys that are there stay.
 pub fn install(listen: &[SocketAddr]) -> Result<()> {
     let from = std::env::current_exe()?.parent().context("where is this program?")?.to_owned();
@@ -159,8 +183,9 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
         .context("run this in a window that was started as administrator")?;
     let dir = system_dir();
     let settings = Settings::file();
-    // Every user can make directories in there, so one that is there already may be a trap.
-    if dir.exists() {
+    // Every user can make directories in there, so one that is there before us may be a trap.
+    let is_update = manager.open_service(NETWORK, ServiceAccess::QUERY_STATUS).is_ok();
+    if dir.exists() && !is_update {
         check_owner(&dir, &Sid("S-1-5-18".into())).context("not trusting what is there; remove it, and install again")?;
     }
     ensure!(!listen.is_empty() || settings.exists(), "say where to listen with --listen");
@@ -179,6 +204,7 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
             std::fs::copy(from.join(name), &place).with_context(|| format!("cannot copy {name}"))?;
         }
     }
+    own(&programs)?;
     let service = |name: &str, shown: &str, account: Option<&str>, arguments: &[&str], needs: &[&str]| -> Result<()> {
         let info = ServiceInfo {
             name: name.into(),
@@ -204,6 +230,7 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
 
     // First nobody but the system and the administrators, and then what the network service needs.
     std::fs::create_dir_all(&dir)?;
+    own(&dir)?;
     let text = |path: &Path| path.display().to_string();
     tool("icacls.exe", &[&text(&dir), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", &format!("{NETWORK_ACCOUNT}:RX")])?;
     for name in ["log", "sessions"] {
@@ -220,6 +247,7 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
     for file in [&settings, &dir.join("host_key"), &dir.join("host_key.pub")] {
         tool("icacls.exe", &[&text(file), "/grant:r", &format!("{NETWORK_ACCOUNT}:R")])?;
     }
+    own(&dir)?; // and what was made since
     let rule = "name=yon server";
     let _ = tool("netsh.exe", &["advfirewall", "firewall", "delete", "rule", rule]);
     for address in Settings::read(&settings)?.addresses()? {

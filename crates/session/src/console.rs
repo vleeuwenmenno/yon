@@ -132,6 +132,9 @@ impl Pty {
             return Err(Error::from_raw_os_error(failed));
         }
         let console = PseudoConsole(console);
+        // Programs inherit whether Ctrl-C is ignored, and whoever started us may have done so.
+        // SAFETY: without a function of ours, this only says not to ignore it.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
         let command = quoted(&account.shell.to_string_lossy(), &arguments(account, run));
         let (process, leader) = spawn(account, &command, &console)?;
         drop((keys_out, screen_in));

@@ -86,6 +86,7 @@ fn other_task() -> Option<Result<()>> {
     match arguments.first()?.as_str() {
         "--service" => Some(service::run()),
         "--uninstall" => Some(service::uninstall()),
+        "--allow-administrator" => Some(service::allow_administrator(&arguments[1..].join(" "))),
         "--install" => Some(arguments[1..].iter().map(|a| yon_local::address(a, 444)).collect::<Result<Vec<_>>>().and_then(|listen| service::install(&listen))),
         _ => None,
     }

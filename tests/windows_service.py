@@ -56,6 +56,7 @@ for user, keys in [("alice", public), ("dana", public + "\n" + other_public)]:
     os.makedirs(rf"C:\Users\{user}\.ssh", exist_ok=True)
     with open(rf"C:\Users\{user}\.ssh\authorized_keys", "w") as f:
         f.write(keys + "\n")
+    tool("icacls", rf"C:\Users\{user}\.ssh", "/setowner", user, "/T")  # as if they had made it
 tool("net", "user", "newcomer", PASSWORD, "/add")  # has never signed in
 
 done = tool(yond, "--install", "--listen", HOST)
@@ -98,8 +99,11 @@ check("with her own registry", said("alice", "New-Item HKCU:\\Software\\yontest 
 check("and no administrator", said("alice", ADMIN) == "False", said("alice", ADMIN))
 check("dana's own file gives ordinary rights", said("dana", ADMIN) == "False", said("dana", ADMIN))
 check("so she cannot change the system", "denied" in said("dana", "New-Item C:\\Windows\\yontest.txt").lower())
-with open(os.path.join(data, "administrators_authorized_keys"), "w") as f:
-    f.write(strong_public + "\n")
+done = tool(yond, "--allow-administrator", strong_public)
+check("allowing a key for administrators", done.returncode == 0, str(done))
+for place in [data, os.path.join(data, "administrators_authorized_keys"), os.path.join(data, "yond.toml"), r"C:\Program Files\yon", r"C:\Program Files\yon\yond-login.exe"]:
+    owner = powershell(f"(Get-Acl '{place}').GetOwner([Security.Principal.SecurityIdentifier]).Value").stdout.strip()
+    check(f"{place} belongs to the administrators", owner == "S-1-5-32-544", owner)
 check("the file for administrators gives all rights", said("dana", ADMIN, key=strong) == "True", said("dana", ADMIN, key=strong))
 check("but only to administrators", "none of your keys" in said("alice", "whoami", key=strong))
 check("a key of someone else", "none of your keys" in said("alice", "whoami", key=other))

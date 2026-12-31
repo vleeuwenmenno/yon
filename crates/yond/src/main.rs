@@ -47,11 +47,14 @@ The yon server.
 
 usage: yond --install --listen ADDRESS[:PORT]...
        yond --uninstall
+       yond --allow-administrator KEY
        yond --user --listen ADDRESS[:PORT]... [--authorized-keys FILE]...
 
   --install                 make it a service of this machine, for all its accounts, or update
                             that. Run it as administrator
   --uninstall               remove the service, but not its settings and keys
+  --allow-administrator KEY let this public key in with all rights of an administrator. A key in a
+                            user's own folder gives ordinary rights, also to administrators
   --user                    serve only the account that starts it, until it is stopped
   --listen ADDRESS[:PORT]   where to listen; the port is 444 for the service, or else 4440. Name
                             both the IPv4 and IPv6 address if this machine has both
@@ -154,6 +157,11 @@ fn task() -> Result<Task> {
             Long("service") => return Ok(Task::Service),
             #[cfg(windows)]
             Long("install") => install = true,
+            #[cfg(windows)]
+            Long("allow-administrator") => {
+                let key = parser.value()?.string()?;
+                return Ok(Task::Print(system::installer(&["--allow-administrator".into(), key], "This key now gives all rights of an administrator.")?));
+            }
             #[cfg(windows)]
             Long("uninstall") => {
                 return Ok(Task::Print(system::installer(&["--uninstall".into()], "The yon server is removed. Its settings and keys are still there.")?));

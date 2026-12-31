@@ -68,7 +68,7 @@ yond --install --listen 10.0.0.7
 
 This makes a service that starts with Windows, for all accounts that have signed in there before, and opens UDP port 444 for that address only. Keys go where Windows' own SSH server has them, `.ssh\authorized_keys` in the user's folder, one per line. Sessions get PowerShell.
 
-If you are an administrator, those keys give you ordinary rights, as in a window that you open normally. A key in `C:\ProgramData\yon\administrators_authorized_keys` gives all rights. Otherwise any program you run could add a key and make itself administrator.
+If you are an administrator, those keys give you ordinary rights, as in a window that you open normally. For all rights, run `yond --allow-administrator "ssh-ed25519 AAAA…"` as administrator. This is not possible from your own folder, because then any program you run could add a key and make itself administrator.
 
 `yond --install` again updates it, and `yond --uninstall` removes it. Settings are in `C:\ProgramData\yon\yond.toml`, and logs in `log` next to it.
 

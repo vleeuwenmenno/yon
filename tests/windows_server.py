@@ -158,15 +158,25 @@ check("a session survives a restart of the server", w.wait(r"^still-here *$", 30
 w.type("exit 5\r")
 check("the status of the shell", w.ended() == 5, str(w.process.exitstatus))
 
-leaving = Window(*options, "-i", mine, HOST)
-leaving.wait(r"^PS .*> *$")
-leaving.type("ping -t 127.0.0.2\r")
-leaving.wait("127.0.0.2")
-leaving.type("\r~.")
-leaving.ended()
-time.sleep(3)
-pings = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PING.EXE"], capture_output=True, text=True).stdout
-check("leaving ends what runs there", sessions() == 0 and "PING.EXE" not in pings, f"{sessions()} {pings}")
+
+
+def pings():
+    return subprocess.run(["tasklist", "/FI", "IMAGENAME eq PING.EXE"], capture_output=True, text=True).stdout.count("PING.EXE")
+
+
+# Several times, because it depends on what ends first. Windows gives programs some seconds to end.
+for n in range(6):
+    leaving = Window(*options, "-i", mine, HOST)
+    leaving.wait(r"^PS .*> *$")
+    leaving.type("ping -t 127.0.0.2\r")
+    leaving.wait("127.0.0.2")
+    leaving.type("\r~.")
+    leaving.ended()
+    start = time.time()
+    while (sessions() or pings()) and time.time() - start < 20:
+        time.sleep(0.2)
+    check(f"leaving ends what runs there, after {time.time() - start:.1f} s", not sessions() and not pings(), f"{sessions()} {pings()}")
+    subprocess.run(["taskkill", "/F", "/IM", "PING.EXE"], capture_output=True)
 
 data = os.urandom(5_000_000)
 
@@ -199,5 +209,8 @@ command = f"$env:SSH_AUTH_SOCK; & '{ssh_add}' -l; & '{ssh_add}' -D"
 done = run("-A", "-n", HOST, command)
 check("lending an SSH agent", b"yon-agent" in done.stdout and b"other" in done.stdout, str(done))
 check("but not for removing keys", b"other" in subprocess.run([ssh_add, "-l"], capture_output=True).stdout)
+time.sleep(2)  # to hear that the last ones left
+check("only the tunnel is left, whose client was killed and could come back", sessions() == 1, str(sessions()))
+subprocess.run(["taskkill", "/F", "/IM", "yon-session.exe"], capture_output=True)
 server.kill()
 sys.exit(failed)
