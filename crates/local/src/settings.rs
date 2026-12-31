@@ -70,7 +70,12 @@ impl Default for Settings {
 
 impl Settings {
     /// Where the system service keeps them.
-    pub const FILE: &str = "/etc/yon/yond.toml";
+    pub fn file() -> std::path::PathBuf {
+        #[cfg(unix)]
+        return "/etc/yon/yond.toml".into();
+        #[cfg(windows)]
+        return crate::system_dir().join("yond.toml");
+    }
 
     /// Reads and checks them.
     pub fn read(file: &Path) -> Result<Self> {

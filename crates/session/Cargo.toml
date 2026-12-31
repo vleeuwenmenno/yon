@@ -13,7 +13,7 @@ name = "yon_session"
 name = "yon-session"
 path = "src/main.rs"
 
-# As in the workspace, except that src/pty.rs may be unsafe.
+# As in the workspace, except that src/pty.rs and, for Windows, src/console.rs may be unsafe.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
@@ -24,9 +24,15 @@ all = { level = "warn", priority = -1 }
 yon-local = { path = "../local" }
 yon-screen = { path = "../screen" }
 yon-wire = { path = "../wire", default-features = false }
-rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }
 getrandom = { version = "0.3", features = ["std"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }

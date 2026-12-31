@@ -2366,6 +2366,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2398,6 +2404,17 @@ name = "windows-link"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags",
+ "widestring",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "windows-sys"
@@ -2519,7 +2536,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "yon"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2539,18 +2556,22 @@ dependencies = [
 
 [[package]]
 name = "yon-local"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
+ "getrandom 0.3.4",
+ "hmac",
  "rustix",
  "serde",
+ "sha2",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "yon-wire",
 ]
 
 [[package]]
 name = "yon-screen"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "alacritty_terminal",
  "flate2",
@@ -2562,11 +2583,13 @@ dependencies = [
 
 [[package]]
 name = "yon-session"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
+ "crossterm_winapi",
  "getrandom 0.3.4",
  "rustix",
  "tokio",
+ "windows-sys 0.61.2",
  "yon-local",
  "yon-screen",
  "yon-wire",
@@ -2574,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "yon-wire"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aws-lc-rs",
  "postcard",
@@ -2591,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "yond"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2601,6 +2624,7 @@ dependencies = [
  "rustls",
  "ssh-key",
  "tokio",
+ "windows-service",
  "yon-local",
  "yon-screen",
  "yon-wire",
@@ -2608,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "yond-login"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",
@@ -2616,6 +2640,8 @@ dependencies = [
  "libc",
  "nix",
  "ssh-key",
+ "windows-service",
+ "windows-sys 0.61.2",
  "yon-local",
  "yon-wire",
 ]

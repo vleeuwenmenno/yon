@@ -1,12 +1,14 @@
 //! Which keys may log in: OpenSSH's `authorized_keys` files, read strictly.
 
+#[cfg(windows)]
+use crate::system::{Sid as Uid, check_owner};
 use crate::system::{local_time, universal_time};
+#[cfg(unix)]
 use nix::unistd::Uid;
 use ssh_key::{HashAlg, PublicKey};
-use std::fs::{Metadata, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Error, Read, Result};
 use std::net::IpAddr;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use yon_local::{Ports, log};
@@ -30,7 +32,7 @@ pub struct Allowed {
 
 /// What this key may do according to the first of the files that lets it in. Call it with the
 /// rights of the account: a file it cannot read does not count.
-pub fn find(key: &PublicKey, files: &[PathBuf], home: &Path, owner: Uid, client: IpAddr) -> Option<Allowed> {
+pub fn find(key: &PublicKey, files: &[PathBuf], home: &Path, owner: &Uid, client: IpAddr) -> Option<Allowed> {
     files.iter().find_map(|file| match read_checked(file, home, owner) {
         Ok(text) => text.lines().find_map(|line| allows(line, key, client)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -219,27 +221,40 @@ fn split_options(line: &str) -> (Vec<&str>, &str) {
 
 /// Reads a file only if nobody else could have written it. As in OpenSSH, what is above the home
 /// directory is the administrator's business.
-fn read_checked(path: &Path, home: &Path, owner: Uid) -> Result<String> {
+fn read_checked(path: &Path, home: &Path, owner: &Uid) -> Result<String> {
     let (path, home) = (path.canonicalize()?, home.canonicalize()?);
     for parent in path.ancestors().skip(1) {
-        check_owner(&parent.metadata()?, parent, owner)?;
+        check_owner(parent, owner)?;
         if parent == home {
             break;
         }
     }
+    let mut options = OpenOptions::new();
     // Opening a pipe would otherwise wait for someone to write to it.
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.read(true).open(&path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return Err(Error::other("not a normal file, or too large"));
     }
-    check_owner(&meta, &path, owner)?;
+    #[cfg(unix)]
+    check_meta(&meta, &path, owner)?;
+    #[cfg(windows)]
+    check_owner(&path, owner)?;
     let mut text = Vec::new();
     file.take(MAX_FILE).read_to_end(&mut text)?;
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-fn check_owner(meta: &Metadata, path: &Path, owner: Uid) -> Result<()> {
+#[cfg(unix)]
+fn check_owner(path: &Path, owner: &Uid) -> Result<()> {
+    check_meta(&path.metadata()?, path, owner)
+}
+
+#[cfg(unix)]
+fn check_meta(meta: &std::fs::Metadata, path: &Path, owner: &Uid) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let trusted = meta.uid() == 0 || meta.uid() == owner.as_raw();
     let others_write = meta.mode() & 0o022 != 0;
     // In a directory with the sticky bit, such as /tmp, others cannot replace our files.
@@ -252,8 +267,6 @@ fn check_owner(meta: &Metadata, path: &Path, owner: Uid) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nix::unistd::geteuid;
-    use std::os::unix::fs::PermissionsExt;
 
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XFSqti";
     const OTHER: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
@@ -348,8 +361,11 @@ mod tests {
         assert_eq!(read_time("2000"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_others_can_write_is_not_used() {
+        use nix::unistd::geteuid;
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("yond-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -357,7 +373,7 @@ mod tests {
         let file = dir.join("authorized_keys");
         std::fs::write(&file, format!("{OTHER}\n{KEY} me\n")).unwrap();
         let key: PublicKey = KEY.parse().unwrap();
-        let find = |file: &Path, home: &Path| super::find(&key, &[file.into()], home, geteuid(), "10.1.2.3".parse().unwrap()).is_some();
+        let find = |file: &Path, home: &Path| super::find(&key, &[file.into()], home, &geteuid(), "10.1.2.3".parse().unwrap()).is_some();
         let allowed = || find(&file, Path::new("/"));
         mode(&file, 0o600);
         assert!(allowed());

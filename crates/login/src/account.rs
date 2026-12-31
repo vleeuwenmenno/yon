@@ -35,6 +35,10 @@ impl Account {
         Ok(own)
     }
 
+    pub fn is_called(&self, name: &str) -> bool {
+        self.name == name
+    }
+
     /// Why the settings do not let this account in.
     pub fn refusal(&self, settings: &Settings) -> Result<Option<String>> {
         if self.uid.is_root() && !settings.root_login {

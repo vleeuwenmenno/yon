@@ -5,34 +5,46 @@
 //! It runs as root, one process for each connection. The network process at the other end of its
 //! standard input is not trusted: it cannot name a user without a proof that this process checks.
 
+#[cfg(unix)]
 mod account;
 mod keys;
+#[cfg(windows)]
+mod rights;
+#[cfg(windows)]
+mod service;
 mod sessions;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod system;
+#[cfg(unix)]
 mod system;
 
+#[cfg(unix)]
 use account::Account;
 use anyhow::{Context, Result, ensure};
 use keys::Allowed;
-use nix::unistd::{alarm, geteuid};
-use sessions::{Claim, Owner, REMEMBERED, Sessions};
+use sessions::{Claim, Owner, REMEMBERED, Route, Sessions};
 use ssh_key::HashAlg;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
-use yon_local::{Answer, MAX_LOGIN, Ports, Request, Settings, Setup, helper, log, receive, send, send_file};
+#[cfg(windows)]
+use system::Account;
+use system::{Socket, deadline};
+use yon_local::{Answer, MAX_LOGIN, Ports, Request, Settings, Setup, log, receive, send};
 use yon_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
 use yon_wire::proof::{self, HostKey, Purpose, Statement};
 
 /// A little more than the network process gives a client.
 const PATIENCE: Duration = Duration::from_secs(130);
 /// Time for reading a user's files. The user can make them slow on purpose.
-const READING: u32 = 10;
+const READING: Duration = Duration::from_secs(10);
 /// Since the client said how long ago it first asked, it may have waited for a passphrase or touch.
 const SIGNING: Duration = PATIENCE;
+#[cfg(unix)]
 const MAX_LANGUAGE: usize = 32;
 
 /// What this server serves.
@@ -52,6 +64,14 @@ struct Guest {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(result) = other_task() {
+        if let Err(e) = result {
+            eprintln!("yond: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         // It can contain what a client sent, so it is escaped, or it could forge lines.
         log(&format!("{:?}", format!("{e:#}")));
@@ -59,9 +79,20 @@ fn main() {
     }
 }
 
+/// On Windows this program is also the login service itself, and what installs it.
+#[cfg(windows)]
+fn other_task() -> Option<Result<()>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.first()?.as_str() {
+        "--service" => Some(service::run()),
+        "--uninstall" => Some(service::uninstall()),
+        "--install" => Some(arguments[1..].iter().map(|a| yon_local::address(a, 444)).collect::<Result<Vec<_>>>().and_then(|listen| service::install(&listen))),
+        _ => None,
+    }
+}
+
 fn run() -> Result<()> {
-    let mut socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-    socket.set_read_timeout(Some(PATIENCE)).context("started by hand? yond starts this program")?;
+    let mut socket = Socket::of_start(PATIENCE)?;
     let server = Server::find()?;
     for _ in 0..MAX_ATTEMPTS {
         let mut challenge = [0; 32];
@@ -78,6 +109,7 @@ fn run() -> Result<()> {
             Open::Return { .. } => server.return_to(&mut socket, &request, &statement)?,
             Open::Start(start) => match server.check(&request, &statement)? {
                 Some(guest) => {
+                    socket.no_more_reading(); // from here on, it stays as long as the session
                     server.start(&mut socket, &request, start, guest)?;
                     true
                 }
@@ -95,7 +127,7 @@ fn run() -> Result<()> {
 impl Server {
     fn find() -> Result<Self> {
         use lexopt::prelude::*;
-        let (mut user, mut settings, mut host) = (false, Settings::default(), PathBuf::from("/etc/yon/host_key.pub"));
+        let (mut user, mut settings, mut host) = (false, Settings::default(), Settings::file().with_file_name("host_key.pub"));
         let mut parser = lexopt::Parser::from_env();
         while let Some(arg) = parser.next()? {
             match arg {
@@ -108,15 +140,25 @@ impl Server {
         let (own, sessions) = if user {
             settings.root_login = true;
             // Ctrl-C, or stopping the server, must not end sessions.
+            #[cfg(unix)]
             let _ = nix::unistd::setsid();
             let own = Account::own()?;
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("yond"));
-            let dir = runtime.unwrap_or_else(|| own.home.join(".local/state/yon/sessions"));
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| cfg!(unix)).map(|d| PathBuf::from(d).join("yond"));
+            let state = std::env::var_os("LOCALAPPDATA").filter(|_| cfg!(windows)).map(|d| PathBuf::from(d).join(r"yon\sessions"));
+            let dir = runtime.or(state).unwrap_or_else(|| own.home.join(".local/state/yon/sessions"));
             (Some(own), dir)
         } else {
-            ensure!(geteuid().is_root(), "the system service must run as root");
-            settings = Settings::read(Path::new(Settings::FILE))?;
-            (None, "/run/yon/sessions".into())
+            #[cfg(unix)]
+            ensure!(nix::unistd::geteuid().is_root(), "the system service must run as root");
+            settings = Settings::read(&Settings::file())?;
+            #[cfg(unix)]
+            let sessions = PathBuf::from("/run/yon/sessions");
+            #[cfg(windows)]
+            let sessions = {
+                let _ = yon_local::log_to(&yon_local::system_dir().join(r"log\login.log"));
+                yon_local::system_dir().join("sessions")
+            };
+            (None, sessions)
         };
         let text = std::fs::read_to_string(&host).with_context(|| host.display().to_string())?;
         let host = HostKey::from_openssh(&text).with_context(|| format!("{} is not an Ed25519 key", host.display()))?;
@@ -124,7 +166,7 @@ impl Server {
     }
 
     /// Back to a session. False if the proof is no good.
-    fn return_to(&self, socket: &mut UnixStream, request: &Request, statement: &Statement) -> Result<bool> {
+    fn return_to(&self, socket: &mut Socket, request: &Request, statement: &Statement) -> Result<bool> {
         let login = &request.login;
         let Some(owner) = self.sessions.owner(&login.session) else {
             send(socket, &Answer::Gone)?;
@@ -139,7 +181,7 @@ impl Server {
     }
 
     /// Passes on a connection to a session that exists.
-    fn connect(&self, socket: &mut UnixStream, request: &Request, proof: u8) -> Result<()> {
+    fn connect(&self, socket: &mut Socket, request: &Request, proof: u8) -> Result<()> {
         match self.sessions.connect(&request.login.session)? {
             Some(session) => {
                 log(&format!("{}: {} is back", request.client, request.login.user));
@@ -154,10 +196,12 @@ impl Server {
         let login = &request.login;
         let keys: Vec<_> = (0u8..).zip(&login.proofs).filter_map(|(i, p)| Some((i, p.verify(Purpose::Login, statement)?))).collect();
         let account = match &self.own {
-            Some(own) => Account::own().map(Some)?.filter(|_| own.name == login.user),
+            Some(own) => Account::own().map(Some)?.filter(|_| own.is_called(&login.user)),
+            None if keys.is_empty() => None,
             None => Account::find(&login.user)?,
         };
-        let Some(account) = account.filter(|_| !keys.is_empty()) else { return Ok(None) };
+        #[cfg_attr(unix, allow(unused_mut))]
+        let Some(mut account) = account.filter(|_| !keys.is_empty()) else { return Ok(None) };
         if let Some(why) = account.refusal(&self.settings)? {
             log(&format!("{}: refused {}: {why}", request.client, account.name));
             return Ok(None);
@@ -165,10 +209,20 @@ impl Server {
         let place = |file: &PathBuf| account.home.join(file.to_string_lossy().replace("%u", &account.name));
         let files: Vec<PathBuf> = self.settings.authorized_keys.iter().map(place).collect();
         let client = request.client.ip().to_canonical();
-        alarm::set(READING); // ends this process
+        // These give the rights of an administrator, and those in a user's own file do not.
+        #[cfg(windows)]
+        if account.is_administrator()? {
+            let (file, dir, system) = ([service::administrator_keys()], yon_local::system_dir(), system::Sid("S-1-5-18".into()));
+            if let Some((proof, key, allowed)) = keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &file, &dir, &system, client)?))) {
+                log(&format!("{}: {} logged in as administrator with {}", request.client, account.name, key.fingerprint(HashAlg::Sha256)));
+                return Ok(Some(Guest { account, allowed, proof }));
+            }
+            account.give_up_administrator()?;
+        }
+        let reading = deadline(READING);
         let found = account
-            .with_its_rights(|| keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &files, &account.home, account.uid, client)?))))?;
-        alarm::cancel();
+            .with_its_rights(|| keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &files, &account.home, &account.uid, client)?))))?;
+        drop(reading);
         Ok(found.map(|(proof, key, allowed)| {
             log(&format!("{}: {} logged in with {}", request.client, account.name, key.fingerprint(HashAlg::Sha256)));
             Guest { account, allowed, proof }
@@ -187,7 +241,7 @@ impl Server {
     }
 
     /// Starts a session and waits until it ends.
-    fn start(&self, socket: &mut UnixStream, request: &Request, start: &Start, guest: Guest) -> Result<()> {
+    fn start(&self, socket: &mut Socket, request: &Request, start: &Start, guest: Guest) -> Result<()> {
         let Guest { account, allowed, proof } = guest;
         let session = &request.login.session;
         let owner = Owner { user: account.name.clone(), return_key: start.return_key };
@@ -215,7 +269,11 @@ impl Server {
 
         // From here on, PAM's rules hold. It moves this process, and what it starts, into a
         // systemd session, and closes that when `pam` is dropped.
-        let (mut pam, mut environment, mut greeting) = (None, basic_environment(&account), String::new());
+        #[cfg(unix)]
+        let mut pam = None;
+        #[cfg_attr(windows, allow(unused_mut))]
+        let (mut environment, mut greeting) = (basic_environment(&account)?, String::new());
+        #[cfg(unix)]
         if self.own.is_none() {
             let opened = system::Pam::start(&account.name, &request.client.ip().to_canonical().to_string()).and_then(|mut pam| {
                 pam.check_account()?;
@@ -235,8 +293,8 @@ impl Server {
                 }
             }
         }
-        let (place, listener, mut first) = match self.sessions.claim(session, &owner, self.settings.sessions_per_user.into())? {
-            Claim::Made(place, listener, first) => (place, listener, first),
+        let (place, begun) = match self.sessions.claim(session, &owner, self.settings.sessions_per_user.into())? {
+            Claim::Made(place, begun) => (place, begun),
             // Someone else was faster. Most likely it is the same client, asking twice.
             Claim::Exists if self.sessions.owner(session) == Some(owner) => return self.connect(socket, request, proof),
             Claim::Exists => return Ok(send(socket, &Answer::Gone)?),
@@ -248,6 +306,8 @@ impl Server {
             start.forward_agent = false;
             greeting += "yon: your SSH agent stays out of reach: that is not allowed for this key, or on this server\n";
         }
+        // Windows does not tell programs their language in this way.
+        #[cfg(unix)]
         add_language(&mut environment, &start.language);
         add_connection(&mut environment, request.client, request.server);
         if let Some(command) = allowed.command.filter(|_| !start.only_tunnels)
@@ -258,36 +318,48 @@ impl Server {
         let abandoned = u64::from(self.settings.abandoned_days) * 24 * 3600;
         let setup = Setup { shell: account.shell.clone(), home: account.home.clone(), environment, start, greeting, ports, abandoned };
 
-        let mut command = Command::new(helper("yon-session")?);
-        command.env_clear().current_dir("/").stdin(OwnedFd::from(listener.try_clone()?)).stdout(Stdio::null());
-        if self.own.is_none() {
-            command.stderr(Stdio::null()); // or users could write to the log in our name
-        }
-        system::run_as(&mut command, account.uid, account.gid);
-        let mut child = command.spawn().context("cannot start yon-session")?;
-        // systemd ends a session by asking all its processes to stop. Ours goes last, to clean up.
-        system::ignore_requests_to_stop();
-        if let Err(e) = send(&mut first, &setup).map_err(Into::into).and_then(|()| accept(socket, proof, &first)) {
-            // The session runs, and the client can still return to it.
-            log(&format!("{}: lost while logging in: {e:#}", request.client));
-        }
-        // The session must notice when the network process is gone, and that process when the
-        // session is.
-        drop((first, listener));
+        #[cfg(unix)]
+        let mut child = system::start_session(&account, self.own.is_none(), begun, &setup, |first| self.introduce(socket, request, proof, first))?;
+        #[cfg(windows)]
+        let child = {
+            let sessions::Begun = begun;
+            let (child, way) = system::start_session(&account, &setup)?;
+            place.lead_to(&way)?;
+            self.introduce(socket, request, proof, &way);
+            child
+        };
         child.wait()?;
+        #[cfg(unix)]
         drop(pam);
         drop(place);
         Ok(())
     }
+
+    /// Tells the network process how to reach the session that has just started.
+    fn introduce(&self, socket: &mut Socket, request: &Request, proof: u8, session: &Route) {
+        if let Err(e) = accept(socket, proof, session) {
+            // The session runs, and the client can still return to it.
+            log(&format!("{}: lost while logging in: {e:#}", request.client));
+        }
+    }
 }
 
-fn accept(socket: &mut UnixStream, proof: u8, session: &UnixStream) -> Result<()> {
+fn accept(socket: &mut Socket, proof: u8, session: &Route) -> Result<()> {
     send(socket, &Answer::Accepted(proof))?;
-    Ok(send_file(socket, session)?)
+    #[cfg(unix)]
+    yon_local::send_file(socket, session)?;
+    #[cfg(windows)]
+    send(socket, session)?;
+    Ok(())
 }
 
 /// What a session's environment starts with.
-fn basic_environment(account: &Account) -> Vec<(String, String)> {
+#[cfg(windows)]
+fn basic_environment(account: &Account) -> Result<Vec<(String, String)>> {
+    system::environment(account)
+}
+#[cfg(unix)]
+fn basic_environment(account: &Account) -> Result<Vec<(String, String)>> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut environment = vec![
         ("HOME".into(), text(&account.home)),
@@ -297,11 +369,11 @@ fn basic_environment(account: &Account) -> Vec<(String, String)> {
         ("USER".into(), account.name.clone()),
     ];
     // Without root there is no PAM, so the session finds the user's own services through us.
-    if !geteuid().is_root() {
+    if !nix::unistd::geteuid().is_root() {
         let ours = ["DBUS_SESSION_BUS_ADDRESS", "LANG", "XDG_RUNTIME_DIR"];
         environment.extend(ours.iter().filter_map(|n| Some(((*n).into(), std::env::var(n).ok()?))));
     }
-    environment
+    Ok(environment)
 }
 
 fn set(environment: &mut Vec<(String, String)>, name: &str, value: String) {
@@ -311,6 +383,7 @@ fn set(environment: &mut Vec<(String, String)>, name: &str, value: String) {
 
 /// Adds the client's language as far as this machine has it, and nothing else the client might try
 /// to slip in.
+#[cfg(unix)]
 fn add_language(environment: &mut Vec<(String, String)>, language: &[(String, String)]) {
     let is_name = |name: &str| name == "LANG" || name.strip_prefix("LC_").is_some_and(|n| n.bytes().all(|b| b.is_ascii_uppercase()));
     let is_value = |value: &str| (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b));
@@ -333,7 +406,7 @@ fn add_connection(environment: &mut Vec<(String, String)>, client: SocketAddr, s
     set(environment, "SSH_CONNECTION", format!("{from} {} {to} {}", client.port(), server.port()));
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

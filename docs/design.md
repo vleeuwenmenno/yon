@@ -74,6 +74,18 @@ Sessions live outside the service's control group, so restarting or upgrading `y
 
 Without root, `yond --user` starts the same login program itself, as the same user, and skips PAM.
 
+**On Windows** there are the same three programs:
+
+| Part | Runs as | How the others reach it |
+|---|---|---|
+| `yond`, a service | `NT SERVICE\yond`, an account without rights | UDP |
+| `yond-login`, a service, with one process per connection | The system | A named pipe that only `yond` can open. Its name is one that Windows reserves for administrators, so nobody can pose as it |
+| `yon-session` | The user | A port on the machine itself, and a secret that both ends prove to know |
+
+The login process makes a session without a password, which Windows calls "service for user" and OpenSSH does too. Such a session cannot use the user's saved passwords, so network drives may ask for one. Accounts must be of the machine itself, not of a domain, and someone must have signed in to them before.
+
+The program runs in a pseudoconsole (ConPTY). To know whether typed text is shown, the session looks at that console now and then. If it cannot, it assumes that it is not, because it could be a password. Windows has no hangup: when the user leaves, the console closes, and programs without one are ended.
+
 **The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client if the server has that language and otherwise its own, and `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
 
 **Settings** are in `/etc/yon/yond.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, whether tunnels and the SSH agent may be used, and session lifetime. There is no default address until the security review. An address may appear later than the service starts, as with a VPN. An unknown setting stops the service from starting, so a typo cannot silently weaken it.

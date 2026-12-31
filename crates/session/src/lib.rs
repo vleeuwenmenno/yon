@@ -5,16 +5,19 @@
 //! the network.
 
 mod job;
+#[cfg(windows)]
+#[path = "console.rs"]
+mod pty;
+#[cfg(unix)]
 mod pty;
 
 pub use pty::Account;
 
 use job::Job;
-use pty::Pty;
+use pty::{Child, Pty};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::process::Child;
 use tokio::sync::mpsc;
 use yon_screen::{Event, Program, Screen, Sender, Terminal};
 use yon_wire::message::{MAX_WAITING_INPUT, Positions, Size, Start, ToClient, ToServer};
@@ -237,6 +240,8 @@ enum Woken {
 impl InTerminal {
     fn start(account: &Account, size: Size, command: Option<&str>, greeting: &str, abandoned: Duration) -> std::io::Result<Self> {
         let mut terminal = Terminal::new(size.cols, size.rows, size.cursor_row);
+        #[cfg(windows)]
+        terminal.write(pty::before_start(size.rows).as_bytes());
         terminal.write(greeting.replace('\n', "\r\n").as_bytes());
         let screen = terminal.screen(Program { seen: 0, echo: true, shell: true });
         let (pty, child) = Pty::start(account, command, screen.meta.cols, screen.meta.rows)?;
@@ -537,6 +542,9 @@ impl Wake {
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+    #[cfg(unix)]
+    let killed = || 128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0);
+    #[cfg(windows)]
+    let killed = || 255;
+    status.code().unwrap_or_else(killed)
 }

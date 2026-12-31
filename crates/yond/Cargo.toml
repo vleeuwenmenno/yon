@@ -16,8 +16,13 @@ yon-local = { path = "../local" }
 yon-wire = { path = "../wire" }
 lexopt = "0.3"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["net"] }
-tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util"] }

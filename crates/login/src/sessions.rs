@@ -1,11 +1,9 @@
 //! Finds running sessions. Each has a directory with its socket, and a file that says whose it
 //! is. Only root can enter, or for a server without root, the account that runs it.
 
-use anyhow::{Context, Result, bail};
-use nix::unistd::geteuid;
+use anyhow::{Context, Result};
 use std::fs::{self, DirBuilder, File};
-use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,10 +49,21 @@ fn forget(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// What is there before the session itself starts.
+#[cfg(unix)]
+pub type Begun = (UnixListener, UnixStream);
+#[cfg(windows)]
+pub struct Begun;
+/// What leads to a session.
+#[cfg(unix)]
+pub type Route = UnixStream;
+#[cfg(windows)]
+pub type Route = yon_local::way::Way;
+
 /// What became of the wish for a session.
 pub enum Claim {
-    /// Its place, the socket to give to it, and the first connection to that.
-    Made(Place, UnixListener, UnixStream),
+    /// Its place, and on Linux the socket to give to it, and the first connection to that.
+    Made(Place, Begun),
     /// It is there already, and may be someone else's.
     Exists,
     /// This user has too many.
@@ -65,10 +74,15 @@ impl Sessions {
     /// Makes the directory if needed. Its parent must be safe from others.
     pub fn open(dir: PathBuf) -> Result<Self> {
         let context = || format!("cannot use {}", dir.display());
-        DirBuilder::new().recursive(true).mode(0o700).create(&dir).with_context(context)?;
-        let meta = fs::symlink_metadata(&dir).with_context(context)?;
-        if !meta.is_dir() || meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
-            bail!("{}: others can enter it", context());
+        private_dir().recursive(true).create(&dir).with_context(context)?;
+        // On Windows it is in a place that only the user can enter.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::symlink_metadata(&dir).with_context(context)?;
+            if !meta.is_dir() || meta.uid() != nix::unistd::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+                anyhow::bail!("{}: others can enter it", context());
+            }
         }
         Ok(Self(dir))
     }
@@ -84,12 +98,34 @@ impl Sessions {
         Some(Owner { user: user.into(), return_key: unhex(key)? })
     }
 
+    /// Finds a session. `None` if it is gone.
+    #[cfg(windows)]
+    pub fn connect(&self, session: &SessionId) -> Result<Option<Route>> {
+        let dir = self.dir(session);
+        // It may just be starting.
+        for _ in 0..100 {
+            if let Some(way) = read_way(&dir) {
+                if yon_local::way::is_there(&way) {
+                    return Ok(Some(way));
+                }
+                forget(&dir); // left behind when a process was ended, or the machine stopped
+                return Ok(None);
+            }
+            if !dir.exists() {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(None)
+    }
+
     /// Connects to a session. `None` if it is gone.
+    #[cfg(unix)]
     pub fn connect(&self, session: &SessionId) -> Result<Option<UnixStream>> {
         let dir = self.dir(session);
         match UnixStream::connect(dir.join("socket")) {
             Ok(stream) => Ok(Some(stream)),
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => {
                 if dir.exists() {
                     forget(&dir); // left behind when a process was killed
                 }
@@ -112,6 +148,16 @@ impl Sessions {
         self.dir(session).with_extension(&ENDED[1..]).exists() || ended(&self.0).count() >= MOST_REMEMBERED
     }
 
+    /// Sessions that ended without anyone to clean up, as when the machine stopped.
+    #[cfg(windows)]
+    fn forget_dead(&self) {
+        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            if read_way(&entry.path()).is_some_and(|way| !yon_local::way::is_there(&way)) {
+                forget(&entry.path());
+            }
+        }
+    }
+
     fn clean_up(&self) {
         for entry in ended(&self.0) {
             let is_old = || entry.metadata().ok()?.modified().ok()?.elapsed().ok().map(|age| age > REMEMBERED);
@@ -127,6 +173,8 @@ impl Sessions {
         let lock = File::options().write(true).create(true).truncate(false).open(self.0.join("lock"))?;
         lock.lock()?;
         self.clean_up();
+        #[cfg(windows)]
+        self.forget_dead();
         if self.dir(session).exists() {
             return Ok(Claim::Exists);
         }
@@ -136,18 +184,46 @@ impl Sessions {
         // It appears complete, with our own connection first in line, or not at all.
         let dir = self.0.join("new");
         let _ = fs::remove_dir_all(&dir);
-        DirBuilder::new().mode(0o700).create(&dir)?;
-        let made = || -> std::io::Result<_> {
-            let listener = UnixListener::bind(dir.join("socket"))?;
-            let first = UnixStream::connect(dir.join("socket"))?;
+        private_dir().create(&dir)?;
+        let made = || -> std::io::Result<Begun> {
+            #[cfg(unix)]
+            let begun = (UnixListener::bind(dir.join("socket"))?, UnixStream::connect(dir.join("socket"))?);
+            #[cfg(windows)]
+            let begun = Begun;
             fs::write(dir.join("owner"), format!("{} {}", hex(&owner.return_key), owner.user))?;
             fs::write(dir.join("pid"), std::process::id().to_string())?;
-            Ok((listener, first))
+            Ok(begun)
         };
-        let (listener, first) = made().context("making a session's socket")?;
+        let begun = made().context("making a session's socket")?;
         let place = self.dir(session);
         fs::rename(&dir, &place).context("making a session's directory")?;
-        Ok(Claim::Made(Place(place), listener, first))
+        Ok(Claim::Made(Place(place), begun))
+    }
+}
+
+/// Makes directories that only their owner can enter.
+fn private_dir() -> DirBuilder {
+    #[allow(unused_mut)]
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+#[cfg(windows)]
+fn read_way(dir: &Path) -> Option<Route> {
+    let text = fs::read_to_string(dir.join("way")).ok()?;
+    let (port, secret) = text.split_once(' ')?;
+    Some(Route { port: port.parse().ok()?, secret: unhex(secret)? })
+}
+
+#[cfg(windows)]
+impl Place {
+    /// Tells others how to reach the session.
+    pub fn lead_to(&self, way: &Route) -> Result<()> {
+        let new = self.0.join("way.new");
+        fs::write(&new, format!("{} {}", way.port, hex(&way.secret)))?;
+        Ok(fs::rename(new, self.0.join("way"))?)
     }
 }
 
@@ -166,7 +242,7 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -175,7 +251,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yond-sessions-{}", std::process::id()));
         let sessions = Sessions::open(dir.clone()).unwrap();
         let owner = Owner { user: "me and more".into(), return_key: [0xab; 32] };
-        let Claim::Made(new, _listener, _first) = sessions.claim(&[7; 16], &owner, 1).unwrap() else { panic!() };
+        let Claim::Made(new, _begun) = sessions.claim(&[7; 16], &owner, 1).unwrap() else { panic!() };
         assert_eq!(sessions.owner(&[7; 16]), Some(owner.clone()));
         assert!(matches!(sessions.claim(&[7; 16], &owner, 9).unwrap(), Claim::Exists));
         assert!(matches!(sessions.claim(&[8; 16], &owner, 1).unwrap(), Claim::Full));

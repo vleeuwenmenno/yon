@@ -71,7 +71,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: mac, path: target/packages, if-no-files-found: error, retention-days: 14 }
 
-  # The client for Windows, on Windows. A server for it to talk to runs in WSL.
+  # For Windows, on Windows: the client with a server in WSL, then the server and its service.
   windows:
     needs: linux
     strategy:
@@ -89,16 +89,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal --component clippy; rustup default stable
-      - run: cargo clippy --release -p yon --all-targets --locked -- -D warnings
+      - run: cargo clippy --release --workspace --bins --locked -- -D warnings
         env: { RUSTFLAGS: "" }
-      - run: cargo build --release --locked -p yon
-      - run: cargo test --release --locked -p yon -p yon-wire -p yon-screen
+      - run: cargo build --release --locked --workspace
+      - run: cargo test --release --locked --workspace --exclude yond
       - name: Pack
         shell: bash
         run: |
           mkdir -p target/packages
           version=$(sed -n '0,/^version = /s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          7z a -tzip "target/packages/yon-$version-windows-${{ matrix.arch }}.zip" ./target/release/yon.exe LICENSE README.md
+          7z a -tzip "target/packages/yon-$version-windows-${{ matrix.arch }}.zip" ./target/release/yon{,d,d-login,-session}.exe LICENSE README.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "windows-${{ matrix.arch }}", path: target/packages, if-no-files-found: error, retention-days: 14 }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -112,10 +112,22 @@ jobs:
           wsl --install -d Ubuntu-24.04 --no-launch --web-download
           cp server/*.deb yon.deb && mkdir -p yond
           wsl -d Ubuntu-24.04 -u root -- bash -c 'dpkg-deb -x yon.deb /tmp/x && cp /tmp/x/usr/bin/yond /tmp/x/usr/lib/yon/* yond/' </dev/null
-          python -m pip install -q pywinpty pyte
-      - name: Try it in a console
+      - run: python -m pip install -q pywinpty pyte
+      - name: Try the client in a console
         if: matrix.arch == 'x86_64'
         shell: bash
         timeout-minutes: 9
         env: { PYTHONIOENCODING: utf-8, PYTHONUNBUFFERED: 1 }
         run: python tests/windows.py target/release/yon.exe yond
+      - name: Try the server
+        if: success() || failure()
+        shell: bash
+        timeout-minutes: 9
+        env: { PYTHONIOENCODING: utf-8, PYTHONUNBUFFERED: 1 }
+        run: python tests/windows_server.py target/release
+      - name: Try the service
+        if: success() || failure()
+        shell: bash
+        timeout-minutes: 10
+        env: { PYTHONIOENCODING: utf-8, PYTHONUNBUFFERED: 1 }
+        run: python tests/windows_service.py target/release

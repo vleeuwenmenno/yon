@@ -1,23 +1,18 @@
 //! Accepts connections and passes messages between clients and the processes that decide about
 //! them and run their sessions. It has no rights of its own.
 
+use crate::system::{self, Decider, Door, Route, Stream};
 use anyhow::{Context, Result, anyhow, ensure};
 use quinn::{Connection, ConnectionError, Endpoint, Incoming, RecvStream, SendStream};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::fd::OwnedFd;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, BufReader, Interest};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedReadHalf;
+use tokio::io::{AsyncRead, BufReader};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
-use yon_local::{
-    Answer, FromSession, LINES_AHEAD, LOGIN_SOCKET, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, helper, log, receive_file, send_file,
-};
+use yon_local::{Answer, FromSession, LINES_AHEAD, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, log};
 use yon_wire::message::{self, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, ToClient, ToServer};
 use yon_wire::quic::{self, Close, Passed};
 
@@ -53,23 +48,6 @@ pub enum Logins {
     Own(Vec<OsString>),
 }
 
-impl Logins {
-    /// A new login process, to decide about one connection.
-    async fn ask(&self) -> Result<UnixStream> {
-        match self {
-            Self::System => UnixStream::connect(LOGIN_SOCKET).await.context(LOGIN_SOCKET),
-            Self::Own(arguments) => {
-                let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
-                ours.set_nonblocking(true)?;
-                let mut command = tokio::process::Command::new(helper("yond-login")?);
-                command.args(arguments).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
-                command.spawn().context("cannot start yond-login")?;
-                Ok(UnixStream::from_std(ours)?)
-            }
-        }
-    }
-}
-
 pub struct Server {
     logins: Logins,
     strangers: Mutex<HashMap<IpAddr, usize>>,
@@ -101,7 +79,7 @@ struct Channel {
 /// A client that was let in, and the way to its session.
 struct Accepted {
     proof: u8,
-    session: UnixStream,
+    session: Route,
     lines: u64,
     output: Positions,
 }
@@ -168,8 +146,7 @@ impl Server {
                 connection.close(Close::Refused.into(), b"");
                 // The client counts until the root process it caused is gone, or many clients that
                 // leave at once could take all places for logins.
-                let _ = decider.shutdown().await;
-                let _ = tokio::time::timeout(LOGIN_ENDS, tokio::io::copy(&mut decider, &mut tokio::io::sink())).await;
+                let _ = tokio::time::timeout(LOGIN_ENDS, system::dismiss(decider)).await;
                 return Err(e);
             }
         };
@@ -189,7 +166,7 @@ impl Server {
     }
 
     /// Lets the login process and the client talk, until the first has decided.
-    async fn log_in(&self, channel: &mut Channel, decider: &mut UnixStream, port: u16) -> Result<Result<Accepted, ToClient>> {
+    async fn log_in(&self, channel: &mut Channel, decider: &mut Decider, port: u16) -> Result<Result<Accepted, ToClient>> {
         let connection = &channel.connection;
         let server = SocketAddr::new(connection.local_ip().unwrap_or(Ipv4Addr::UNSPECIFIED.into()), port);
         let mut wanted = (0, Positions::default());
@@ -197,11 +174,8 @@ impl Server {
             match message::receive(decider, MAX_LOGIN).await.context("no key was accepted")? {
                 Answer::Challenge(challenge) => message::send(&mut channel.send, &ToClient::Challenge(challenge)).await?,
                 Answer::Accepted(proof) => {
-                    let session = decider.async_io(Interest::READABLE, || receive_file(&*decider)).await.context("no way to the session")?;
-                    let session = std::os::unix::net::UnixStream::from(session);
-                    session.set_nonblocking(true)?;
                     let (lines, output) = wanted;
-                    return Ok(Ok(Accepted { proof, session: UnixStream::from_std(session)?, lines, output }));
+                    return Ok(Ok(Accepted { proof, session: Route::receive(decider).await?, lines, output }));
                 }
                 Answer::Gone => return Ok(Err(ToClient::Gone)),
                 Answer::Failed(why) => return Ok(Err(ToClient::Failed(why))),
@@ -228,14 +202,9 @@ impl Server {
 /// Passes messages between a client and its session until one of them leaves.
 async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
     let Channel { connection, send, receive } = channel;
-    let mut session = accepted.session;
     let round_trip = connection.rtt().as_micros() as u64;
     let attach = ToSession::Attach { lines: accepted.lines, output: accepted.output, round_trip };
-    message::send(&mut session, &attach).await?;
-    let (door, far) = UnixStream::pair()?;
-    session.async_io(Interest::WRITABLE, || send_file(&session, &far)).await?;
-    drop(far);
-    let (from_session, mut to_session) = session.into_split();
+    let (from_session, mut to_session, door) = accepted.session.attach(&attach).await?;
     let (session, mut waiting) = mpsc::channel(64);
     let (messages, messages_out) = mpsc::channel(MESSAGES_AHEAD);
     let (updates, updates_out) = mpsc::channel(256);
@@ -288,33 +257,31 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
 
 /// Gives the session one end of each stream that the client opens. What it is for, and whether
 /// that is allowed, is between those two.
-async fn pass_tunnels(connection: &Connection, door: &UnixStream) -> Result<()> {
+async fn pass_tunnels(connection: &Connection, door: &Door) -> Result<()> {
     let mut tunnels = JoinSet::new();
     loop {
         let stream = connection.accept_bi().await?;
         while tunnels.try_join_next().is_some() {}
-        let Ok((near, far)) = UnixStream::pair() else { continue };
-        if door.async_io(Interest::WRITABLE, || send_file(door, &far)).await.is_err() {
-            return std::future::pending().await; // the session is over; its last words may still be under way
+        // Without a way in, the session is over, and its last words may still be under way. The
+        // client sees that this tunnel does not open.
+        if let Ok(near) = door.open_tunnel().await {
+            tunnels.spawn(pass(near, stream));
         }
-        tunnels.spawn(pass(near, stream));
     }
 }
 
 /// Opens a stream to the client for each program that the session lets through. A client that did
 /// not offer its agent allows none.
-async fn pass_agent(connection: &Connection, door: &UnixStream) -> Result<()> {
+async fn pass_agent(connection: &Connection, door: &Door) -> Result<()> {
     let mut users = JoinSet::new();
-    loop {
-        let Ok(program) = door.async_io(Interest::READABLE, || receive_file(door)).await else { return std::future::pending().await };
+    while let Ok(program) = door.next_agent_user().await {
         while users.try_join_next().is_some() {}
-        let program = std::os::unix::net::UnixStream::from(program);
-        let Ok(program) = program.set_nonblocking(true).and_then(|()| UnixStream::from_std(program)) else { continue };
         users.spawn(pass(program, connection.open_bi().await?));
     }
+    std::future::pending().await
 }
 
-async fn pass(socket: UnixStream, stream: (SendStream, RecvStream)) {
+async fn pass(socket: Stream, stream: (SendStream, RecvStream)) {
     // Either side may break off. That concerns only the two of them.
     let _ = quic::join(socket, stream, &Passed::default(), async |_| Ok(())).await;
 }
@@ -357,7 +324,7 @@ struct Held<T> {
 /// keep the screen waiting. A session belongs to its user, who may have changed it, so what it
 /// can make us keep has limits. Returns whether the session said that it was over.
 async fn read_session(
-    mut session: BufReader<OwnedReadHalf>,
+    mut session: BufReader<impl AsyncRead + Unpin>,
     messages: mpsc::Sender<Held<ToClient>>,
     updates: mpsc::Sender<Held<Vec<u8>>>,
     scrollback: mpsc::Sender<Held<Vec<u8>>>,

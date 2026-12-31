@@ -5,10 +5,16 @@ use nix::unistd::{Gid, Uid, getresgid, getresuid, setresgid, setresuid, setsid};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Result;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
+use yon_local::{Setup, helper, send};
+
+use crate::account::Account;
+use crate::sessions::Begun;
 
 const SUCCESS: c_int = 0;
 const BUFFER_ERROR: c_int = 5;
@@ -271,4 +277,75 @@ pub fn has_language(name: &str) -> bool {
         }
         !language.is_null()
     }
+}
+
+/// The network process at the other end of our standard input.
+pub struct Socket(UnixStream);
+
+impl Socket {
+    /// Reading ends with an error after this time.
+    pub fn of_start(patience: Duration) -> anyhow::Result<Self> {
+        let socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+        anyhow::Context::context(socket.set_read_timeout(Some(patience)), "started by hand? yond starts this program")?;
+        Ok(Self(socket))
+    }
+    /// Its limit is for reading only, so there is nothing to do.
+    pub fn no_more_reading(&mut self) {}
+}
+impl std::io::Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
+        self.0.read(buffer)
+    }
+}
+impl std::io::Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.0.flush()
+    }
+}
+impl AsFd for Socket {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+/// Ends this process if it is not dropped in time.
+pub struct Deadline;
+
+pub fn deadline(time: Duration) -> Deadline {
+    nix::unistd::alarm::set(time.as_secs() as u32);
+    Deadline
+}
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        nix::unistd::alarm::cancel();
+    }
+}
+
+/// Starts a session with the rights of the account, and introduces it to whoever asked for it.
+pub fn start_session(
+    account: &Account,
+    is_other: bool,
+    (listener, mut first): Begun,
+    setup: &Setup,
+    introduce: impl FnOnce(&UnixStream),
+) -> anyhow::Result<Child> {
+    let mut command = Command::new(helper("yon-session")?);
+    command.env_clear().current_dir("/").stdin(OwnedFd::from(listener.try_clone()?)).stdout(Stdio::null());
+    if is_other {
+        command.stderr(Stdio::null()); // or users could write to the log in our name
+    }
+    run_as(&mut command, account.uid, account.gid);
+    let child = anyhow::Context::context(command.spawn(), "cannot start yon-session")?;
+    // systemd ends a session by asking all its processes to stop. Ours goes last, to clean up.
+    ignore_requests_to_stop();
+    // Without this, the session ends by itself.
+    if send(&mut first, setup).is_ok() {
+        introduce(&first);
+    }
+    // The session must notice when the network process is gone, and that process when the session
+    // is: `listener` and `first` close here.
+    Ok(child)
 }

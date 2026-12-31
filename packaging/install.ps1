@@ -21,9 +21,12 @@
         $dir = Join-Path $env:LOCALAPPDATA 'Programs\yon'
         New-Item -ItemType Directory -Force $dir | Out-Null
         # A program that runs cannot be replaced, but it can be renamed.
-        Remove-Item -Force "$dir\yon.old" -ErrorAction SilentlyContinue
-        if (Test-Path "$dir\yon.exe") { Move-Item -Force "$dir\yon.exe" "$dir\yon.old" }
-        Move-Item -Force "$temp\yon\yon.exe" "$dir\yon.exe"
+        Get-ChildItem "$dir\*.old" | Remove-Item -Force -ErrorAction SilentlyContinue
+        foreach ($file in Get-ChildItem "$temp\yon\*.exe") {
+            $place = Join-Path $dir $file.Name
+            if (Test-Path $place) { Move-Item -Force $place "$place.$PID.old" }
+            Move-Item -Force $file.FullName $place
+        }
     } finally {
         Remove-Item -Recurse -Force $temp
     }
@@ -32,4 +35,5 @@
     if (";$env:Path;" -notlike "*;$dir;*") { $env:Path += ";$dir" }
     & "$dir\yon.exe" --version
     Write-Host "Installed in $dir. Start with: yon --help"
+    if (Get-Service yond -ErrorAction SilentlyContinue) { Write-Host 'To update the yon server too, run as administrator: yond --install' }
 }

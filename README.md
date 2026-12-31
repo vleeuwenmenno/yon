@@ -33,7 +33,7 @@ yon keeps a copy of the screen on both ends and sends only the difference. If th
 
 ## Install
 
-Linux on the server; Linux, macOS or Windows on your side. Get a package for PC or ARM from the [releases](https://github.com/vleeuwenmenno/yon/releases), or make one with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
+Linux or Windows on the server; Linux, macOS or Windows on your side. Get a package for PC or ARM from the [releases](https://github.com/vleeuwenmenno/yon/releases), or make one with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
 
 ```sh
 sudo apt install ./yon_*.deb          # Debian 12, Ubuntu 24.04 or later
@@ -47,7 +47,7 @@ On a Mac, which gets the client only:
 brew install vleeuwenmenno/tap/yon
 ```
 
-On Windows 10 or later, also the client only, in PowerShell. It installs for you alone, and updates if you run it again:
+On Windows 10 or later, in PowerShell. It installs for you alone, and updates if you run it again:
 
 ```powershell
 irm https://raw.githubusercontent.com/vleeuwenmenno/yon/main/packaging/install.ps1 | iex
@@ -60,7 +60,19 @@ sudo systemctl enable --now yond                # all accounts, UDP port 444
 ssh-keygen -lf /etc/yon/host_key.pub            # the fingerprint that clients will ask about
 ```
 
-Logins use the same keys as SSH, from `~/.ssh/authorized_keys`, and the system's own account rules (PAM). Root cannot log in unless the settings allow it. Restarting or upgrading `yond` does not end sessions; rebooting the machine does.
+**A server on Windows** is newer and less tested than on Linux. After installing as above, open PowerShell **as administrator**, and give it the VPN address of that machine:
+
+```powershell
+yond --install --listen 10.0.0.7
+```
+
+This makes a service that starts with Windows, for all accounts that have signed in there before, and opens UDP port 444 for that address only. Keys go where Windows' own SSH server has them, `.ssh\authorized_keys` in the user's folder, one per line. Sessions get PowerShell.
+
+If you are an administrator, those keys give you ordinary rights, as in a window that you open normally. A key in `C:\ProgramData\yon\administrators_authorized_keys` gives all rights. Otherwise any program you run could add a key and make itself administrator.
+
+`yond --install` again updates it, and `yond --uninstall` removes it. Settings are in `C:\ProgramData\yon\yond.toml`, and logs in `log` next to it.
+
+**On Linux,** logins use the same keys as SSH, from `~/.ssh/authorized_keys`, and the system's own account rules (PAM). Root cannot log in unless the settings allow it. Restarting or upgrading `yond` does not end sessions; rebooting the machine does.
 
 ## Use
 

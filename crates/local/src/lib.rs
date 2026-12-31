@@ -3,21 +3,34 @@
 //! The network process has no rights. For each connection it asks a login process, which runs as
 //! root, for a session, and gets a socket that leads to it.
 
+#[cfg(unix)]
+mod passing;
 mod settings;
+#[cfg(any(windows, test))]
+pub mod way;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+pub use passing::{receive_file, send_file};
 
 pub use settings::{Ports, Settings, address};
+#[cfg(windows)]
+pub use windows::{environment_block, log_file, log_to, system_dir};
 
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, recvmsg, sendmsg};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::io::{Error, ErrorKind, IoSlice, IoSliceMut, Read, Result, Write};
-use std::mem::MaybeUninit;
+use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::net::SocketAddr;
-use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use yon_wire::message::{Login, Positions, Start, ToClient, ToServer, decode, encode};
 
 /// Where the login service listens.
+#[cfg(unix)]
 pub const LOGIN_SOCKET: &str = "/run/yon/login";
+/// Where the login service listens. Only administrators and the system can make a pipe whose name
+/// begins like this, so nobody else can pose as that service.
+#[cfg(windows)]
+pub const LOGIN_SOCKET: &str = r"\\.\pipe\ProtectedPrefix\Administrators\yon-login";
 /// Longest message to and from a login process.
 pub const MAX_LOGIN: usize = yon_wire::message::MAX_BEFORE_LOGIN + 1024;
 /// Longest message to and from a session: a whole screen.
@@ -46,7 +59,8 @@ pub struct Request {
 pub enum Answer {
     /// For the client to sign. A second one means that the login was refused.
     Challenge([u8; 32]),
-    /// This proof was good. The next byte carries a socket that leads to the session.
+    /// This proof was good. The next byte carries a socket that leads to the session; on Windows, the
+    /// next message is a [`Way`](way::Way).
     Accepted(u8),
     /// There is no such session.
     Gone,
@@ -132,60 +146,22 @@ pub fn receive<T: DeserializeOwned>(socket: &mut impl Read, max: usize) -> Resul
     decode(&bytes)
 }
 
-/// Passes an open file to another process, with one byte.
-pub fn send_file(socket: impl AsFd, file: impl AsFd) -> Result<()> {
-    let files = [file.as_fd()];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    control.push(SendAncillaryMessage::ScmRights(&files));
-    sendmsg(socket, &[IoSlice::new(&[0])], &mut control, SendFlags::NOSIGNAL)?;
-    Ok(())
-}
-
-/// Receives what [`send_file`] sent.
-pub fn receive_file(socket: impl AsFd) -> Result<OwnedFd> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = RecvAncillaryBuffer::new(&mut space);
-    recvmsg(socket, &mut [IoSliceMut::new(&mut [0])], &mut control, RecvFlags::CMSG_CLOEXEC)?;
-    let files = control.drain().filter_map(|m| if let RecvAncillaryMessage::ScmRights(files) = m { Some(files) } else { None });
-    files.flatten().next().ok_or(Error::new(ErrorKind::UnexpectedEof, "no file was passed"))
-}
-
 /// Finds one of our programs that is not for users: next to the running one, or where packages
 /// put it.
 pub fn helper(name: &str) -> Result<PathBuf> {
     let me = std::env::current_exe()?;
     let dir = me.parent().unwrap_or(Path::new("/"));
+    let name = &format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let places = [dir.join(name), dir.join("../lib/yon").join(name)];
     places.into_iter().find(|p| p.is_file()).ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{name} is not installed")))
 }
 
 /// Writes a line to the log. Losing the log is no reason to stop.
 pub fn log(line: &str) {
-    let _ = writeln!(std::io::stderr(), "{line}");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::net::UnixStream;
-
-    #[test]
-    fn a_file_passes_through_a_socket() {
-        let (mut a, mut b) = UnixStream::pair().unwrap();
-        let (mut near, far) = UnixStream::pair().unwrap();
-        send(&mut a, &Answer::Accepted(2)).unwrap();
-        send_file(&a, &far).unwrap();
-        drop(far);
-        assert_eq!(receive::<Answer>(&mut b, 100).unwrap(), Answer::Accepted(2));
-        let mut far = UnixStream::from(receive_file(&b).unwrap());
-        near.write_all(b"hi").unwrap();
-        let mut two = [0; 2];
-        far.read_exact(&mut two).unwrap();
-        assert_eq!(&two, b"hi");
-        a.write_all(&[0]).unwrap();
-        assert!(receive_file(&b).is_err(), "a byte without a file");
-        drop(a);
-        assert!(receive_file(&b).is_err(), "nothing");
+    #[cfg(windows)]
+    if let Ok(mut file) = windows::log_file() {
+        let _ = writeln!(file, "{} {line}", windows::now());
+        return;
     }
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
