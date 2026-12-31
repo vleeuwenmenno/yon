@@ -1,0 +1,45 @@
+name: Homebrew
+
+# Runs when a person publishes the draft that the release workflow made. Needs the repository
+# vleeuwenmenno/homebrew-tap, and a deploy key that may write to it in the secret TAP_KEY.
+on:
+  release:
+    types: [released]
+
+permissions:
+  contents: read
+
+jobs:
+  formula:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: vleeuwenmenno/homebrew-tap, path: tap, ssh-key: "${{ secrets.TAP_KEY }}" }
+      - name: Write the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="yon-${TAG#v}-macos-universal.tar.gz"
+          gh release download "$TAG" -p "$file"
+          mkdir -p tap/Formula
+          packaging/homebrew.sh "${TAG#v}" "$file" > tap/Formula/yon.rb
+      - name: Try it
+        run: |
+          brew tap-new --no-git vleeuwenmenno/tap
+          cp tap/Formula/yon.rb "$(brew --repository vleeuwenmenno/tap)/Formula/"
+          brew audit --strict --online vleeuwenmenno/tap/yon
+          brew install vleeuwenmenno/tap/yon
+          brew test vleeuwenmenno/tap/yon
+      - name: Put it in the tap
+        run: |
+          cd tap
+          git add Formula/yon.rb
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "yon ${TAG#v}"
+          git push
