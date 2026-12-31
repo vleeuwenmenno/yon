@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use yon_screen::{Receiver, Screen};
-use yon_wire::message::{self, Login, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer};
+use yon_wire::message::{self, Login, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, SessionId, Size, Start, ToClient, ToServer, Tunnel, TunnelAnswer};
 use yon_wire::proof::{HostKey, Proof, Purpose, Statement};
 use yon_wire::quic::{self, Close, SERVER_NAME};
 
@@ -171,10 +171,26 @@ fn return_key(seed: u8) -> [u8; 32] {
 }
 fn start(return_seed: u8) -> Open {
     let terminal = Some(Size { cols: 80, rows: 24, cursor_row: 0 });
-    Open::Start(Start { return_key: return_key(return_seed), terminal, command: None, asked_before: None, language: vec![] })
+    Open::Start(Start {
+        return_key: return_key(return_seed),
+        terminal,
+        command: None,
+        asked_before: None,
+        forward_agent: false,
+        only_tunnels: false,
+        language: vec![],
+    })
 }
 fn run(return_seed: u8, command: &str) -> Open {
-    Open::Start(Start { return_key: return_key(return_seed), terminal: None, command: Some(command.into()), asked_before: None, language: vec![] })
+    Open::Start(Start {
+        return_key: return_key(return_seed),
+        terminal: None,
+        command: Some(command.into()),
+        asked_before: None,
+        forward_agent: false,
+        only_tunnels: false,
+        language: vec![],
+    })
 }
 /// Waits, but not for ever.
 async fn until(done: impl Fn() -> bool) {
@@ -281,6 +297,99 @@ async fn a_restricted_key_does_what_it_may_and_no_more() {
     let mut client = server.connect().await;
     let elsewhere = client.login(me, [5; 16], (3, Purpose::Login), run(2, "true"));
     assert!(is_refused(&client.log_in(elsewhere).await), "from another network than it may");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_leads_where_the_key_may_go() {
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = echo.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = echo.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = socket.split();
+                tokio::io::copy(&mut read, &mut write).await
+            });
+        }
+    });
+    let keys = format!(
+        "{}\nrestrict {}\nrestrict,port-forwarding,permitopen=\"127.0.0.1:{port}\" {}\ncommand=\"echo no\",permitopen=\"127.0.0.1:1\" {}",
+        public(1),
+        public(3),
+        public(4),
+        public(5)
+    );
+    let server = Server::with_keys("tunnel", &keys);
+    let only_tunnels = || match run(2, "") {
+        Open::Start(start) => Open::Start(Start { command: None, only_tunnels: true, ..start }),
+        other => other,
+    };
+    for (seed, may_start, may_connect) in [(1, true, true), (3, false, false), (4, true, true), (5, true, false)] {
+        let mut client = server.connect().await;
+        let login = client.login(&server.user, [seed; 16], (seed, Purpose::Login), only_tunnels());
+        match client.log_in(login).await {
+            ToClient::Accepted { .. } => assert!(may_start, "{seed}"),
+            ToClient::Failed(why) => {
+                assert!(!may_start && why.contains("not allowed"), "{seed}: {why}");
+                continue;
+            }
+            other => panic!("{seed}: {other:?}"),
+        }
+        // More than all windows, both ways at once, and an end that only half closes.
+        let data: Vec<u8> = (0..5_000_000u32).map(|n| ((n * 7) >> 3) as u8).collect();
+        let (mut send, mut receive) = tokio::time::timeout(PATIENCE, client.connection.open_bi()).await.expect("room for a tunnel").unwrap();
+        message::send(&mut send, &Tunnel { host: "127.0.0.1".into(), port }).await.unwrap();
+        let answer: TunnelAnswer = tokio::time::timeout(PATIENCE, message::receive(&mut receive, 1024)).await.unwrap().unwrap();
+        assert_eq!(answer.is_ok(), may_connect, "{seed}: {answer:?}");
+        if may_connect {
+            let sent = data.clone();
+            let sending = tokio::spawn(async move {
+                send.write_all(&sent).await.unwrap();
+                send.finish().unwrap();
+            });
+            let back = tokio::time::timeout(PATIENCE, receive.read_to_end(10_000_000)).await.unwrap().unwrap();
+            assert!(back == data, "{seed}: {} of {} bytes, or others", back.len(), data.len());
+            sending.await.unwrap();
+            // A port where nobody listens, and the session is still there after that.
+            let (mut send, mut receive) = client.connection.open_bi().await.unwrap();
+            message::send(&mut send, &Tunnel { host: "127.0.0.1".into(), port: 1 }).await.unwrap();
+            let answer: TunnelAnswer = message::receive(&mut receive, 1024).await.unwrap();
+            assert!(answer.is_err(), "{seed}");
+        }
+        assert_eq!(server.sessions().len(), 1);
+        client.say(&ToServer::Close).await;
+        until(|| server.sessions().is_empty()).await;
+    }
+}
+
+/// Without a login there are no tunnels, and a client that did not offer its agent is not asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_is_lent_only_if_offered_and_allowed() {
+    let server = Server::with_keys("agent", &format!("{}\nno-agent-forwarding {}", public(1), public(3)));
+    let ask = "import socket,os\ns=socket.socket(socket.AF_UNIX);s.connect(os.environ['SSH_AUTH_SOCK']);s.sendall(b'\\0\\0\\0\\1\\x0b');print(s.recv(9))";
+    let command = format!("test -S \"$SSH_AUTH_SOCK\" && stat -c %a \"$(dirname $SSH_AUTH_SOCK)\" && python3 -c \"{ask}\" || echo none");
+    for (seed, offered, expected) in [(1, true, "700\nb'hello'\n"), (1, false, "none\n"), (3, true, "none\n")] {
+        let mut client = server.connect().await;
+        let stranger = tokio::time::timeout(Duration::from_millis(200), client.connection.open_bi()).await;
+        assert!(stranger.is_err(), "a tunnel before the login");
+        let Open::Start(start) = run(2, &command) else { unreachable!() };
+        let login =
+            client.login(&server.user, [seed + u8::from(offered) * 8; 16], (seed, Purpose::Login), Open::Start(Start { forward_agent: offered, ..start }));
+        quic::lend_agent(&client.connection);
+        assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+        let connection = client.connection.clone();
+        let lend = tokio::spawn(async move {
+            let (mut send, mut receive) = connection.accept_bi().await.unwrap();
+            let mut wish = [0; 5];
+            receive.read_exact(&mut wish).await.unwrap();
+            assert_eq!(wish, [0, 0, 0, 1, 11]);
+            send.write_all(b"hello").await.unwrap();
+            let _ = receive.read_to_end(9).await;
+        });
+        assert_eq!(client.output().await, (expected.into(), 0), "{seed} {offered}");
+        lend.abort();
+    }
+    let left = || std::fs::read_dir(&server.home).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("yon-agent"));
+    until(|| !left()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -566,7 +675,7 @@ async fn there_is_no_connection_without_post_quantum() {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(Anyone))
             .with_no_client_auth();
-        tls.alpn_protocols = vec![b"yon/2".to_vec()];
+        tls.alpn_protocols = vec![b"yon/3".to_vec()];
         let config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap()));
         let endpoint = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
         let result = endpoint.connect_with(config, server.address, SERVER_NAME).unwrap().await;

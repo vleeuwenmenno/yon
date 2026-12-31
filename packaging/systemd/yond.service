@@ -7,6 +7,8 @@ After=yond-keygen.service yond-login.socket
 [Service]
 Type=notify
 ExecStart=/usr/bin/yond
+# If the whole machine stops, clients need not wait for their sessions. Runs as root, to ask systemd.
+ExecStop=-+/bin/sh -c 'systemctl is-system-running | grep -qx stopping && kill -USR1 "$MAINPID"'
 LoadCredential=host_key:/etc/yon/host_key
 Restart=on-failure
 RestartSec=1

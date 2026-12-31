@@ -42,6 +42,9 @@ pub struct Stats {
     pub history_bytes: u64,
     /// Bytes that programs printed on the server. Only known while someone looks.
     pub printed: Option<u64>,
+    /// Bytes that went through tunnels.
+    pub tunnels_sent: u64,
+    pub tunnels_received: u64,
     pub packets: u64,
     pub lost_packets: u64,
     pub packets_received: u64,
@@ -212,20 +215,31 @@ fn details(sessions: &[Stats]) -> String {
         line("typing", format!("keys shown after {:.0} ms, 95 % within {:.0} ms{waiting}", s.key_ms, s.key_p95_ms));
         line("guesses", format!("{} shown ahead of the server, {} wrong", s.guessed, s.guessed_wrong));
         line("total", format!("{}, on average {}/s", size(total), bytes(total as f64 / s.seconds.max(1) as f64)));
-        let contents = s.screen_bytes + s.history_bytes;
+        let contents = s.screen_bytes + s.history_bytes + s.tunnels_received;
+        let tunnels = |n: u64| if s.tunnels_sent + s.tunnels_received > 0 { format!("{} tunnels, ", size(n)) } else { String::new() };
         let rest = |total: u64, contents: u64| size(total.saturating_sub(contents));
         line(
             "  down",
             format!(
-                "{:>9}   {} in {} screens, {} scrollback, {} packaging",
+                "{:>9}   {} in {} screens, {} scrollback, {}{} packaging",
                 size(s.received),
                 size(s.screen_bytes),
                 s.screens,
                 size(s.history_bytes),
+                tunnels(s.tunnels_received),
                 rest(s.received, contents)
             ),
         );
-        line("  up", format!("{:>9}   {} typed, {} packaging and confirmations", size(s.sent), size(s.typed), rest(s.sent, s.typed)));
+        line(
+            "  up",
+            format!(
+                "{:>9}   {} typed, {}{} packaging and confirmations",
+                size(s.sent),
+                size(s.typed),
+                tunnels(s.tunnels_sent),
+                rest(s.sent, s.typed + s.tunnels_sent)
+            ),
+        );
         match s.printed {
             Some(printed) if printed > total => line("programs", format!("printed {}; yon needed {:.1} % of that", size(printed), share(total, printed))),
             Some(printed) => line("programs", format!("printed {}", size(printed))),

@@ -9,22 +9,10 @@ use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use yon_local::log;
+use yon_local::{Ports, log};
 
 /// Options about what yon does not have.
-const HARMLESS: [&str; 11] = [
-    "agent-forwarding",
-    "no-agent-forwarding",
-    "no-port-forwarding",
-    "no-user-rc",
-    "no-x11-forwarding",
-    "permitlisten",
-    "permitopen",
-    "port-forwarding",
-    "tunnel",
-    "user-rc",
-    "x11-forwarding",
-];
+const HARMLESS: [&str; 6] = ["no-user-rc", "no-x11-forwarding", "permitlisten", "tunnel", "user-rc", "x11-forwarding"];
 const MAX_FILE: u64 = 1 << 20;
 
 /// What a key that may log in is allowed to do.
@@ -34,6 +22,10 @@ pub struct Allowed {
     pub command: Option<String>,
     /// Whether it may have a terminal.
     pub terminal: bool,
+    /// Where its tunnels may lead.
+    pub ports: Ports,
+    /// Whether its sessions may use the user's SSH agent.
+    pub agent: bool,
 }
 
 /// What this key may do according to the first of the files that lets it in. Call it with the
@@ -75,7 +67,8 @@ fn allows(line: &str, key: &PublicKey, client: IpAddr) -> Option<Allowed> {
 
 /// Ignoring a restriction would turn a backup key into a full shell, so an unknown one refuses.
 fn read_options(options: &[&str], client: IpAddr) -> std::result::Result<Allowed, String> {
-    let mut allowed = Allowed { command: None, terminal: true };
+    let mut allowed = Allowed { command: None, terminal: true, ports: Ports::All, agent: true };
+    let (mut may_tunnel, mut places) = (true, Vec::new());
     for option in options {
         let (name, value) = option.split_once('=').map_or((*option, None), |(n, v)| (n, Some(v)));
         let value = match value.map(|v| v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).ok_or(v)) {
@@ -83,8 +76,14 @@ fn read_options(options: &[&str], client: IpAddr) -> std::result::Result<Allowed
             value => value.and_then(std::result::Result::ok).map(|v| v.replace("\\\"", "\"")),
         };
         match (name.to_ascii_lowercase().as_str(), value) {
-            ("no-pty" | "restrict", None) => allowed.terminal = false,
+            ("restrict", None) => (allowed.terminal, allowed.agent, may_tunnel) = (false, false, false),
+            ("no-pty", None) => allowed.terminal = false,
             ("pty", None) => allowed.terminal = true,
+            ("no-agent-forwarding", None) => allowed.agent = false,
+            ("agent-forwarding", None) => allowed.agent = true,
+            ("no-port-forwarding", None) => may_tunnel = false,
+            ("port-forwarding", None) => may_tunnel = true,
+            ("permitopen", Some(place)) => places.push(read_place(&place).ok_or_else(|| format!("cannot read permitopen {place}"))?),
             ("command", Some(command)) if allowed.command.is_none() => allowed.command = Some(command),
             ("from", Some(list)) => {
                 if !is_from(&list, client)? {
@@ -101,7 +100,21 @@ fn read_options(options: &[&str], client: IpAddr) -> std::result::Result<Allowed
             _ => return Err(format!("yon does not support its option {name}")),
         }
     }
+    if !may_tunnel {
+        allowed.ports = Ports::None;
+    } else if !places.is_empty() {
+        allowed.ports = Ports::Only(places);
+    }
     Ok(allowed)
+}
+
+/// `HOST:PORT`, where the port can be `*`. An address of IPv6 is in brackets.
+fn read_place(text: &str) -> Option<(String, Option<u16>)> {
+    let (host, port) = text.rsplit_once(':')?;
+    let is_v6 = host.starts_with('[') && host.ends_with(']');
+    let host = if is_v6 { &host[1..host.len() - 1] } else { host };
+    let port = if port == "*" { None } else { Some(port.parse().ok().filter(|p| *p > 0)?) };
+    (!host.is_empty() && (is_v6 || !host.contains(':'))).then(|| (host.into(), port))
 }
 
 /// OpenSSH's `from`: addresses, networks and patterns; one with `!` in front forbids. Host names
@@ -248,14 +261,26 @@ mod tests {
     #[test]
     fn restrictions_are_never_ignored() {
         let (key, client): (PublicKey, IpAddr) = (KEY.parse().unwrap(), "10.1.2.3".parse().unwrap());
-        let free = Some(Allowed { command: None, terminal: true });
-        let plain = Some(Allowed { command: None, terminal: false });
-        let only = |command: &str, terminal| Some(Allowed { command: Some(command.into()), terminal });
+        let all = Allowed { command: None, terminal: true, ports: Ports::All, agent: true };
+        let free = Some(all.clone());
+        let plain = Some(Allowed { terminal: false, ..all.clone() });
+        let none = Allowed { command: None, terminal: false, ports: Ports::None, agent: false };
+        let only = |command: &str, terminal| Some(Allowed { command: Some(command.into()), terminal, ..all.clone() });
+        let to = |places: &[(&str, Option<u16>)]| Ports::Only(places.iter().map(|(h, p)| ((*h).into(), *p)).collect());
         for (line, expected) in [
             (KEY.to_owned(), free.clone()),
             (format!("{KEY} me@laptop"), free.clone()),
             (format!("  {KEY}"), free.clone()),
-            (format!("no-port-forwarding,no-X11-forwarding {KEY}"), free.clone()),
+            (format!("no-port-forwarding,no-X11-forwarding {KEY}"), Some(Allowed { ports: Ports::None, ..all.clone() })),
+            (format!("no-agent-forwarding {KEY}"), Some(Allowed { agent: false, ..all.clone() })),
+            (format!("restrict,agent-forwarding {KEY}"), Some(Allowed { agent: true, ..none.clone() })),
+            (format!("restrict,port-forwarding,permitopen=\"db:5432\" {KEY}"), Some(Allowed { ports: to(&[("db", Some(5432))]), ..none.clone() })),
+            (format!("restrict,permitopen=\"db:5432\" {KEY}"), Some(none.clone())),
+            (format!("permitopen=\"[::1]:80\",permitopen=\"*:*\" {KEY}"), Some(Allowed { ports: to(&[("::1", Some(80)), ("*", None)]), ..all.clone() })),
+            (format!("permitopen=\"::1:80\" {KEY}"), None),
+            (format!("permitopen=\"80\" {KEY}"), None),
+            (format!("permitopen=\"db:0\" {KEY}"), None),
+            (format!("permitopen {KEY}"), None),
             (format!("# {KEY}"), None),
             (OTHER.to_owned(), None),
             (format!("command=\"backup\" {KEY}"), only("backup", true)),
@@ -264,8 +289,8 @@ mod tests {
             (format!("command=backup {KEY}"), None),
             (format!("command {KEY}"), None),
             (format!("no-pty {KEY}"), plain.clone()),
-            (format!("restrict {KEY}"), plain),
-            (format!("restrict,pty {KEY}"), free.clone()),
+            (format!("restrict {KEY}"), Some(none.clone())),
+            (format!("restrict,pty {KEY}"), Some(Allowed { terminal: true, ..none })),
             (format!("from=\"10.0.0.0/8\" {KEY}"), free.clone()),
             (format!("from=\"192.168.0.0/16,10.1.2.*\" {KEY}"), free.clone()),
             (format!("from=\"10.0.0.0/8,!10.1.2.3\" {KEY}"), None),

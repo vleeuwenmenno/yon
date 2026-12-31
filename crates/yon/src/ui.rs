@@ -1,12 +1,14 @@
 //! Runs a session in the user's terminal.
 
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
+use crate::forward::{Forward, Numbers};
 use crate::log::Log;
 use crate::stats::{Offer, Stats, Traffic, bytes};
 use crate::target::Target;
 use crate::terminal::{self, Escape, RawMode};
 use anyhow::{Result, bail};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -22,6 +24,8 @@ const STALLED_AFTER: Duration = Duration::from_secs(4);
 const STALLED_AGAIN: Duration = Duration::from_secs(5);
 /// Most time spent telling the server that we leave.
 const GOODBYE: Duration = Duration::from_secs(1);
+/// How long a notice stays.
+const NOTICE: Duration = Duration::from_secs(5);
 const CTRL_C: u8 = 3;
 /// How often to ask the server how much the program printed.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
@@ -50,6 +54,10 @@ struct Ui {
     status: Option<(String, Instant)>,
     /// Since when there is no connection, after there was one.
     down: Option<Instant>,
+    /// The server said that it restarts.
+    restarts: bool,
+    notice: Option<(String, Instant)>,
+    tunnels: Arc<Numbers>,
     traffic: Traffic,
     started: Instant,
     first_screen: Option<Duration>,
@@ -80,7 +88,7 @@ pub struct Options {
     pub summary: bool,
 }
 
-pub async fn run(target: Target, options: Options) -> Result<i32> {
+pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i32> {
     let started = Instant::now();
     let raw = RawMode::start()?;
     let mut keyboard = terminal::keyboard();
@@ -89,9 +97,11 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
     let (send, mut events) = mpsc::channel(256);
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
-    let connector = tokio::spawn(keep_connected(target, Wanted { terminal: true, command: options.command }, send, stalled));
+    let tunnels = forward.numbers.clone();
+    let wanted = Wanted { terminal: true, command: options.command, only_tunnels: false, forward };
+    let connector = tokio::spawn(keep_connected(target, wanted, send, stalled));
 
-    let mut ui = Ui::new(name, row, options.predict, started);
+    let mut ui = Ui::new(name, row, options.predict, started, tunnels);
     let offer = Offer::start();
     let mut resized = signal(SignalKind::window_change())?;
     let mut terminated = signal(SignalKind::terminate())?;
@@ -135,7 +145,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                     }
                 }
                 // A program that does not read may leave keys waiting; that is no reason to reconnect.
-                let silence = pulse.silence(ui.link.as_ref().map(|(_, l)| l), ui.waiting() > Duration::ZERO);
+                let silence = pulse.silence(ui.link.as_ref().map(|(_, l)| l), ui.waiting() > Duration::ZERO || ui.tunnels.waiting.load(Ordering::Relaxed) > 0);
                 if ui.link.is_some() && ui.status.is_none() && silence > STALLED_AFTER && last_stall.elapsed() > STALLED_AGAIN {
                     last_stall = now;
                     stall.send_modify(|n| *n += 1);
@@ -189,7 +199,7 @@ pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&L
 }
 
 impl Ui {
-    fn new(name: String, row: u16, predict: bool, started: Instant) -> Self {
+    fn new(name: String, row: u16, predict: bool, started: Instant, tunnels: Arc<Numbers>) -> Self {
         let (cols, rows) = terminal::size();
         Self {
             name,
@@ -204,6 +214,9 @@ impl Ui {
             link: None,
             status: Some(("connecting".into(), started)),
             down: None,
+            restarts: false,
+            notice: None,
+            tunnels,
             traffic: Traffic::default(),
             started,
             first_screen: None,
@@ -307,7 +320,9 @@ impl Ui {
                 self.log.ready();
                 self.send_input();
             }
-            Event::Down(number) if current == Some(number) => {
+            Event::Notice(text) => self.notice = Some((text, Instant::now())),
+            Event::Down(number, restarts) if current == Some(number) => {
+                self.restarts = restarts;
                 self.traffic.count(self.link.as_ref());
                 self.link = None;
                 self.down = Some(Instant::now());
@@ -353,7 +368,7 @@ impl Ui {
             },
             Event::Failed(e) => return Some(End::Failed(e)),
             // From a connection we no longer use.
-            Event::Down(_) | Event::Update(..) | Event::Lines(..) | Event::Message(..) => {}
+            Event::Down(..) | Event::Update(..) | Event::Lines(..) | Event::Message(..) => {}
         }
         None
     }
@@ -380,13 +395,17 @@ impl Ui {
         let text = match (&self.status, self.down) {
             (Some((status, since)), _) if since.elapsed() > TELL_AFTER => format!("{status} for {} s (Ctrl-C stops)", since.elapsed().as_secs()),
             (Some(_), _) => return None,
+            (None, Some(since)) if since.elapsed() > TELL_AFTER => {
+                let what = if self.restarts { format!("yond on {} restarts, gone", self.name) } else { format!("no connection to {}", self.name) };
+                format!("{what} for {} s{} (Enter ~ . leaves)", since.elapsed().as_secs(), keys(self.log.bytes.len()))
+            }
             (None, _) if waiting > TELL_AFTER => {
                 format!("no answer from {} for {} s{} (Enter ~ . leaves)", self.name, waiting.as_secs(), keys(self.log.bytes.len()))
             }
-            (None, Some(since)) if since.elapsed() > TELL_AFTER => {
-                format!("no connection to {} for {} s (Enter ~ . leaves)", self.name, since.elapsed().as_secs())
-            }
-            _ => return None,
+            _ => match &self.notice {
+                Some((text, since)) if since.elapsed() < NOTICE => text.clone(),
+                _ => return None,
+            },
         };
         Some(format!(" {text} "))
     }
@@ -450,6 +469,8 @@ impl Ui {
             screen_bytes: traffic.screen,
             history_bytes: traffic.history,
             printed: traffic.printed,
+            tunnels_sent: self.tunnels.passed.sent.load(Ordering::Relaxed),
+            tunnels_received: self.tunnels.passed.received.load(Ordering::Relaxed),
             packets: traffic.packets.total,
             lost_packets: traffic.lost.total,
             packets_received: traffic.packets_received.total,

@@ -1,10 +1,10 @@
 # Protocol
 
-Version 2. Code: [crates/wire](../crates/wire). Reasons are in [design.md](design.md). Numbers are starting values, not measurements.
+Version 3. Code: [crates/wire](../crates/wire). Reasons are in [design.md](design.md). Numbers are starting values, not measurements.
 
 ## Connection
 
-QUIC v1 with TLS 1.3 and the protocol name `yon/2`. Key exchange is X25519MLKEM768 only. Session tickets and early data are off.
+QUIC v1 with TLS 1.3 and the protocol name `yon/3`. Key exchange is X25519MLKEM768 only. Session tickets and early data are off.
 
 The server shows its bare Ed25519 host key ([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)), without a certificate: there is nothing else to check, and it saves bytes. The fingerprint is written as in SSH: `SHA256:` and the base64 hash of the public key in SSH format.
 
@@ -34,7 +34,7 @@ A key proof is an OpenSSH `SSHSIG` signature with namespace `yon-login-1` over:
 - the challenge
 - 32 bytes exported from the TLS connection, label `yon login 1`
 - the hash in the host key's fingerprint
-- the user name, the session number, and for a new session its return key, its command, whether it has a terminal, and whether the client asked before
+- the user name, the session number, and for a new session its return key, its command, whether it has a terminal, whether the client asked before, whether it lends its SSH agent, and whether it wants only tunnels
 
 The last line keeps a network process in the wrong hands from asking for something else than the user did. It could still lie about the client's address, which `from=` and the log depend on.
 
@@ -80,6 +80,18 @@ Titles and clipboard text come from programs on the server. The client strips co
 
 Losing the connection does not stop the command. The client reconnects and says how much output it has; the server says how much input the command took. At most 4 MB of output, of each kind, and 1 MB of input wait to be confirmed. Beyond that, the command waits.
 
+## Tunnels
+
+For each connection to a port of `-L` the client opens a stream. The first message is a host and a port. The session connects to those, as the user, and answers with nothing or a reason. Then everything passes as it is, and each direction can end on its own. The client sends the program's first bytes along with the message, so the first answer takes one round trip.
+
+If a tunnel breaks, the client resets the program's connection, so that half a file is not taken for a whole one. At most 64 tunnels are open at once; more wait. They have the lowest priority of all streams, but on a full link they still make the router's queue longer: [measured](research.md#tunnels).
+
+With `-N` the session runs no program, and lasts until the client leaves.
+
+## The SSH agent
+
+With `-A`, the session makes a socket that only its user can reach, and sets `SSH_AUTH_SOCK`. For each program that connects, the server opens a stream to the client, at most 8 at once. On it are the messages of the [agent protocol](https://datatracker.ietf.org/doc/draft-ietf-sshm-ssh-agent/). The client passes on two: the wish for the list of keys, and for a signature. It refuses all others. Without `-A` the client allows no such streams.
+
 ## Inside the server
 
 | Between | Messages |
@@ -89,9 +101,12 @@ Losing the connection does not stop the command. The client reconnects and says 
 | Login → session | Once: shell, environment, and what to start |
 | Network → session | A client is there, its messages, its confirmations, and which messages went out |
 | Session → network | Messages, updates, scrollback |
+| Network ↔ session | Sockets, passed through a second one: one end of each tunnel, and each program that wants the agent |
+
+The network process does not know where tunnels lead. The login process tells the session what the key allows.
 
 A session may be 8 messages and 4 batches of scrollback ahead of what went out. The network process disconnects one that sends more, and keeps at most 16 MB for one, so no session can fill its memory.
 
 ## Changing the protocol
 
-Until the first release there is no compatibility. After it, an incompatible change gets a new protocol name, and a server supports the current and the previous one. Without a shared version, the client says which side is too old.
+Until version 1.0 there is no compatibility. After it, an incompatible change gets a new protocol name, and a server supports the current and the previous one. Without a shared version, the client says which side is too old.

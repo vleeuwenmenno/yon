@@ -14,9 +14,12 @@ use tokio::io::{AsyncWriteExt, BufReader, Interest};
 use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
-use yon_local::{Answer, FromSession, LINES_AHEAD, LOGIN_SOCKET, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, helper, log, receive_file};
+use tokio::task::JoinSet;
+use yon_local::{
+    Answer, FromSession, LINES_AHEAD, LOGIN_SOCKET, MAX_FRAME, MAX_LOGIN, MESSAGES_AHEAD, Request, ToSession, helper, log, receive_file, send_file,
+};
 use yon_wire::message::{self, MAX_BEFORE_LOGIN, MAX_MESSAGE, Open, Positions, ToClient, ToServer};
-use yon_wire::quic::{self, Close};
+use yon_wire::quic::{self, Close, Passed};
 
 /// Time to log in; leaves a person time to compare a fingerprint.
 const LOGIN_TIME: Duration = Duration::from_secs(120);
@@ -35,6 +38,9 @@ const LARGE_UPDATES: usize = 4;
 const LOGIN_ENDS: Duration = Duration::from_secs(15);
 /// Time for the last messages to arrive.
 const LAST_WORDS: Duration = Duration::from_secs(5);
+
+/// If a session ends without a word, the machine may be stopping. We hear that within this time.
+const REASON: Duration = Duration::from_secs(2);
 
 /// Who decides about logins.
 pub enum Logins {
@@ -219,10 +225,14 @@ impl Server {
 /// Passes messages between a client and its session until one of them leaves.
 async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
     let Channel { connection, send, receive } = channel;
-    let (from_session, mut to_session) = accepted.session.into_split();
+    let mut session = accepted.session;
     let round_trip = connection.rtt().as_micros() as u64;
     let attach = ToSession::Attach { lines: accepted.lines, output: accepted.output, round_trip };
-    message::send(&mut to_session, &attach).await?;
+    message::send(&mut session, &attach).await?;
+    let (door, far) = UnixStream::pair()?;
+    session.async_io(Interest::WRITABLE, || send_file(&session, &far)).await?;
+    drop(far);
+    let (from_session, mut to_session) = session.into_split();
     let (session, mut waiting) = mpsc::channel(64);
     let (messages, messages_out) = mpsc::channel(MESSAGES_AHEAD);
     let (updates, updates_out) = mpsc::channel(256);
@@ -241,7 +251,9 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
         let read = read_session(BufReader::new(from_session), messages, updates, scrollback);
         let (read, sent) = tokio::join!(read, send_messages(send, messages_out, &session));
         let mut send = sent?;
-        read?;
+        if !read? {
+            tokio::time::sleep(REASON).await;
+        }
         send.finish()?;
         let _ = tokio::time::timeout(LAST_WORDS, send.stopped()).await;
         connection.close(Close::Done.into(), b"");
@@ -253,6 +265,8 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
         end = read_confirmations(&connection, &session) => end,
         end = send_updates(&connection, updates_out) => end,
         end = send_scrollback(&connection, scrollback_out, &session) => end,
+        end = pass_tunnels(&connection, &door) => end,
+        end = pass_agent(&connection, &door) => end,
     };
     let reason = connection.close_reason();
     connection.close(Close::Confused.into(), b"");
@@ -267,6 +281,39 @@ async fn relay(channel: Channel, accepted: Accepted) -> Result<()> {
     }
     // Losing a connection is normal; anything else is worth a line in the log.
     if reason.is_some() { Ok(()) } else { end }
+}
+
+/// Gives the session one end of each stream that the client opens. What it is for, and whether
+/// that is allowed, is between those two.
+async fn pass_tunnels(connection: &Connection, door: &UnixStream) -> Result<()> {
+    let mut tunnels = JoinSet::new();
+    loop {
+        let stream = connection.accept_bi().await?;
+        while tunnels.try_join_next().is_some() {}
+        let Ok((near, far)) = UnixStream::pair() else { continue };
+        if door.async_io(Interest::WRITABLE, || send_file(door, &far)).await.is_err() {
+            return std::future::pending().await; // the session is over; its last words may still be under way
+        }
+        tunnels.spawn(pass(near, stream));
+    }
+}
+
+/// Opens a stream to the client for each program that the session lets through. A client that did
+/// not offer its agent allows none.
+async fn pass_agent(connection: &Connection, door: &UnixStream) -> Result<()> {
+    let mut users = JoinSet::new();
+    loop {
+        let Ok(program) = door.async_io(Interest::READABLE, || receive_file(door)).await else { return std::future::pending().await };
+        while users.try_join_next().is_some() {}
+        let program = std::os::unix::net::UnixStream::from(program);
+        let Ok(program) = program.set_nonblocking(true).and_then(|()| UnixStream::from_std(program)) else { continue };
+        users.spawn(pass(program, connection.open_bi().await?));
+    }
+}
+
+async fn pass(socket: UnixStream, stream: (SendStream, RecvStream)) {
+    // Either side may break off. That concerns only the two of them.
+    let _ = quic::join(socket, stream, &Passed::default(), async |_| Ok(())).await;
 }
 
 /// Sends the last message of a connection, and waits a moment until it has arrived.
@@ -305,16 +352,18 @@ struct Held<T> {
 
 /// Reads until the session closes. It never waits for the network, so that large messages do not
 /// keep the screen waiting. A session belongs to its user, who may have changed it, so what it
-/// can make us keep has limits.
+/// can make us keep has limits. Returns whether the session said that it was over.
 async fn read_session(
     mut session: BufReader<OwnedReadHalf>,
     messages: mpsc::Sender<Held<ToClient>>,
     updates: mpsc::Sender<Held<Vec<u8>>>,
     scrollback: mpsc::Sender<Held<Vec<u8>>>,
-) -> Result<()> {
+) -> Result<bool> {
+    let mut is_over = false;
     let (memory, memory_for_updates) = (Arc::new(Semaphore::new(MAX_HELD)), Arc::new(Semaphore::new(MAX_HELD_UPDATES)));
     while let Ok(bytes) = message::receive_bytes(&mut session, MAX_FRAME).await {
         let frame = message::decode(&bytes)?;
+        is_over |= matches!(frame, FromSession::Message(ToClient::Exit(_) | ToClient::Failed(_)));
         let memory = if matches!(frame, FromSession::Update(_)) { &memory_for_updates } else { &memory };
         let is_allowed = match (frame, memory.clone().try_acquire_many_owned(bytes.len() as u32)) {
             (FromSession::Message(contents), Ok(_room)) => messages.try_send(Held { contents, _room }).is_ok(),
@@ -326,7 +375,7 @@ async fn read_session(
         };
         ensure!(is_allowed, "a session sends more than it may");
     }
-    Ok(())
+    Ok(is_over)
 }
 
 async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<Held<ToClient>>, session: &mpsc::Sender<ToSession>) -> Result<SendStream> {

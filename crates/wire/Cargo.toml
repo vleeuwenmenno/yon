@@ -23,7 +23,7 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 serde = { version = "1", features = ["derive"] }
 ssh-encoding = { version = "0.2", features = ["std"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519", "p256"] }
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "macros"] }
 
 [dev-dependencies]
 sha2 = "0.10"

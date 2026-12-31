@@ -3,6 +3,7 @@
 mod command;
 mod connect;
 mod files;
+mod forward;
 mod keys;
 mod log;
 mod network;
@@ -11,7 +12,8 @@ mod target;
 mod terminal;
 mod ui;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use forward::Forward;
 use std::io::IsTerminal;
 use target::{Options, Target};
 
@@ -27,6 +29,10 @@ usage: yon [OPTIONS] [USER@]HOST [COMMAND...]
   -i, --key FILE     use only this key
   -t                 run COMMAND in a terminal, for programs such as htop
   -n                 give COMMAND no input
+  -L [ADDRESS:]PORT:HOST:HOSTPORT
+                     lead a port here to one that the server can reach
+  -N                 run nothing, for tunnels alone
+  -A                 let programs on the server use your SSH agent
       --no-predict   show only what the server has confirmed
       --stats        print a summary at the end
 
@@ -34,8 +40,8 @@ HOST can be a name from ~/.ssh/config. Settings are in ~/.config/yon/config.toml
 Inside a session, Enter ~ . leaves at once. Like ssh, yon ends with the status of COMMAND, or 255.";
 
 enum Task {
-    Terminal(Options, ui::Options),
-    Command(Options, command::Options),
+    Terminal(Options, Vec<String>, ui::Options),
+    Command(Options, Vec<String>, command::Options),
     Stat(stats::Format),
     Keys(Options),
     Print(String),
@@ -57,16 +63,17 @@ fn run() -> Result<i32> {
         Task::Print(text) => println!("{text}"),
         Task::Stat(format) => stats::show(format)?,
         Task::Keys(options) => println!("{}", keys::list(options)?),
-        Task::Terminal(options, ui) => return connect(options, |target| ui::run(target, ui)),
-        Task::Command(options, command) => return connect(options, |target| command::run(target, command)),
+        Task::Terminal(options, tunnels, ui) => return connect(options, &tunnels, |target, forward| ui::run(target, ui, forward)),
+        Task::Command(options, tunnels, command) => return connect(options, &tunnels, |target, forward| command::run(target, command, forward)),
     }
     Ok(0)
 }
 
-fn connect<F: Future<Output = Result<i32>>>(options: Options, run: impl FnOnce(Target) -> F) -> Result<i32> {
+fn connect<F: Future<Output = Result<i32>>>(options: Options, tunnels: &[String], run: impl FnOnce(Target, Forward) -> F) -> Result<i32> {
     let target = Target::find(options)?;
+    let forward = Forward::open(&target, tunnels)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let result = runtime.block_on(run(target));
+    let result = runtime.block_on(run(target, forward));
     runtime.shutdown_background(); // the keyboard thread may still be reading
     result
 }
@@ -76,6 +83,7 @@ fn task() -> Result<Task> {
     let mut options = Options::default();
     let (mut predict, mut summary, mut format) = (true, false, stats::Format::Table);
     let (mut terminal, mut input, mut keys) = (false, true, false);
+    let (mut tunnels, mut only_tunnels) = (Vec::new(), false);
     let (mut host, mut words) = (None::<String>, Vec::new());
     let mut parser = lexopt::Parser::from_env();
     while let Some(arg) = parser.next()? {
@@ -88,6 +96,9 @@ fn task() -> Result<Task> {
             Long("stats") => summary = true,
             Long("json") => format = stats::Format::Json,
             Short('v') | Long("verbose") => format = stats::Format::Detailed,
+            Short('L') => tunnels.push(parser.value()?.string()?),
+            Short('N') => only_tunnels = true,
+            Short('A') => options.forward_agent = true,
             Short('t') => terminal = true,
             Short('n') => input = false,
             Short('h') | Long("help") => return Ok(Task::Print(HELP.into())),
@@ -118,10 +129,13 @@ fn task() -> Result<Task> {
             }
             // Joined by spaces, as SSH does: the remote shell takes it apart again.
             let command = Some(words.join(" ")).filter(|c| !c.is_empty());
-            if terminal || command.is_none() && std::io::stdin().is_terminal() {
-                Ok(Task::Terminal(options, ui::Options { command, predict, summary }))
+            if only_tunnels && (tunnels.is_empty() || terminal || command.is_some()) {
+                bail!("-N runs nothing, so give it at least one -L, and no command");
+            }
+            if !only_tunnels && (terminal || command.is_none() && std::io::stdin().is_terminal()) {
+                Ok(Task::Terminal(options, tunnels, ui::Options { command, predict, summary }))
             } else {
-                Ok(Task::Command(options, command::Options { command, input, summary }))
+                Ok(Task::Command(options, tunnels, command::Options { command, input: input && !only_tunnels, only_tunnels, summary }))
             }
         }
     }

@@ -27,7 +27,7 @@ yon keeps a copy of the screen on both ends and sends only the difference. If th
 
 ## Not goals
 
-- Replacing SSH for file copies or port forwarding. Keep using SSH for those.
+- Replacing SSH for file copies, or for opening ports on the server (`ssh -R`). Keep using SSH for those.
 - Replacing tmux. No panes, no windows.
 - Beating the speed of light. yon can hide round-trip time by predicting keystrokes; it cannot reduce it.
 
@@ -63,6 +63,9 @@ yon myserver                       # a terminal; names from ~/.ssh/config work
 yon myserver uptime                # one command
 tar c . | yon myserver 'tar x -C /srv'
 yon -t myserver htop               # one command that needs a terminal
+yon -L 8080:localhost:80 myserver  # port 8080 here leads to port 80 there; also with a command
+yon -N -L 8080:db:5432 myserver    # only the tunnel, until Ctrl-C
+yon -A myserver                    # programs there can sign with the SSH agent you have here
 yon stat                           # live bandwidth and latency of running sessions; -v shows much more
 yon --keys myserver                # which of your keys it will try, and in what order
 ```
@@ -78,6 +81,10 @@ Is it the same, and do you want to go on? (yes/no)
 
 Enter `~.` leaves at once and ends the session. If the connection is lost, or you move from Wi-Fi to mobile or to a cable, it continues by itself.
 
+A tunnel survives a change of network. If yond itself restarts, what was going through it breaks, and new connections work again.
+
+**`-A` has a risk, as with SSH:** while you are connected, root on that server can also ask your agent to sign. Use it only with servers you trust, and preferably with an agent that asks you each time.
+
 Settings are optional, in `~/.config/yon/config.toml`:
 
 ```toml
@@ -87,6 +94,7 @@ port = 4440                 # for every server
 address = "10.0.0.7"
 user = "me"
 key = "~/.ssh/id_ed25519"
+forward_agent = true        # always -A
 ```
 
 **Without root,** `yond --user --listen ADDRESS` serves your own account on port 4440. To keep it running:

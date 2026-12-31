@@ -67,7 +67,9 @@ impl Statement {
     /// worth protecting, and not known yet.
     pub fn new(challenge: &[u8; 32], unique: &[u8; 32], host: &HostKey, user: &str, session: &SessionId, open: &Open) -> Self {
         let start = match open {
-            Open::Start(start) => Some((&start.return_key, start.terminal.is_some(), &start.command, start.asked_before)),
+            Open::Start(start) => {
+                Some((&start.return_key, start.terminal.is_some(), &start.command, start.asked_before, start.forward_agent, start.only_tunnels))
+            }
             Open::Return { .. } => None,
         };
         let wanted = postcard::to_stdvec(&(user, session, start)).expect("memory is the only thing that can run out");
@@ -137,7 +139,15 @@ mod tests {
 
     fn start(command: &str, terminal: bool, return_key: u8) -> Open {
         let terminal = terminal.then_some(Size { cols: 80, rows: 24, cursor_row: 0 });
-        Open::Start(Start { return_key: [return_key; 32], terminal, command: Some(command.into()), asked_before: None, language: vec![] })
+        Open::Start(Start {
+            return_key: [return_key; 32],
+            terminal,
+            command: Some(command.into()),
+            asked_before: None,
+            forward_agent: false,
+            only_tunnels: false,
+            language: vec![],
+        })
     }
 
     #[test]

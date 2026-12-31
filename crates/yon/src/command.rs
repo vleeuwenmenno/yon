@@ -1,6 +1,7 @@
 //! Runs a single command: its input and output are ours, and nothing else is shown.
 
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
+use crate::forward::Forward;
 use crate::log::Log;
 use crate::stats::{Traffic, bytes};
 use crate::target::Target;
@@ -8,6 +9,7 @@ use crate::terminal::Prompt;
 use crate::ui::say_goodbye;
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{IsTerminal, Read, Write};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
@@ -25,6 +27,8 @@ pub struct Options {
     pub command: Option<String>,
     /// Pass on our input.
     pub input: bool,
+    /// Run nothing: there are only tunnels.
+    pub only_tunnels: bool,
     /// Print a summary at the end.
     pub summary: bool,
 }
@@ -46,12 +50,15 @@ struct Job {
     exit: Option<i32>,
 }
 
-pub async fn run(target: Target, options: Options) -> Result<i32> {
+pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i32> {
     let started = Instant::now();
     let (send, mut events) = mpsc::channel(256);
     let (stall, stalled) = watch::channel(0);
     let name = target.name.clone();
-    let connector = tokio::spawn(keep_connected(target, Wanted { terminal: false, command: options.command }, send, stalled));
+    let numbers = forward.numbers.clone();
+    let mut tunnels = if options.only_tunnels { forward.describe() } else { Vec::new() };
+    let wanted = Wanted { terminal: false, command: options.command, only_tunnels: options.only_tunnels, forward };
+    let connector = tokio::spawn(keep_connected(target, wanted, send, stalled));
     let mut input = if options.input { None } else { Some(mpsc::channel(1).1) };
     // The user may still have to answer questions on the same terminal.
     let is_typed = std::io::stdin().is_terminal();
@@ -75,6 +82,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                 Some(Event::Status(status)) => waiting = Some((status, Instant::now())),
                 Some(Event::Ready) => {
                     waiting = None;
+                    tunnels.drain(..).for_each(|line| remark(&line));
                     job.log.ready();
                     job.send_input();
                     input.get_or_insert_with(read_input);
@@ -109,10 +117,12 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                     job.log.restart();
                     job.send_input();
                 }
-                Some(Event::Down(number)) if job.is_current(number) => {
+                Some(Event::Notice(text)) => remark(&text),
+                Some(Event::Down(number, restarts)) if job.is_current(number) => {
                     traffic.count(job.link.as_ref());
                     job.link = None;
-                    waiting = Some((format!("no connection to {name}"), Instant::now()));
+                    let status = if restarts { format!("yond on {name} restarts") } else { format!("no connection to {name}") };
+                    waiting = Some((status, Instant::now()));
                 }
                 Some(Event::Message(number, message)) if job.is_current(number) => {
                     if let Err(e) = job.handle(message) {
@@ -150,7 +160,7 @@ pub async fn run(target: Target, options: Options) -> Result<i32> {
                     eprintln!("yon: {status}; still trying (Ctrl-C stops)");
                 }
                 // A command that does not read may leave input waiting; that is no reason to reconnect.
-                let silence = pulse.silence(job.link.as_ref().map(|(_, l)| l), !job.log.bytes.is_empty());
+                let silence = pulse.silence(job.link.as_ref().map(|(_, l)| l), !job.log.bytes.is_empty() || numbers.waiting.load(Ordering::Relaxed) > 0);
                 if job.link.is_some() && silence > STALLED_AFTER && last_stall.elapsed() > STALLED_AFTER {
                     last_stall = Instant::now();
                     stall.send_modify(|n| *n += 1);
@@ -206,6 +216,13 @@ impl Job {
             message => ensure!(matches!(message, ToClient::Title(_) | ToClient::Bell | ToClient::Clipboard(_)), "the server does not make sense"),
         }
         Ok(())
+    }
+}
+
+/// Tells a person. Scripts get only what the command says.
+fn remark(text: &str) {
+    if std::io::stderr().is_terminal() {
+        eprintln!("yon: {text}");
     }
 }
 

@@ -1,6 +1,7 @@
 //! Gets a connection, logs in, and does it again when the connection is lost.
 
 use crate::files::{self, Known};
+use crate::forward::{self, Forward};
 use crate::keys::Keys;
 use crate::network;
 use crate::target::Target;
@@ -63,8 +64,10 @@ pub enum Event {
     Refused,
     /// Logged in.
     Ready,
-    /// The connection is gone; another is on its way.
-    Down(u64),
+    /// The connection is gone; another is on its way. Whether the server said that it restarts.
+    Down(u64, bool),
+    /// Something the user may want to know. It changes nothing.
+    Notice(String),
     Update(u64, Vec<u8>),
     /// Scrollback, and how many bytes it took.
     Lines(u64, Batch, u64),
@@ -116,6 +119,9 @@ pub struct Wanted {
     pub terminal: bool,
     /// What to run instead of the login shell.
     pub command: Option<String>,
+    /// Run nothing.
+    pub only_tunnels: bool,
+    pub forward: Forward,
 }
 
 /// Keeps the session connected until `events` closes. `stalled` changes when the server no
@@ -175,10 +181,13 @@ impl Connector {
 
     async fn run(mut self, mut stalled: watch::Receiver<u32>) -> Result<()> {
         let mut active: Option<Active> = None;
+        let usable = watch::channel(None).0;
+        let _tunnels = self.wanted.forward.start(&usable, &self.events)?;
         loop {
             // While a stalled connection may still recover, the next one is already on its way.
             match self.connect().await {
                 Ok(new) => {
+                    usable.send_replace(Some(new.connection.clone()));
                     if let Some(old) = active.replace(new) {
                         old.connection.close(Close::Replaced.into(), b"");
                     }
@@ -192,8 +201,12 @@ impl Connector {
             stalled.mark_unchanged();
             let Some(now) = &active else { continue };
             tokio::select! {
-                _ = now.connection.closed() => {
-                    self.tell(Event::Down(now.number)).await?;
+                why = now.connection.closed() => {
+                    usable.send_replace(None);
+                    if is_close(&why, Close::Stopping) {
+                        return Err(anyhow!("{} is shutting down or restarting, which ends this session", self.target.name));
+                    }
+                    self.tell(Event::Down(now.number, is_close(&why, Close::Restarting))).await?;
                     active = None;
                 }
                 changed = stalled.changed() => changed?,
@@ -233,7 +246,7 @@ impl Connector {
             Ok(active) => Ok(active),
             Err(Failure::Temporary) if was_refused(&connection) => Err(anyhow!("{} ended the login; the log of yond there tells why", self.target.name).into()),
             Err(Failure::Temporary) => {
-                self.tell(Event::Down(self.number)).await?;
+                self.tell(Event::Down(self.number, false)).await?;
                 connection.close(Close::Replaced.into(), b"");
                 self.keys = None; // offer the same ones again
                 Err(Failure::Temporary)
@@ -320,6 +333,10 @@ impl Connector {
                         files::remember_key(&self.target.known_as(), print);
                     }
                     self.read_from(connection, receive, &mut tasks);
+                    if let Some(agent) = &self.wanted.forward.agent {
+                        quic::lend_agent(connection);
+                        tasks.spawn(forward::lend(connection.clone(), agent.clone(), self.target.name.clone(), self.events.clone()));
+                    }
                     return Ok(Active { number, connection: connection.clone(), _tasks: tasks });
                 }
                 ToClient::Challenge(_) if self.logged_in => return Err(anyhow!("the server no longer lets this session in").into()),
@@ -335,7 +352,7 @@ impl Connector {
                     return Err(anyhow!("lost the connection while logging in, and the session is gone; what you started may or may not have run").into());
                 }
                 ToClient::Gone => {
-                    return Err(anyhow!("the session no longer exists on the server; it may have been restarted, or the session was away too long").into());
+                    return Err(anyhow!("the session no longer exists on {}: it was ended there, or was away too long", self.target.name).into());
                 }
                 ToClient::Failed(why) => return Err(anyhow!("{}: {}", self.target.name, clean(&why)).into()),
                 _ => return Err(anyhow!("the server does not make sense").into()),
@@ -398,6 +415,8 @@ impl Connector {
             terminal: self.wanted.terminal.then_some(Size { cols: 80, rows: 24, cursor_row: 0 }),
             command: self.wanted.command.clone(),
             asked_before: self.asked.map(|at| at.elapsed().as_secs() as u32),
+            forward_agent: self.wanted.forward.agent.is_some(),
+            only_tunnels: self.wanted.only_tunnels,
             language: std::env::vars().filter(|(name, _)| name == "LANG" || name.starts_with("LC_")).collect(),
         })
     }
@@ -470,7 +489,12 @@ impl From<anyhow::Error> for Failure {
 
 /// The server hung up on purpose, so trying again would not help.
 fn was_refused(connection: &Connection) -> bool {
-    matches!(connection.close_reason(), Some(ConnectionError::ApplicationClosed(close)) if close.error_code == Close::Refused.into())
+    connection.close_reason().is_some_and(|why| is_close(&why, Close::Refused))
+}
+
+/// Whether the server closed the connection for this reason.
+fn is_close(why: &ConnectionError, reason: Close) -> bool {
+    matches!(why, ConnectionError::ApplicationClosed(close) if close.error_code == reason.into())
 }
 
 /// Losing the connection during login is no reason to give up.

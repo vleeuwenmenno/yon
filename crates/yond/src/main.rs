@@ -17,6 +17,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::signal::unix::{SignalKind, signal};
 use yon_local::{Settings, address, log};
 use yon_wire::proof::HostKey;
 use yon_wire::quic::{self, Close};
@@ -98,14 +99,17 @@ fn serve(whom: &str, key: &[u8], listen: &[SocketAddr], logins: Logins) -> Resul
             endpoints.push(endpoint);
         }
         tell_systemd("READY=1");
-        let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            _ = stop.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
-        }
-        // Sessions run in processes of their own. Tell clients to come back to them.
+        let mut stop = signal(SignalKind::terminate())?;
+        let mut machine_stops = signal(SignalKind::user_defined1())?; // see yond.service
+        // Sessions run in processes of their own. Tell clients to come back to them, unless the
+        // machine takes the sessions down too.
+        let why = tokio::select! {
+            _ = stop.recv() => Close::Restarting,
+            _ = tokio::signal::ctrl_c() => Close::Restarting,
+            _ = machine_stops.recv() => Close::Stopping,
+        };
         for endpoint in &endpoints {
-            endpoint.close(Close::Restarting.into(), b"");
+            endpoint.close(why.into(), b"");
         }
         let _ = tokio::time::timeout(GOODBYE, async {
             for endpoint in &endpoints {

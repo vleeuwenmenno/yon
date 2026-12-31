@@ -48,6 +48,7 @@ python3 tests/same_terminal.py                         # leaves the same termina
 packaging/build.sh                                     # packages for this kind of processor; needed by the next one
 tests/service.sh debian                                # the system service in a container; or ubuntu, arch, fedora
 tests/moving.sh poc/out/venv/bin/python                # another network, and a server that restarts or crashes
+tests/moving.sh poc/out/venv/bin/python tunnels.py     # tunnels and a lent SSH agent, through the same
 tests/traffic.sh poc/out/venv/bin/python               # bytes for typing, a progress bar and an animation
 cargo audit                                            # known holes in libraries; exceptions are in .cargo/audit.toml
 cd poc/out && ../feel.sh yon cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password

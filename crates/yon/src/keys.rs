@@ -286,6 +286,7 @@ mod tests {
             key_files: files.iter().map(|f| dir.join(f)).collect(),
             only_these: false,
             agent: None,
+            forward_agent: false,
         }
     }
 

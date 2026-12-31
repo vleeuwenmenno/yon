@@ -14,6 +14,11 @@
 # Files with keys, from the home directory or absolute. %u is the user name.
 #authorized_keys = [".ssh/authorized_keys"]
 
+# Tunnels (yon -L) to ports that this machine can reach, and the use of a user's SSH agent by
+# programs here (yon -A). A key can be limited further in authorized_keys.
+#port_forwarding = true
+#agent_forwarding = true
+
 # Sessions one user can have at a time. All together can have 512.
 #sessions_per_user = 50
 

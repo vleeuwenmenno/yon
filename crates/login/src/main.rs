@@ -23,7 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use yon_local::{Answer, MAX_LOGIN, Request, Settings, Setup, helper, log, receive, send, send_file};
+use yon_local::{Answer, MAX_LOGIN, Ports, Request, Settings, Setup, helper, log, receive, send, send_file};
 use yon_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
 use yon_wire::proof::{self, HostKey, Purpose, Statement};
 
@@ -200,9 +200,12 @@ impl Server {
         if let Some(known) = self.sessions.owner(session) {
             return if known == owner { self.connect(socket, request, proof) } else { Ok(send(socket, &Answer::Gone)?) };
         }
+        let ports = if self.settings.port_forwarding { allowed.ports } else { Ports::None };
         let mut refusal = None;
         if start.terminal.is_some() && !allowed.terminal {
             refusal = Some("this key may not have a terminal; give a command".into());
+        } else if start.only_tunnels && ports == Ports::None {
+            refusal = Some("tunnels are not allowed for this key, or on this server".into());
         } else if self.sessions.count(&account.name) >= self.settings.sessions_per_user.into() {
             refusal = Some(self.too_many(&account));
         }
@@ -241,15 +244,19 @@ impl Server {
         };
 
         let mut start = start.clone();
+        if start.forward_agent && !(allowed.agent && self.settings.agent_forwarding) {
+            start.forward_agent = false;
+            greeting += "yon: your SSH agent stays out of reach: that is not allowed for this key, or on this server\n";
+        }
         add_language(&mut environment, &start.language);
         add_connection(&mut environment, request.client, request.server);
-        if let Some(command) = allowed.command
+        if let Some(command) = allowed.command.filter(|_| !start.only_tunnels)
             && let Some(original) = start.command.replace(command)
         {
             set(&mut environment, "SSH_ORIGINAL_COMMAND", original);
         }
         let abandoned = u64::from(self.settings.abandoned_days) * 24 * 3600;
-        let setup = Setup { shell: account.shell.clone(), home: account.home.clone(), environment, start, greeting, abandoned };
+        let setup = Setup { shell: account.shell.clone(), home: account.home.clone(), environment, start, greeting, ports, abandoned };
 
         let mut command = Command::new(helper("yon-session")?);
         command.env_clear().current_dir("/").stdin(OwnedFd::from(listener.try_clone()?)).stdout(Stdio::null());
@@ -302,12 +309,20 @@ fn set(environment: &mut Vec<(String, String)>, name: &str, value: String) {
     environment.push((name.into(), value));
 }
 
-/// Adds the client's language, and nothing else it might try to slip in.
+/// Adds the client's language as far as this machine has it, and nothing else the client might try
+/// to slip in.
 fn add_language(environment: &mut Vec<(String, String)>, language: &[(String, String)]) {
     let is_name = |name: &str| name == "LANG" || name.strip_prefix("LC_").is_some_and(|n| n.bytes().all(|b| b.is_ascii_uppercase()));
-    let is_value = |value: &str| value.len() <= 64 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b));
-    for (name, value) in language.iter().take(MAX_LANGUAGE).filter(|(n, v)| n.len() <= 32 && is_name(n) && is_value(v)) {
+    let is_value = |value: &str| (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b));
+    for (name, value) in language.iter().take(MAX_LANGUAGE).filter(|(n, v)| n.len() <= 32 && is_name(n) && is_value(v) && system::has_language(v)) {
         set(environment, name, value.clone());
+    }
+    // The screen we keep is in UTF-8, so programs should know.
+    if !environment.iter().any(|(n, _)| ["LANG", "LC_ALL", "LC_CTYPE"].contains(&n.as_str())) {
+        let ours = std::fs::read_to_string("/etc/locale.conf").unwrap_or_default();
+        let ours = ours.lines().find_map(|l| l.strip_prefix("LANG=")).map(|v| v.trim_matches(['"', '\'']));
+        let ours = ours.filter(|v| is_value(v) && system::has_language(v)).unwrap_or("C.UTF-8");
+        set(environment, "LANG", ours.into());
     }
 }
 
@@ -316,4 +331,26 @@ fn add_connection(environment: &mut Vec<(String, String)>, client: SocketAddr, s
     let (from, to) = (client.ip().to_canonical(), server.ip().to_canonical());
     set(environment, "SSH_CLIENT", format!("{from} {} {}", client.port(), server.port()));
     set(environment, "SSH_CONNECTION", format!("{from} {} {to} {}", client.port(), server.port()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_language_that_is_not_here_is_left_out() {
+        let given = |list: &[(&str, &str)], ours: &[(&str, &str)]| {
+            let own = |list: &[(&str, &str)]| list.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect::<Vec<_>>();
+            let mut environment = own(ours);
+            add_language(&mut environment, &own(list));
+            environment.into_iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(" ")
+        };
+        let ours = [("LANG", "C.UTF-8")];
+        // What macOS sends, and a language nobody has.
+        assert_eq!(given(&[("LC_CTYPE", "UTF-8"), ("LANG", "xx_XX.UTF-8")], &ours), "LANG=C.UTF-8");
+        assert_eq!(given(&[("LANG", "../../x"), ("LC_X=Y", "C"), ("PATH", "C")], &ours), "LANG=C.UTF-8");
+        assert_eq!(given(&[("LC_ALL", "")], &ours), "LANG=C.UTF-8");
+        assert_eq!(given(&[("LC_TIME", "POSIX")], &ours), "LANG=C.UTF-8 LC_TIME=POSIX");
+        assert!(given(&[("LANG", "xx_XX.UTF-8")], &[]).to_lowercase().contains("utf"), "never without UTF-8");
+    }
 }

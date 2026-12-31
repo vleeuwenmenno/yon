@@ -25,6 +25,7 @@ yon-local = { path = "../local" }
 yon-screen = { path = "../screen" }
 yon-wire = { path = "../wire", default-features = false }
 rustix = { version = "1", features = ["process", "pty", "stdio", "termios"] }
+getrandom = { version = "0.3", features = ["std"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]

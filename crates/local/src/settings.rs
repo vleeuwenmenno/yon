@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -20,10 +20,36 @@ pub struct Settings {
     /// Files with the keys that may log in: from the home directory, or absolute. `%u` stands for
     /// the user name.
     pub authorized_keys: Vec<PathBuf>,
+    /// Whether tunnels may be made to ports that this machine can reach.
+    pub port_forwarding: bool,
+    /// Whether programs may use the SSH agent of users who offer it.
+    pub agent_forwarding: bool,
     /// Sessions one user can have at a time.
     pub sessions_per_user: u16,
     /// Days after which a session ends if nobody returns.
     pub abandoned_days: u16,
+}
+
+/// Where tunnels may lead.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Ports {
+    /// Nowhere.
+    None,
+    /// Anywhere.
+    All,
+    /// To these hosts, `*` for any, and ports, `None` for any. Names are not looked up.
+    Only(Vec<(String, Option<u16>)>),
+}
+
+impl Ports {
+    /// Whether a tunnel may lead there.
+    pub fn allow(&self, host: &str, port: u16) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Only(list) => list.iter().any(|(h, p)| (h == "*" || h == host) && p.is_none_or(|p| p == port)),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -34,6 +60,8 @@ impl Default for Settings {
             allow_groups: Vec::new(),
             root_login: false,
             authorized_keys: vec![".ssh/authorized_keys".into()],
+            port_forwarding: true,
+            agent_forwarding: true,
             sessions_per_user: 50,
             abandoned_days: 3,
         }

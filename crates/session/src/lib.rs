@@ -142,6 +142,8 @@ pub enum Session {
     Terminal(Box<InTerminal>),
     /// With plain input and output.
     Plain(Box<Plain>),
+    /// No program, only tunnels.
+    Tunnels(Duration),
 }
 
 /// See [`Session::Plain`].
@@ -152,6 +154,9 @@ impl Session {
     /// shown first in a terminal. The session ends if nobody returns to it for as long as
     /// `abandoned`. Must be called inside a Tokio runtime.
     pub fn start(account: &Account, start: &Start, greeting: &str, abandoned: Duration) -> std::io::Result<Self> {
+        if start.only_tunnels {
+            return Ok(Self::Tunnels(abandoned));
+        }
         let command = start.command.as_deref();
         Ok(match start.terminal {
             Some(size) => Self::Terminal(Box::new(InTerminal::start(account, size, command, greeting, abandoned)?)),
@@ -165,6 +170,26 @@ impl Session {
         match self {
             Self::Terminal(session) => session.run(commands).await,
             Self::Plain(session) => session.0.run(commands).await,
+            Self::Tunnels(abandoned) => wait(abandoned, commands).await,
+        }
+    }
+}
+
+/// Runs nothing, until the client closes the session or stays away.
+async fn wait(abandoned: Duration, mut commands: mpsc::Receiver<Command>) {
+    let (mut client, mut alone) = (None::<Link>, Instant::now());
+    loop {
+        let command = tokio::select! {
+            command = commands.recv() => command,
+            () = tokio::time::sleep_until((alone + abandoned).into()), if client.is_none() => None,
+        };
+        let is_current = |number| client.as_ref().is_some_and(|c| c.number == number);
+        match command {
+            None => return,
+            Some(Command::Attach(link)) => client = Some(link),
+            Some(Command::Detach(number)) if is_current(number) => (client, alone) = (None, Instant::now()),
+            Some(Command::Message(number, ToServer::Close)) if is_current(number) => return,
+            Some(_) => {}
         }
     }
 }

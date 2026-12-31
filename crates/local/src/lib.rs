@@ -5,7 +5,7 @@
 
 mod settings;
 
-pub use settings::{Settings, address};
+pub use settings::{Ports, Settings, address};
 
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, recvmsg, sendmsg};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -67,11 +67,16 @@ pub struct Setup {
     pub start: Start,
     /// Shown before the shell starts, such as the message of the day.
     pub greeting: String,
+    /// Where its tunnels may lead.
+    pub ports: Ports,
     /// Seconds after which the session ends if nobody returns.
     pub abandoned: u64,
 }
 
-/// To a session. The first message on each connection is [`Attach`](Self::Attach).
+/// To a session. The first message on each connection is [`Attach`](Self::Attach). The byte after
+/// it carries a second socket, the door, on which both sides pass files to each other: to the
+/// session one end of each new tunnel, and to the network process each program that wants to talk
+/// to the user's SSH agent.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToSession {
     /// A client is there. It replaces any earlier one.

@@ -1,11 +1,11 @@
 //! QUIC with a post-quantum key exchange, and servers known by their key alone.
 
-use crate::message::MAX_BEFORE_LOGIN;
+use crate::message::{MAX_AGENT_USERS, MAX_BEFORE_LOGIN, MAX_TUNNELS};
 use crate::proof::HostKey;
 use aws_lc_rs::hkdf;
 use aws_lc_rs::hmac;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn::{Connection, IdleTimeout, TransportConfig, VarInt};
+use quinn::{Connection, IdleTimeout, RecvStream, SendStream, TransportConfig, VarInt};
 use quinn_proto::{HashedConnectionIdGenerator, RandomConnectionIdGenerator};
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -15,10 +15,12 @@ use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::sign::CertifiedKey;
 use rustls::{DigitallySignedStruct, Error, SignatureScheme};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Name of this version of the protocol.
-const PROTOCOL: &[u8] = b"yon/2";
+const PROTOCOL: &[u8] = b"yon/3";
 /// Sent instead of the real name, which anyone on the way could read.
 pub const SERVER_NAME: &str = "yon";
 /// Routers forget a quiet UDP connection after 30 seconds or more.
@@ -27,7 +29,12 @@ const KEEP_ALIVE: Duration = Duration::from_secs(25);
 const GIVE_UP: Duration = Duration::from_secs(60);
 /// What a client that has not logged in may send before the server has read it.
 const WINDOW_BEFORE_LOGIN: u32 = MAX_BEFORE_LOGIN as u32;
-const WINDOW: u32 = 4 << 20;
+/// The same after login: on one stream, and on all together. A tunnel whose other end does not
+/// read may fill the first. It should take many of those to block the keyboard.
+const STREAM_WINDOW: u32 = 1 << 20;
+const WINDOW: u32 = 16 << 20;
+/// What the server may have on its way to one client. Enough for many busy tunnels.
+const SEND_WINDOW: u64 = 32 << 20;
 /// Updates too large for a packet, each on a stream of its own, and one stream of scrollback.
 const STREAMS_TO_CLIENT: u32 = 100;
 /// Start of an Ed25519 public key in the format TLS uses.
@@ -47,6 +54,8 @@ pub enum Close {
     Confused = 3,
     /// The server stops, but sessions go on. Come back.
     Restarting = 4,
+    /// The machine stops, and every session with it.
+    Stopping = 5,
 }
 
 impl From<Close> for VarInt {
@@ -108,7 +117,8 @@ pub fn server(key: &[u8]) -> Result<(quinn::ServerConfig, HostKey), Error> {
     let mut transport = transport();
     transport
         .receive_window(VarInt::from_u32(WINDOW_BEFORE_LOGIN))
-        .stream_receive_window(VarInt::from_u32(WINDOW))
+        .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
+        .send_window(SEND_WINDOW)
         .datagram_receive_buffer_size(Some(WINDOW_BEFORE_LOGIN as usize));
     config.transport_config(Arc::new(transport));
     Ok((config, host))
@@ -132,9 +142,62 @@ pub fn endpoint(key: &[u8]) -> Result<quinn::EndpointConfig, Error> {
     Ok(config)
 }
 
-/// Call once a client has logged in: it may now send more.
+/// Call once a client has logged in: it may now send more, and open tunnels.
 pub fn trust_client(connection: &Connection) {
+    connection.set_max_concurrent_bi_streams(VarInt::from_u32(MAX_TUNNELS));
     connection.set_receive_window(VarInt::from_u32(WINDOW));
+}
+
+/// Call on a client that lends out its SSH agent: the server may then open streams to it.
+pub fn lend_agent(connection: &Connection) {
+    connection.set_max_concurrent_bi_streams(VarInt::from_u32(1 + MAX_AGENT_USERS));
+}
+
+/// Bytes that went through tunnels.
+#[derive(Default, Debug)]
+pub struct Passed {
+    /// To the other side.
+    pub sent: AtomicU64,
+    /// From the other side.
+    pub received: AtomicU64,
+}
+
+/// Connects a socket with a stream until both have ended. `first` gets what arrives before that.
+/// After an error, the other side hears that this was not a normal end.
+pub async fn join(
+    socket: impl AsyncRead + AsyncWrite,
+    (mut send, mut receive): (SendStream, RecvStream),
+    passed: &Passed,
+    first: impl AsyncFnOnce(&mut RecvStream) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let _ = send.set_priority(-2); // the session itself goes first
+    let (mut read, mut write) = tokio::io::split(socket);
+    let away = async {
+        copy(&mut read, &mut send, &passed.sent).await?;
+        send.finish().map_err(std::io::Error::other)
+    };
+    let back = async {
+        first(&mut receive).await?;
+        copy(&mut receive, &mut write, &passed.received).await?;
+        write.shutdown().await
+    };
+    let result = tokio::try_join!(away, back).map(|_| ());
+    if result.is_err() {
+        let _ = (send.reset(VarInt::from_u32(1)), receive.stop(VarInt::from_u32(1)));
+    }
+    result
+}
+
+async fn copy(from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), count: &AtomicU64) -> std::io::Result<()> {
+    let mut buffer = vec![0; 32 << 10];
+    loop {
+        let read = from.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        to.write_all(&buffer[..read]).await?;
+        count.fetch_add(read as u64, Ordering::Relaxed);
+    }
 }
 
 /// The server may wait this long before it acknowledges a packet. By then it often has something

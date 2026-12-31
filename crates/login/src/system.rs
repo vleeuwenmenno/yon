@@ -257,3 +257,18 @@ pub fn universal_time(year: i32, month: i32, day: i32, hour: i32, minute: i32, s
     };
     (time != -1).then_some(time)
 }
+
+/// Whether this machine has a language setting. A program that gets one it does not know falls
+/// back to plain ASCII, and shows other characters as numbers.
+pub fn has_language(name: &str) -> bool {
+    let Ok(name) = CString::new(name) else { return false };
+    // SAFETY: a name that ends in a zero byte, and no locale to start from. What comes back is
+    // ours, and freed once.
+    unsafe {
+        let language = libc::newlocale(libc::LC_ALL_MASK, name.as_ptr(), null_mut());
+        if !language.is_null() {
+            libc::freelocale(language);
+        }
+        !language.is_null()
+    }
+}

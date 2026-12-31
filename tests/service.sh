@@ -67,6 +67,15 @@ check 'may gain rights later, as sudo needs' '0$' "$(go alice alice -n 'grep NoN
 check 'but has none now' '^CapEff:.0+$' "$(go alice alice -n 'grep CapEff /proc/self/status')"
 check 'the login shell reads its files' '^on$' "$(echo 'shopt -q login_shell && echo on' | go alice alice)"
 check 'a terminal of her own' '^/dev/pts/[0-9]+ alice 6[0-9]0' "$(script -qec "target/release/yon -t -i $work/alice -l alice $ip 'echo \$(tty) \$(stat -c \"%U %a\" \$(tty)) \$TERM'" /dev/null </dev/null | grep -ao '/dev/pts.*')"
+check 'a language that is not here does no harm' 'UTF-8$' "$(LC_ALL= LC_CTYPE=UTF-8 LANG=xx_XX.UTF-8 go alice alice -n locale charmap 2>/dev/null)"
+docker exec -d "$name" systemd-socket-activate -l 127.0.0.1:8000 --inetd -a echo through the tunnel
+target/release/yon -i "$work/alice" -l alice -N -L 18444:localhost:8000 "$ip" 2>/dev/null & job=$!; sleep 1.5
+check 'a tunnel' '^through the tunnel$' "$(timeout 5 bash -c 'cat </dev/tcp/127.0.0.1/18444')"
+check 'made by her, not by root or yon' '^alice$' "$(inside ps -o user= -C yon-session | sort -u)"
+kill -INT $job; wait $job
+eval "$(ssh-agent -a "$work/agent")" >/dev/null; ssh-add -q "$work/alice"
+check 'her SSH agent, for her alone' '^700 alice$' "$(go alice alice -A -n 'test -S $SSH_AUTH_SOCK && stat -c "%a %U" $(dirname $SSH_AUTH_SOCK)')"
+ssh-agent -k >/dev/null; unset SSH_AUTH_SOCK
 check 'wrong key' 'none of your keys' "$(go alice bob -n id)"
 check 'no such account' 'none of your keys' "$(go nobody2 alice -n id)"
 check 'root' 'none of your keys' "$(go root alice -n id)"
@@ -91,6 +100,11 @@ check 'six at the same moment get two places' '^2$' "$(inside sh -c 'ls -d /run/
 check 'one user cannot take all places' 'already has 2 sessions' "$(go alice alice -n id)"
 inside loginctl terminate-user alice; wait
 check 'an ended systemd session cleans up' '^0$' "$(sleep 1; inside sh -c 'ls -d /run/yon/sessions/*/ 2>/dev/null | wc -l')"
+go alice alice -n 'sleep 60' >"$work/stop" & job=$!; sleep 1.5; inside systemctl poweroff; wait $job
+check 'a machine that stops says so' 'shutting down' "$(cat "$work/stop")"
+docker wait "$name" >/dev/null; docker start "$name" >/dev/null
+for _ in $(seq 100); do inside systemctl is-active -q yond && break; sleep .2; done
+check 'and it is there again after the start' '^alice$' "$(go alice alice -n id -un)"
 inside sh -c 'mv ~alice/.ssh/authorized_keys ~alice/.ssh/mine; mkfifo ~alice/.ssh/authorized_keys; chown alice ~alice/.ssh/authorized_keys'
 check 'a pipe instead of keys does not hang' 'none of your keys' "$(go alice alice -n id)"
 inside sed -i '$a alow_users = []' /etc/yon/yond.toml

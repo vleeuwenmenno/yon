@@ -1,0 +1,244 @@
+//! Tunnels to ports that the server can reach, and lending the user's SSH agent to it.
+
+use crate::connect::{Event, clean};
+use crate::target::Target;
+use anyhow::{Context, Result, bail, ensure};
+use quinn::{Connection, RecvStream, SendStream};
+use std::io::{Error, ErrorKind};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
+use yon_wire::message::{self, MAX_TUNNEL, Tunnel, TunnelAnswer};
+use yon_wire::quic::{Passed, join};
+
+/// A program that uses a tunnel waits this long for a lost connection to come back.
+const COMING_BACK: Duration = Duration::from_secs(30);
+/// Longest message to or from an agent.
+const MAX_AGENT: usize = 256 << 10;
+/// Of the agent protocol: a wish for the list of keys, one for a signature, and a refusal.
+const LIST: u8 = 11;
+const SIGN: u8 = 13;
+const FAILURE: u8 = 5;
+
+/// What the user sees of all tunnels.
+#[derive(Default)]
+pub struct Numbers {
+    pub passed: Passed,
+    /// Tunnels that the server has not answered yet.
+    pub waiting: AtomicUsize,
+}
+
+/// One `-L`.
+#[derive(Debug, PartialEq, Eq)]
+struct Rule {
+    listen: Vec<SocketAddr>,
+    to: Tunnel,
+}
+
+/// What to pass on. The ports are open from the start, so that a port in use is an error at once.
+#[derive(Default)]
+pub struct Forward {
+    listeners: Vec<(std::net::TcpListener, Tunnel)>,
+    /// The agent to lend.
+    pub agent: Option<PathBuf>,
+    pub numbers: Arc<Numbers>,
+}
+
+impl Forward {
+    pub fn open(target: &Target, rules: &[String]) -> Result<Self> {
+        let mut listeners = Vec::new();
+        for text in rules {
+            let rule = Rule::parse(text).with_context(|| format!("-L {text}"))?;
+            for (n, address) in rule.listen.iter().enumerate() {
+                match std::net::TcpListener::bind(address).and_then(|l| l.set_nonblocking(true).map(|()| l)) {
+                    Ok(listener) => listeners.push((listener, rule.to.clone())),
+                    // The second is the same place in IPv6, which not every machine has.
+                    Err(e) if n > 0 && e.kind() != ErrorKind::AddrInUse => {}
+                    Err(e) => return Err(e).with_context(|| format!("cannot listen on {address}")),
+                }
+            }
+        }
+        let agent = target.agent.clone().filter(|_| target.forward_agent);
+        ensure!(agent.is_some() || !target.forward_agent, "there is no SSH agent here to forward: SSH_AUTH_SOCK is not set");
+        Ok(Self { listeners, agent, numbers: Arc::default() })
+    }
+
+    /// Lines that tell where the tunnels are.
+    pub fn describe(&self) -> Vec<String> {
+        let line = |(listener, to): &(std::net::TcpListener, Tunnel)| Some(format!("{} leads to {}:{}", listener.local_addr().ok()?, to.host, to.port));
+        self.listeners.iter().filter_map(line).collect()
+    }
+
+    /// Serves the ports, over whatever connection there is at the moment, until dropped.
+    pub fn start(&mut self, connection: &watch::Sender<Option<Connection>>, events: &mpsc::Sender<Event>) -> Result<JoinSet<()>> {
+        let mut tasks = JoinSet::new();
+        for (listener, to) in self.listeners.drain(..) {
+            let listener = TcpListener::from_std(listener)?;
+            tasks.spawn(listen(listener, to, connection.subscribe(), self.numbers.clone(), events.clone()));
+        }
+        Ok(tasks)
+    }
+}
+
+impl Rule {
+    /// `[ADDRESS:]PORT:HOST:HOSTPORT` as in SSH, or only `PORT` for the same port of the server.
+    fn parse(text: &str) -> Result<Self> {
+        let parts = split(text);
+        let (address, port, host, host_port) = match parts[..] {
+            [port] => (None, port, "localhost", port),
+            [port, host, host_port] => (None, port, host, host_port),
+            [address, port, host, host_port] => (Some(address), port, host, host_port),
+            _ => bail!("use [ADDRESS:]PORT:HOST:HOSTPORT, with brackets around an address of IPv6"),
+        };
+        let number = |port: &str| port.parse::<u16>().ok().filter(|p| *p > 0).with_context(|| format!("{port:?} is not a port"));
+        let (port, host_port) = (number(port)?, number(host_port)?);
+        ensure!(!host.is_empty() && host.len() < 256, "the host is missing or too long");
+        let ips: Vec<IpAddr> = match address {
+            None | Some("localhost") => vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
+            Some("" | "*") => vec![Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into()],
+            Some(ip) => vec![ip.parse().with_context(|| format!("{ip:?} is not an address of this machine"))?],
+        };
+        Ok(Self { listen: ips.into_iter().map(|ip| (ip, port).into()).collect(), to: Tunnel { host: host.into(), port: host_port } })
+    }
+}
+
+/// Splits at colons outside brackets, and removes the brackets.
+fn split(text: &str) -> Vec<&str> {
+    let (mut parts, mut from, mut inside) = (Vec::new(), 0, false);
+    for (i, c) in text.char_indices().chain([(text.len(), ':')]) {
+        match c {
+            '[' => inside = true,
+            ']' => inside = false,
+            ':' if !inside || i == text.len() => {
+                let part = &text[from..i];
+                parts.push(part.strip_prefix('[').and_then(|p| p.strip_suffix(']')).unwrap_or(part));
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts
+}
+
+async fn listen(listener: TcpListener, to: Tunnel, connection: watch::Receiver<Option<Connection>>, numbers: Arc<Numbers>, events: mpsc::Sender<Event>) {
+    let mut tunnels = JoinSet::new();
+    loop {
+        let Ok((socket, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await; // too many open files, or the program left already
+            continue;
+        };
+        while tunnels.try_join_next().is_some() {}
+        tunnels.spawn(tunnel(socket, to.clone(), connection.clone(), numbers.clone(), events.clone()));
+    }
+}
+
+/// Counts a tunnel without an answer, until dropped.
+struct Waiting(Arc<Numbers>);
+impl Waiting {
+    fn new(numbers: &Arc<Numbers>) -> Self {
+        numbers.waiting.fetch_add(1, Ordering::Relaxed);
+        Self(numbers.clone())
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn tunnel(mut socket: TcpStream, to: Tunnel, mut connection: watch::Receiver<Option<Connection>>, numbers: Arc<Numbers>, events: mpsc::Sender<Event>) {
+    let _ = socket.set_nodelay(true);
+    let mut refusal = None;
+    let result = async {
+        let connection = tokio::time::timeout(COMING_BACK, connection.wait_for(Option::is_some)).await?.ok().and_then(|c| c.clone());
+        let (mut send, receive) = connection.ok_or(ErrorKind::NotConnected)?.open_bi().await?;
+        let waiting = Waiting::new(&numbers);
+        message::send(&mut send, &to).await?;
+        // What the program says goes along at once, which saves a round trip.
+        join(&mut socket, (send, receive), &numbers.passed, async |receive| {
+            let answer: TunnelAnswer = message::receive(receive, MAX_TUNNEL).await?;
+            drop(waiting);
+            answer.map_err(|why| Error::other(refusal.insert(why).clone()))
+        })
+        .await
+    };
+    let result: std::io::Result<()> = result.await;
+    if result.is_err() {
+        // Not a normal end: the program must not take half a file for a whole one.
+        let _ = socket.set_zero_linger();
+    }
+    if let Some(why) = refusal {
+        let _ = events.send(Event::Notice(format!("no tunnel to {}:{}: {}", to.host, to.port, clean(&why)))).await;
+    }
+}
+
+/// Lets programs on the server use the agent, for as long as this connection lasts.
+pub async fn lend(connection: Connection, agent: PathBuf, server: String, events: mpsc::Sender<Event>) {
+    let mut users = JoinSet::new();
+    while let Ok(stream) = connection.accept_bi().await {
+        while users.try_join_next().is_some() {}
+        users.spawn(serve(stream, agent.clone(), server.clone(), events.clone()));
+    }
+}
+
+/// Passes on wishes for the list of keys and for signatures. A server gets no more than that: not
+/// to add or remove keys, nor to lock the agent.
+async fn serve((mut send, mut receive): (SendStream, RecvStream), path: PathBuf, server: String, events: mpsc::Sender<Event>) {
+    let mut agent = None;
+    while let Ok(wish) = message::receive_bytes(&mut receive, MAX_AGENT).await {
+        let mut answer = vec![FAILURE];
+        if matches!(wish.first(), Some(&(LIST | SIGN))) {
+            if wish[0] == SIGN {
+                let _ = events.send(Event::Notice(format!("{server} asks your SSH agent for a signature"))).await;
+            }
+            match ask(&mut agent, &path, &wish).await {
+                Ok(given) => answer = given,
+                Err(_) => agent = None,
+            }
+        }
+        if send.write_all(&framed(&answer)).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn ask(agent: &mut Option<UnixStream>, path: &Path, wish: &[u8]) -> std::io::Result<Vec<u8>> {
+    let agent = match agent {
+        Some(agent) => agent,
+        None => agent.insert(UnixStream::connect(path).await?),
+    };
+    tokio::io::AsyncWriteExt::write_all(agent, &framed(wish)).await?;
+    message::receive_bytes(agent, MAX_AGENT).await
+}
+
+fn framed(contents: &[u8]) -> Vec<u8> {
+    [&(contents.len() as u32).to_be_bytes()[..], contents].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_read_as_ssh_does() {
+        let parse = |text: &str| Rule::parse(text).ok().map(|r| (r.listen.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "), r.to.host, r.to.port));
+        for (text, listen, host, port) in [
+            ("8080:localhost:80", "127.0.0.1:8080 [::1]:8080", "localhost", 80),
+            ("8080", "127.0.0.1:8080 [::1]:8080", "localhost", 8080),
+            ("*:8080:db:5432", "0.0.0.0:8080 [::]:8080", "db", 5432),
+            (":8080:db:5432", "0.0.0.0:8080 [::]:8080", "db", 5432),
+            ("10.0.0.1:8080:[fd00::1]:80", "10.0.0.1:8080", "fd00::1", 80),
+            ("[::1]:8080:db:80", "[::1]:8080", "db", 80),
+        ] {
+            assert_eq!(parse(text), Some((listen.into(), host.into(), port)), "{text}");
+        }
+        for wrong in ["", "x", "0", "8080:80", "8080::80", "8080:db:0", "8080:db:99999", "::1:8080:db:80", "here:8080:db:80", "8080:/run/socket", "a:b:c:d:e"] {
+            assert_eq!(parse(wrong), None, "{wrong}");
+        }
+    }
+}

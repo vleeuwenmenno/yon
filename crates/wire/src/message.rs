@@ -22,6 +22,13 @@ pub const MAX_PROOFS: usize = 3;
 /// Login attempts on one connection.
 pub const MAX_ATTEMPTS: usize = 3;
 
+/// Tunnels that a client may have open at once.
+pub const MAX_TUNNELS: u32 = 64;
+/// Programs on the server that may use the user's SSH agent at once.
+pub const MAX_AGENT_USERS: u32 = 8;
+/// Longest message about a tunnel.
+pub const MAX_TUNNEL: usize = 1024;
+
 /// Names a session. Chosen at random by the client, so it can safely ask twice for the same one.
 pub type SessionId = [u8; 16];
 
@@ -106,9 +113,26 @@ pub struct Start {
     /// Seconds since the client first asked for this session, if this is not the first time. The
     /// server then starts nothing unless it is sure that it did not before.
     pub asked_before: Option<u32>,
+    /// Programs in the session may use the user's SSH agent.
+    pub forward_agent: bool,
+    /// Start no program: the session is there for its tunnels.
+    pub only_tunnels: bool,
     /// Language settings: `LANG` and `LC_*`.
     pub language: Vec<(String, String)>,
 }
+
+/// The first message on a stream that the client opens: where the rest should go. The session
+/// answers with a [`TunnelAnswer`], and then everything is passed on as it is.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Tunnel {
+    /// A name or address, as the server knows it.
+    pub host: String,
+    /// TCP port.
+    pub port: u16,
+}
+
+/// Whether the tunnel is there, or why not.
+pub type TunnelAnswer = std::result::Result<(), String>;
 
 /// A terminal as the session finds it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

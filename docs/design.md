@@ -74,9 +74,9 @@ Sessions live outside the service's control group, so restarting or upgrading `y
 
 Without root, `yond --user` starts the same login program itself, as the same user, and skips PAM.
 
-**The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client, and `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
+**The environment** matches SSH: the user's login shell and home directory, `LANG` and `LC_*` from the client if the server has that language and otherwise its own, and `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`, because prompts use them to show the host name. `TERM` is `xterm-256color` with `COLORTERM=truecolor`, whatever the local terminal is, because programs talk to the server's screen model.
 
-**Settings** are in `/etc/yon/yond.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, and session lifetime. There is no default address until the security review. An address may appear later than the service starts, as with a VPN. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
+**Settings** are in `/etc/yon/yond.toml`: address, port, allowed users and groups, root login, where `authorized_keys` files are, whether tunnels and the SSH agent may be used, and session lifetime. There is no default address until the security review. An address may appear later than the service starts, as with a VPN. An unknown setting stops the service from starting, so a typo cannot silently weaken it.
 
 ## Packages
 
@@ -107,7 +107,7 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 Rules for sharing `authorized_keys`:
 
 - Entries can carry limits such as `command="backup"` or `from="10.0.0.0/8"`. Ignoring one would turn a backup key into a full shell.
-- `from`, `expiry-time`, `command`, `no-pty`, `pty` and `restrict` are enforced. Host names in `from` are not looked up, so they never match. Options about forwarding are accepted, since yon has none. Any other refuses the key.
+- `from`, `expiry-time`, `command`, `no-pty`, `pty` and `restrict` are enforced. Host names in `from` are not looked up, so they never match. So are `permitopen`, `no-port-forwarding`, `no-agent-forwarding` and their opposites. Options about what yon does not have, such as X11, are accepted. Any other refuses the key.
 - Limits in `sshd_config`, such as `AllowUsers`, do not apply to yon. It needs its own settings. Root login is off by default.
 
 **Post-quantum** (also called quantum-safe) covers two separate parts:
@@ -120,6 +120,12 @@ Rules for sharing `authorized_keys`:
 **Compression** is limited to a single update at a time. This gives up some savings, but avoids history shared across updates. One leak remains: attacker-controlled text and a secret can appear in the same update. See the open questions.
 
 **Timing.** Packet timing can reveal typing rhythm. OpenSSH hides it with extra packets, which cost bandwidth. yon does not hide it. **Planned:** a setting that does.
+
+**Tunnels** are made by the session, as the user, so the machine's rules for that user hold. A key that may only run one command can still make tunnels, as with SSH, unless it has `restrict` or `no-port-forwarding`.
+
+**Lending the SSH agent** lets root on the server sign as the user for as long as the connection lasts. So it is off by default, yon does not take `ForwardAgent` from `~/.ssh/config`, and the client says when the agent is asked to sign.
+
+**When the machine stops,** systemd tells `yond` before it stops it, and `yond` tells the clients. They end at once, because their sessions will not come back. When only `yond` stops, they wait for it.
 
 ## Typing on a slow link
 

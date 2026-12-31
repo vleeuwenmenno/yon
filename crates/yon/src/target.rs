@@ -16,6 +16,7 @@ pub struct Options {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub key: Option<PathBuf>,
+    pub forward_agent: bool,
 }
 
 /// Everything known about the server before connecting.
@@ -31,6 +32,8 @@ pub struct Target {
     /// Try only `key_files`, also in the agent.
     pub only_these: bool,
     pub agent: Option<PathBuf>,
+    /// Lend the agent to the server.
+    pub forward_agent: bool,
 }
 
 /// `~/.config/yon/config.toml`. A typo is an error, not a setting that silently does nothing.
@@ -48,6 +51,8 @@ struct Host {
     port: Option<u16>,
     user: Option<String>,
     key: Option<String>,
+    #[serde(default)]
+    forward_agent: bool,
 }
 
 impl Target {
@@ -63,6 +68,7 @@ impl Target {
                 key_files: ["id_ed25519", "id_ecdsa"].map(|f| home().join(".ssh").join(f)).into(),
                 only_these: false,
                 agent: std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from),
+                forward_agent: false,
                 name: options.host.clone(),
                 port: DEFAULT_PORT,
             },
@@ -70,6 +76,7 @@ impl Target {
         target.port = options.port.or(ours.port).or(config.port).unwrap_or(DEFAULT_PORT);
         target.address = ours.address.unwrap_or(target.address);
         target.user = user.unwrap_or(target.user);
+        target.forward_agent = options.forward_agent || ours.forward_agent;
         if let Some(key) = options.key.or(ours.key.map(|k| expand(&k))) {
             (target.key_files, target.only_these) = (vec![key], true);
         }
@@ -104,6 +111,7 @@ impl Target {
             key_files: all("identityfile").map(expand).collect(),
             only_these: one("identitiesonly") == Some("yes"),
             agent: agent.filter(|p| !p.as_os_str().is_empty()),
+            forward_agent: false,
         })
     }
 

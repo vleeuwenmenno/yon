@@ -232,6 +232,27 @@ Limits: one server, one evening, no real mobile network yet.
 
 A real session with `apt update` and an install, before these changes: 60 KB, against 253 KB for SSH and 262 KB for `ssh -C`. SSH sends decoy packets to hide the rhythm of typing; yon does not.
 
+## Tunnels
+
+[tests/tunnels.py](../tests/tunnels.py), simulated, 266 ms round trip, 31 December 2026:
+
+| | |
+|---|---|
+| First answer through a new tunnel | 0.27 s: one round trip |
+| Download | 3.5 MB/s through one tunnel |
+| Download during a change of network | Continues, and arrives whole |
+| Download when `yond` restarts | Breaks; the next one works after 2.7 s |
+
+**A download does slow down the terminal if it fills the link.** Age of the screen, for a program that prints 5 times a second:
+
+| Link | Quiet | With a download |
+|---|---|---|
+| No limit | 0.24 s | 0.24 s |
+| 10 Mbit/s, short queue in the router | 0.24 s | 0.72 s, at worst 1.8 s |
+| 10 Mbit/s, long queue | 0.24 s | 1.2 s, at worst 2 s |
+
+The tunnel has the lowest priority, but that does not help with packets that already wait in the router.
+
 ## Reviews
 
 Two AI models reviewed the code on 30 December 2026. That is no replacement for the external review.

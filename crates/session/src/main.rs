@@ -4,16 +4,18 @@
 //! `yond-login` starts it, with a socket to listen on as standard input. Only root can reach
 //! that socket.
 
+mod tunnel;
+
 use std::io::{Error, Result};
 use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader, Interest};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
-use yon_local::{FromSession, LINES_AHEAD, MAX_FRAME, MESSAGES_AHEAD, Setup, ToSession};
+use yon_local::{FromSession, LINES_AHEAD, MAX_FRAME, MESSAGES_AHEAD, Ports, Setup, ToSession, receive_file};
 use yon_session::{Account, Command, Link, Session};
 use yon_wire::message::{self, ToClient};
 
@@ -29,36 +31,37 @@ async fn run() -> Result<()> {
     let listener = std::os::unix::net::UnixListener::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     listener.set_nonblocking(true)?;
     let listener = UnixListener::from_std(listener)?;
-    let (first, _) = listener.accept().await?;
-    let (receive, mut send) = first.into_split();
-    let mut receive = BufReader::new(receive);
-    let setup: Setup = message::receive(&mut receive, MAX_FRAME).await?;
+    let (mut first, _) = listener.accept().await?;
+    let mut setup: Setup = message::receive(&mut first, MAX_FRAME).await?;
+    let agent = setup.start.forward_agent.then(|| tunnel::Agent::offer(&mut setup.environment)).and_then(Result::ok);
     let account = Account { shell: setup.shell, home: setup.home, environment: setup.environment };
     let session = match Session::start(&account, &setup.start, &setup.greeting, Duration::from_secs(setup.abandoned)) {
         Ok(session) => session,
         Err(e) => {
             let why = ToClient::Failed(format!("cannot start {}: {e}", account.shell.display()));
-            message::send(&mut send, &FromSession::Message(why)).await?;
-            send.shutdown().await?;
+            message::send(&mut first, &FromSession::Message(why)).await?;
+            first.shutdown().await?;
             // Closing with something unread would throw away what we just said.
-            let _ = tokio::time::timeout(LAST_WORDS, tokio::io::copy(&mut receive, &mut tokio::io::sink())).await;
+            let _ = tokio::time::timeout(LAST_WORDS, tokio::io::copy(&mut first, &mut tokio::io::sink())).await;
             return Ok(());
         }
     };
     let (commands, inbox) = mpsc::channel(256);
     let mut clients = JoinSet::new();
-    clients.spawn(serve(1, receive, send, commands.clone()));
+    let ports = Arc::new(setup.ports);
+    let (doors, door) = watch::channel(None);
+    clients.spawn(serve(1, first, commands.clone(), ports.clone(), doors.clone()));
     let accept = async {
         for number in 2.. {
             let Ok((next, _)) = listener.accept().await else { return };
-            let (receive, send) = UnixStream::into_split(next);
-            clients.spawn(serve(number, BufReader::new(receive), send, commands.clone()));
+            clients.spawn(serve(number, next, commands.clone(), ports.clone(), doors.clone()));
             while clients.try_join_next().is_some() {}
         }
     };
     tokio::select! {
         () = session.run(inbox) => {}
         () = accept => {}
+        () = tunnel::lend(agent.as_ref(), door) => {}
     }
     drop(commands);
     let _ = tokio::time::timeout(LAST_WORDS, async { while clients.join_next().await.is_some() {} }).await;
@@ -66,8 +69,13 @@ async fn run() -> Result<()> {
 }
 
 /// Passes messages between one client and the session, until either lets go.
-async fn serve(number: u64, mut receive: BufReader<OwnedReadHalf>, send: OwnedWriteHalf, session: mpsc::Sender<Command>) {
-    let Ok(ToSession::Attach { lines, output, round_trip }) = message::receive(&mut receive, MAX_FRAME).await else { return };
+async fn serve(number: u64, mut socket: UnixStream, session: mpsc::Sender<Command>, ports: Arc<Ports>, doors: watch::Sender<tunnel::Door>) {
+    let Ok(ToSession::Attach { lines, output, round_trip }) = message::receive(&mut socket, MAX_FRAME).await else { return };
+    // Nothing has read ahead, so the next byte still has the file with it.
+    let Ok(door) = socket.async_io(Interest::READABLE, || receive_file(&socket)).await else { return };
+    let Ok(door) = tunnel::socket(door).map(Arc::new) else { return };
+    let (receive, send) = socket.into_split();
+    let mut receive = BufReader::new(receive);
     let (messages, messages_out) = mpsc::channel(1);
     let (updates, updates_out) = mpsc::channel(64);
     let (scrollback, scrollback_out) = mpsc::channel(1);
@@ -75,11 +83,16 @@ async fn serve(number: u64, mut receive: BufReader<OwnedReadHalf>, send: OwnedWr
     if session.send(Command::Attach(link)).await.is_err() {
         return;
     }
+    doors.send_replace(Some(door.clone()));
     let room = [Arc::new(Semaphore::new(MESSAGES_AHEAD)), Arc::new(Semaphore::new(LINES_AHEAD))];
     let _: Result<()> = tokio::select! {
         end = listen(number, &mut receive, &session, &room) => end,
-        end = speak(send, messages_out, updates_out, scrollback_out, &room) => end,
+        // If the other side is gone, its last message may still be waiting to be read.
+        Ok(()) = speak(send, messages_out, updates_out, scrollback_out, &room) => Ok(()),
+        never = tunnel::open(&door, &ports) => never,
     };
+    // Unless a newer connection has taken its place.
+    doors.send_if_modified(|now| now.take_if(|now| Arc::ptr_eq(now, &door)).is_some());
     let _ = session.send(Command::Detach(number)).await;
 }
 
