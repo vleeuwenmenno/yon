@@ -1,0 +1,24 @@
+name: Install on Windows
+
+# Runs the installer for Windows as a user would, on the newest release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      matrix: { runner: [windows-2025, windows-11-arm] }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Install, and then update
+        shell: powershell
+        run: |
+          foreach ($time in 1, 2) { irm https://raw.githubusercontent.com/vleeuwenmenno/yon/main/packaging/install.ps1 | iex }
+          if (-not (Get-Command yon)) { exit 1 }
+          yon --help
