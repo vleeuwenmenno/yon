@@ -103,11 +103,16 @@ fn serve(whom: &str, key: &[u8], listen: &[SocketAddr], logins: Logins) -> Resul
         let mut machine_stops = signal(SignalKind::user_defined1())?; // see yond.service
         // Sessions run in processes of their own. Tell clients to come back to them, unless the
         // machine takes the sessions down too.
-        let why = tokio::select! {
+        let mut why = tokio::select! {
+            biased;
+            _ = machine_stops.recv() => Close::Stopping,
             _ = stop.recv() => Close::Restarting,
             _ = tokio::signal::ctrl_c() => Close::Restarting,
-            _ = machine_stops.recv() => Close::Stopping,
         };
+        // Both can come at the same moment, and then this one counts.
+        if tokio::time::timeout(Duration::from_millis(1), machine_stops.recv()).await.is_ok() {
+            why = Close::Stopping;
+        }
         for endpoint in &endpoints {
             endpoint.close(why.into(), b"");
         }
