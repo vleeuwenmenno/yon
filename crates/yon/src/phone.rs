@@ -1,6 +1,6 @@
 //! Saved Android destinations are data, never shell commands.
 use crate::target::Options;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 use anyhow::{Context, bail};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -59,6 +59,32 @@ pub fn profiles(name: Option<&str>, options: &mut Options, explicit: bool) -> Re
     Ok(false)
 }
 
+/// Asks the app about a server that is not known yet. The app shows the question outside the
+/// terminal. Only an answer to this very question, from the process that started us, is a yes.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub async fn check_host(app: &Path, parent: Option<rustix::process::Pid>, server: &str, fingerprint: &str) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ask = async {
+        let mut socket = tokio::net::UnixStream::connect(app).await?;
+        let (peer, parent) = (socket.peer_cred()?, parent.map(|p| p.as_raw_nonzero().get()));
+        ensure!(peer.uid() == rustix::process::geteuid().as_raw() && parent.is_some() && peer.pid() == parent, "another program answers");
+        let mut number = [0; 16];
+        aws_lc_rs::rand::fill(&mut number).ok().context("the system has no random numbers")?;
+        let question = format!("{:032x}", u128::from_ne_bytes(number));
+        let text = serde_json::json!({ "question": question, "server": server, "fingerprint": fingerprint });
+        socket.write_all(format!("{text}\n").as_bytes()).await?;
+        let mut answer = String::new();
+        socket.take(64).read_to_string(&mut answer).await?;
+        match answer.strip_prefix(&question) {
+            Some(" trust") => Ok(true),
+            Some(" refuse") => Ok(false),
+            _ => bail!("no answer"),
+        }
+    };
+    ensure!(ask.await.context("not connected: yon could not ask you about the server's key")?, "not connected: the server's key was not accepted");
+    Ok(())
+}
+
 #[cfg(target_os = "android")]
 #[path = "speed.rs"]
 mod speed;
@@ -102,5 +128,45 @@ mod tests {
         p[0].key = "../other".into();
         assert!(find(&p, &mut Options::default()).is_err());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_the_apps_answer_to_this_question_is_a_yes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let path = std::env::temp_dir().join(format!("yon-host-check-{}", std::process::id()));
+        let (me, parent) = (Some(rustix::process::getpid()), rustix::process::getppid());
+        // Nobody listens.
+        assert!(check_host(&path, me, "[server]:444", "SHA256:x").await.is_err());
+        let app = tokio::net::UnixListener::bind(&path).unwrap();
+        let other = "0".repeat(32);
+        for (expected, answer, accepted) in [
+            (me, "QUESTION trust", true),
+            (me, "QUESTION refuse", false),
+            (me, "QUESTION trust\n", false),
+            (me, "QUESTION", false),
+            (me, "trust", false),
+            (me, &format!("{other} trust"), false),
+            (me, "", false),
+            (parent, "QUESTION trust", false),
+            (None, "QUESTION trust", false),
+        ] {
+            let reply = async {
+                let mut socket = BufReader::new(app.accept().await.unwrap().0);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                if expected != me {
+                    return assert!(line.is_empty(), "asked another program");
+                }
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!((asked["server"].as_str(), asked["fingerprint"].as_str()), (Some("[server]:444"), Some("SHA256:x")));
+                let question = asked["question"].as_str().unwrap();
+                assert!(question.len() == 32 && question != other);
+                socket.write_all(answer.replace("QUESTION", question).as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(check_host(&path, expected, "[server]:444", "SHA256:x"), reply);
+            assert_eq!(result.is_ok(), accepted, "{answer}");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

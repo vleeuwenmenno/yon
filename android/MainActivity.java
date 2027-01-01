@@ -46,6 +46,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         boolean closing;
         final Tunnel tunnel;
         TextView browser;
+        /** Only for remote tabs. Its card hides the terminal, which takes no input until the answer. */
+        HostCheck check;
+        View card;
         Tab(Entry e, Tunnel tunnel) {
             this.tunnel = tunnel;
             entry = e;
@@ -543,14 +546,41 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         } else
             deck.applyLook();
         bar();
-        if (tab != null && session.isRunning()) {
+        if (tab != null && session.isRunning() && tab.card == null) {
             terminal.requestFocus();
             terminal.post(() -> {
                 if (active == tab)
                     keyboard();
             });
-        } else
+        } else {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+            if (tab != null && tab.card != null)
+                tab.card.requestFocus();
+        }
+    }
+    /** A tab behind another one keeps its question until it is in front. */
+    private HostCheck hostCheck(Tab tab, View screen) {
+        return new HostCheck(this, home, new HostCheck.Place() {
+            public void show(View card) {
+                tab.card = card;
+                tab.pad.stop();
+                screen.setVisibility(View.GONE);
+                tab.tools.setVisibility(View.GONE);
+                tab.page.addView(card, new LinearLayout.LayoutParams(-1, 0, 1));
+                if (tab == active)
+                    front(tab, null);
+                else
+                    message(tab.title + " is waiting. Open its tab to check the server.");
+            }
+            public void hide(View card) {
+                tab.card = null;
+                tab.page.removeView(card);
+                screen.setVisibility(View.VISIBLE);
+                tab.tools.setVisibility(View.VISIBLE);
+                if (tab == active && tab.process.isRunning() && !isDestroyed())
+                    keyboard();
+            }
+        });
     }
     void startTunnel() {
         if (active != null && active.entry != null && active.process.isRunning())
@@ -569,12 +599,12 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             () -> active == tab && sudoOffered(), tab.tools::clearModifiers);
     }
     private void openMenu(Tab tab, MotionEvent tap) {
-        if (active != tab || !tab.process.isRunning())
+        if (active != tab || tab.card != null || !tab.process.isRunning())
             return;
         closeMenu();
         boolean remote = tab.entry != null && tab.tunnel == null;
         menu = new RadialMenu(this, root, tap, remote, action -> {
-            if (active != tab || !tab.process.isRunning())
+            if (active != tab || tab.card != null || !tab.process.isRunning())
                 return;
             if (!action.equals("Sudo"))
                 tab.tools.run(action);
@@ -699,14 +729,21 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         indicator.setMargins(0, dp(root, 14), dp(root, 22), 0);
         screen.addView(cursor, indicator);
         terminal.setOnTouchListener(RadialMenu.watch(this, terminal, cursor, e1 -> openMenu(tab, e1)));
+        if (e != null) {
+            tab.check = hostCheck(tab, screen);
+            env = Arrays.copyOf(env, env.length + 1);
+            env[env.length - 1] = tab.check.variable();
+        }
         TerminalSession session = tab.process = new TerminalSession(e == null ? "/system/bin/sh" : executable,
             e == null ? home + "/work" : home, args, env, 4000, this);
+        if (tab.check != null)
+            tab.check.start(session);
         terminal.attachSession(session);
         tabs.add(tab);
         select(tab);
     }
     void keyboard() {
-        if (terminal == null)
+        if (terminal == null || active.card != null)
             return;
         if (deck.expanded())
             deck.compact();
@@ -782,9 +819,12 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             sudo.cancel();
         if (keyExport != null)
             keyExport.cancel();
-        for (Tab t : tabs)
+        for (Tab t : tabs) {
+            if (t.check != null)
+                t.check.cancel();
             if (t.process.isRunning())
                 stopTab(t);
+        }
         super.onDestroy();
     }
     private void endedCard(Tab tab) {
@@ -827,6 +867,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     public void onSessionFinished(TerminalSession s) {
         for (Tab t : tabs)
             if (s == t.process) {
+                if (t.check != null)
+                    t.check.cancel();
                 if (t.closing) {
                     discard(t);
                     return;

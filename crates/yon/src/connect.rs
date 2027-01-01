@@ -281,6 +281,12 @@ impl Connector {
                  If that is right, remove the line {known_as} from {}",
                 file.display()
             ),
+            // The app asks on its own screen. Only it sets this, and without its answer we stop.
+            #[cfg(target_os = "android")]
+            Known::No if let Some(app) = std::env::var_os("YON_HOST_CHECK") => {
+                crate::phone::check_host(app.as_ref(), rustix::process::getppid(), &known_as, &print).await?;
+                files::remember_host(&file, &known_as, &key)?;
+            }
             Known::No => {
                 let pen = Pen::terminal();
                 let mut question = format!(
