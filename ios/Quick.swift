@@ -57,6 +57,7 @@ struct QuickSettings: View {
 
 struct QuickCircle: View {
     let point: CGPoint
+    var local = false
     let choose: (QuickAction?) -> Void
     @AppStorage("quick.top") private var top = QuickAction.sudo
     @AppStorage("quick.right") private var right = QuickAction.paste
@@ -70,6 +71,8 @@ struct QuickCircle: View {
                 Text(action.rawValue).font(.system(size: 11, weight: .semibold)).minimumScaleFactor(0.7)
             }.frame(width: 60, height: 56).contentShape(Rectangle())
         }.foregroundColor(action == .interrupt ? Theme.danger : Theme.accent)
+            .disabled(local && action == .sudo)
+            .opacity(local && action == .sudo ? 0.4 : 1)
     }
 
     var body: some View {

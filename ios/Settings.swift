@@ -61,47 +61,47 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollViewReader { reader in
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Color.clear.frame(height: 1).id("top")
-                if reading { ProgressView("Opening file…") }
-                if !notice.isEmpty { Text(notice).foregroundColor(Theme.accent) }
-                if !review.isEmpty { pendingProfiles }
-                Text("Profiles").font(.headline)
-                VStack(spacing: 12) {
-                    action("Import profiles", "square.and.arrow.down") { picker = .profiles }
-                    Divider()
-                    action("Export profiles", "square.and.arrow.up") {
-                        do { document = try ProfileDocument(store.profiles); exporting = true }
-                        catch { problem = error.localizedDescription }
-                    }.disabled(store.profiles.isEmpty)
-                    Text("Share names, addresses, saved tunnels and archive status. Keys and host fingerprints stay here.")
-                        .font(.footnote).foregroundColor(Theme.muted)
-                }.card()
-                Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
-                if showFiles { LocalImports { url, kind in read(url, kind, temporary: false) } }
-                QuickSettings()
-                appearance
-                Text("Device key").font(.headline)
-                KeyPanel(store: store).card()
-                Text("Imported keys").font(.headline)
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(store.identities.keys.sorted(), id: \.self) { id in
-                        HStack {
-                            Text(store.identities[id] ?? "").font(.caption.monospaced())
-                            if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
-                            Spacer()
-                            Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
-                                .disabled(session.running && session.target?.identity == id)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Color.clear.frame(height: 1).id("top")
+                    if reading { ProgressView("Opening file…") }
+                    if !notice.isEmpty { Text(notice).foregroundColor(Theme.accent) }
+                    if !review.isEmpty { pendingProfiles }
+                    Text("Profiles").font(.headline)
+                    VStack(spacing: 12) {
+                        action("Import profiles", "square.and.arrow.down") { picker = .profiles }
+                        Divider()
+                        action("Export profiles", "square.and.arrow.up") {
+                            do { document = try ProfileDocument(store.profiles); exporting = true }
+                            catch { problem = error.localizedDescription }
+                        }.disabled(store.profiles.isEmpty)
+                        Text("Share names, addresses, saved tunnels and archive status. Keys and host fingerprints stay here.")
+                            .font(.footnote).foregroundColor(Theme.muted)
+                    }.card()
+                    Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
+                    if showFiles { LocalImports { url, kind in read(url, kind, temporary: false) } }
+                    QuickSettings()
+                    appearance
+                    Text("Device key").font(.headline)
+                    KeyPanel(store: store).card()
+                    Text("Imported keys").font(.headline)
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(store.identities.keys.sorted(), id: \.self) { id in
+                            HStack {
+                                Text(store.identities[id] ?? "").font(.caption.monospaced())
+                                if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
+                                Spacer()
+                                Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
+                                    .disabled(session.running && session.target?.identity == id)
+                            }
                         }
-                    }
-                    action("Import key", "key") { picker = .key }
-                    Text("Copies an OpenSSH Ed25519 private key into this app. Use an encrypted key for passphrase protection.")
-                        .font(.footnote).foregroundColor(Theme.muted)
-                }.card()
-            }.padding(16)
-        }
-        .onChange(of: reading) { _ in reader.scrollTo("top", anchor: .top) }
+                        action("Import key", "key") { picker = .key }
+                        Text("Copies an OpenSSH Ed25519 private key into this app. Use an encrypted key for passphrase protection.")
+                            .font(.footnote).foregroundColor(Theme.muted)
+                    }.card()
+                }.padding(16)
+            }
+            .onChange(of: reading) { _ in reader.scrollTo("top", anchor: .top) }
         }
         .page("Settings")
         .disabled(reading)

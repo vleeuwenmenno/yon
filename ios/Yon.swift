@@ -1422,6 +1422,7 @@ struct TerminalView: View {
     @State private var browsing = false
     @State private var wheel: CGPoint?
     @State private var password: PasswordPrompt?
+    @State private var enableSudo = false
     @AppStorage("quick.sudo") private var assist = false
     @ObservedObject var session: Session
     let desk: Desk
@@ -1471,6 +1472,10 @@ struct TerminalView: View {
             keys
         }
         .background(Theme.background.ignoresSafeArea())
+        .alert("Turn on sudo fill?", isPresented: $enableSudo) {
+            Button("Turn on") { assist = true; showPassword() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("You approve each use. yon cannot verify which program is asking.") }
         .alert("Paste several lines?", isPresented: pasting, presenting: paste) { text in
             Button("Paste") { session.send(text) }
             Button("Cancel", role: .cancel) {}
@@ -1511,16 +1516,16 @@ struct TerminalView: View {
         case .tab: session.send("\t")
         case .keyboard: session.grid?.toggleKeyboard()
         case .sudo:
-            guard assist else {
-                session.notice = "Enable Sudo password in Settings first."
-                return
-            }
-            guard let frame = session.prompt, let target = session.target else {
-                session.notice = "Wait for a hidden password prompt on a live connection."
-                return
-            }
-            password = PasswordPrompt(id: frame, account: target.address)
+            if assist { showPassword() } else { enableSudo = true }
         }
+    }
+
+    private func showPassword() {
+        guard session.live, let frame = session.prompt, let target = session.target else {
+            session.notice = "Wait for a hidden password prompt on a live connection."
+            return
+        }
+        password = PasswordPrompt(id: frame, account: target.address)
     }
 
     private func askPaste() {

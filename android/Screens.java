@@ -469,6 +469,7 @@ final class Screens {
                     .setImageTintList(ColorStateList.valueOf(MUTED));
             }
             item(keys, R.drawable.ic_add, "Import key", "OpenSSH Ed25519 private key file", app::askKey);
+            menu();
             sudo();
             heading(body, "Profiles");
             LinearLayout files = card(body);
@@ -480,12 +481,31 @@ final class Screens {
             TextView version = text(body, "yon " + app.version(), 12, MUTED);
             version.setGravity(Gravity.CENTER);
         }
+        private void menu() {
+            heading(body, "Double-tap quick circle");
+            LinearLayout card = card(body);
+            Switch[] toggle = new Switch[1];
+            LinearLayout line = item(card, R.drawable.ic_grid, "Open on double tap",
+                "Double tap a terminal for quick actions. Programs that use the mouse keep the double tap.",
+                () -> {
+                    toggle[0].toggle();
+                    RadialMenu.set(app.prefs, toggle[0].isChecked());
+                });
+            toggle[0] = new Switch(app);
+            toggle[0].setChecked(RadialMenu.on(app.prefs));
+            toggle[0].setClickable(false);
+            toggle[0].setFocusable(false);
+            line.addView(toggle[0]);
+            TextView[] detail = new TextView[1];
+            LinearLayout actions = item(card, R.drawable.ic_edit, "Customize shortcuts", RadialMenu.summary(app.prefs),
+                () -> RadialMenu.customize(app, () -> detail[0].setText(RadialMenu.summary(app.prefs))));
+            detail[0] = (TextView) ((LinearLayout) actions.getChildAt(2)).getChildAt(1);
+        }
         private void sudo() {
             heading(body, "Sudo password");
             Switch[] toggle = new Switch[1];
             LinearLayout line = item(card(body), R.drawable.ic_key, "Fill from password manager",
-                "Adds Sudo to the keypad of remote sessions. You approve each use. yon stores no password and "
-                    + "cannot verify the prompt.",
+                SudoAssist.ABOUT,
                 () -> {
                     toggle[0].toggle();
                     app.setSudo(toggle[0].isChecked());

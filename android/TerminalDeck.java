@@ -274,6 +274,25 @@ final class TerminalDeck extends LinearLayout {
         term.handleKeyCode(code, (ctrl ? KeyHandler.KEYMOD_CTRL : 0) | (alt ? KeyHandler.KEYMOD_ALT : 0));
         clearModifiers();
     }
+    /** An action from the double tap menu. */
+    void run(String action) {
+        switch (action) {
+            case "Password":
+                editor(null, true);
+                break;
+            case "Keypad":
+                show(0);
+                break;
+            case "Snippets":
+                show(1);
+                break;
+            case "Keyboard":
+                app.keyboard();
+                break;
+            default:
+                press(action);
+        }
+    }
     private void press(String key) {
         if (term.mEmulator == null)
             return;

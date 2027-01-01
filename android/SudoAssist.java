@@ -25,6 +25,8 @@ import org.json.*;
  */
 final class SudoAssist {
     private static final String SETTING = "sudoAssist";
+    static final String ABOUT = "Adds Sudo to the keypad and the double tap menu of remote sessions. You approve "
+        + "each use. yon stores no password and cannot verify the prompt.";
     /** The client reports twice a second. While watched it asks the server for an answer every 3 s. */
     private static final int REPORTS = 4, FRESH_MS = 2000, SILENT_MS = 3000, ANSWER_MS = 6000,
                              LIMIT_MS = 120_000, MAX_LENGTH = 512;
@@ -210,9 +212,28 @@ final class SudoAssist {
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(d -> stop(null));
         dialog.show();
+        if (autofill != null && autofill.isEnabled())
+            offer(autofill);
         Button insert = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         insert.setFilterTouchesWhenObscured(true);
         insert.setOnClickListener(v -> insert());
+    }
+    /** Open the password manager's choices once. The user still picks an entry and taps Insert. */
+    private void offer(AutofillManager autofill) {
+        field.getViewTreeObserver().addOnWindowFocusChangeListener(
+            new ViewTreeObserver.OnWindowFocusChangeListener() {
+                @Override
+                public void onWindowFocusChanged(boolean focused) {
+                    if (!focused)
+                        return;
+                    field.getViewTreeObserver().removeOnWindowFocusChangeListener(this);
+                    field.requestFocus();
+                    field.post(() -> {
+                        if (!done)
+                            autofill.requestAutofill(field);
+                    });
+                }
+            });
     }
     private static void fact(LinearLayout body, String label, String value) {
         text(body, label, 13, MUTED);

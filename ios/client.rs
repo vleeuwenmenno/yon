@@ -105,6 +105,7 @@ struct View {
     screen: Option<Arc<Screen>>,
     frame: u64,
     concealed: bool,
+    inserted: bool,
     heard: Option<Instant>,
 }
 
@@ -251,10 +252,14 @@ fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
                     ensure!(!text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control), "Enter a single password without controls");
                     s.input.try_send(Request::Secret { text, frame }).map_err(|_| anyhow::anyhow!("Input queue full or closed"))?;
                     v.concealed = false;
+                    v.inserted = true;
                 }
                 Request::Input { ref text } => {
                     v.concealed = false;
                     ensure!(v.ready && v.question.is_none(), "Terminal is not ready");
+                    if text.contains(['\r', '\n', '\x03']) {
+                        v.inserted = false;
+                    }
                     ensure!(text.len() <= 16384, "Paste up to 16 KiB at once");
                     s.input.try_send(other).map_err(|_| anyhow::anyhow!("Input queue full or closed"))?;
                 }
@@ -313,8 +318,8 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
             Action::Tick => {
                 let concealed = view.lock().unwrap().concealed;
                 let silence = pulse.silence(link.as_ref().map(|l| &l.1), concealed || !log.bytes.is_empty());
-                if concealed && silence.is_zero() && current.is_some() {
-                    view.lock().unwrap().heard = Some(Instant::now());
+                if concealed && current.is_some() {
+                    view.lock().unwrap().heard = Instant::now().checked_sub(silence);
                 }
                 if current.is_some() && silence > Duration::from_secs(4) && last.elapsed() > Duration::from_secs(5) {
                     last = Instant::now();
@@ -380,7 +385,10 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
                         let mut v = view.lock().unwrap();
                         v.frame += 1;
                         v.heard = Some(Instant::now());
-                        v.concealed = !frame.meta.echo && !frame.meta.modes.has(yon_screen::Modes::READS_KEYS) && log.bytes.is_empty();
+                        if frame.meta.echo {
+                            v.inserted = false;
+                        }
+                        v.concealed = !v.inserted && !frame.meta.echo && !frame.meta.modes.has(yon_screen::Modes::READS_KEYS) && log.bytes.is_empty();
                         v.screen = Some(frame);
                     }
                     let ack = yon_wire::message::encode(&receiver.confirmation());
@@ -441,7 +449,7 @@ mod tests {
         assert!(send(&mut session, 2, "test\r").is_err());
         view.lock().unwrap().heard = Some(Instant::now() - Duration::from_secs(6));
         assert!(send(&mut session, 2, "test").is_err());
-        view.lock().unwrap().heard = Some(Instant::now());
+        view.lock().unwrap().heard = Instant::now().checked_sub(silence);
         send(&mut session, 2, "test").unwrap();
         assert!(send(&mut session, 2, "test").is_err());
         assert!(matches!(rx.try_recv(), Ok(Request::Secret { text, .. }) if text == "test"));

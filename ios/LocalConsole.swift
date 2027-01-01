@@ -514,11 +514,34 @@ private struct ConsoleArea: UIViewRepresentable {
 struct LocalConsole<Bar: View>: View {
     @ObservedObject var console: Console
     let bar: Bar
+    @AppStorage("quick.enabled") private var shortcuts = true
+    @State private var wheel: CGPoint?
+
+    private func perform(_ action: QuickAction?) {
+        wheel = nil
+        guard let action else { return }
+        switch action {
+        case .paste: if let value = UIPasteboard.general.string { console.insert(value) }
+        case .copy: UIPasteboard.general.string = console.transcript
+        case .keyboard: console.view?.toggleKeyboard()
+        case .interrupt: console.interrupt()
+        case .escape: console.view?.resignFirstResponder()
+        case .end: if !console.busy && console.line.text.isEmpty { console.close() }
+        case .tab: console.insert("    ")
+        case .sudo: break
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             bar
             ConsoleArea(console: console)
+                .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
+                    if shortcuts { wheel = tap.location }
+                })
+                .overlay {
+                    if let wheel { QuickCircle(point: wheel, local: true, choose: perform) }
+                }
             HStack(spacing: 5) {
                 TerminalKey("^C", label: "Stop or clear the line") { console.interrupt() }
                 Group {

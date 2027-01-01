@@ -67,6 +67,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private Page page;
     private int homeScroll, stripScroll;
     private SudoAssist sudo;
+    private RadialMenu menu;
     private KeyExport keyExport;
     /** The encrypted device key, until the user has chosen where to save it. */
     private byte[] lockedKey;
@@ -84,6 +85,10 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                // Android is iterating this view's siblings. Remove the overlay after dispatch.
+                RadialMenu open = menu;
+                if (open != null && (v.getPaddingBottom() != i.bottom || v.getPaddingTop() != i.top))
+                    v.post(() -> { if (menu == open) closeMenu(); });
                 v.setPadding(i.left, i.top, i.right, i.bottom);
                 return insets;
             });
@@ -514,6 +519,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         front(null, next);
     }
     private void front(Tab tab, Page next) {
+        closeMenu();
         if (cursor != null)
             cursor.stop();
         if (page != null) {
@@ -561,6 +567,36 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         Tab tab = active;
         sudo = new SudoAssist(this, tab.entry, tab.process, new File(home),
             () -> active == tab && sudoOffered(), tab.tools::clearModifiers);
+    }
+    private void openMenu(Tab tab, MotionEvent tap) {
+        if (active != tab || !tab.process.isRunning())
+            return;
+        closeMenu();
+        boolean remote = tab.entry != null && tab.tunnel == null;
+        menu = new RadialMenu(this, root, tap, remote, action -> {
+            if (active != tab || !tab.process.isRunning())
+                return;
+            if (!action.equals("Sudo"))
+                tab.tools.run(action);
+            else if (!remote)
+                message("Sudo fill works in remote shells only");
+            else if (SudoAssist.on(prefs))
+                askSudo();
+            else
+                confirm(this, "Turn on sudo fill?", SudoAssist.ABOUT, "Turn on", false, () -> {
+                    setSudo(true);
+                    if (active == tab)
+                        askSudo();
+                });
+        }, this::closeMenu);
+        ((ViewGroup) root.getParent()).addView(menu, -1, -1);
+        root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+    private void closeMenu() {
+        if (menu == null)
+            return;
+        ((ViewGroup) root.getParent()).removeView(menu);
+        menu = null;
     }
     void setSudo(boolean on) {
         SudoAssist.set(prefs, on);
@@ -662,7 +698,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             new FrameLayout.LayoutParams(dp(root, 76), dp(root, 76), Gravity.RIGHT | Gravity.TOP);
         indicator.setMargins(0, dp(root, 14), dp(root, 22), 0);
         screen.addView(cursor, indicator);
-        terminal.setOnTouchListener(cursor);
+        terminal.setOnTouchListener(RadialMenu.watch(this, terminal, cursor, e1 -> openMenu(tab, e1)));
         TerminalSession session = tab.process = new TerminalSession(e == null ? "/system/bin/sh" : executable,
             e == null ? home + "/work" : home, args, env, 4000, this);
         terminal.attachSession(session);
@@ -679,13 +715,16 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
     @Override
     protected void onPause() {
+        closeMenu();
         if (cursor != null)
             cursor.stop();
         super.onPause();
     }
     @Override
     public void onBackPressed() {
-        if (page != null && page.title != null)
+        if (menu != null)
+            closeMenu();
+        else if (page != null && page.title != null)
             back();
         else if (tabs.isEmpty())
             super.onBackPressed();
@@ -748,6 +787,43 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 stopTab(t);
         super.onDestroy();
     }
+    private void endedCard(Tab tab) {
+        FrameLayout screen = (FrameLayout) tab.view.getParent();
+        ScrollView shade = new ScrollView(this);
+        shade.setBackgroundColor(0xcc121119);
+        shade.setClickable(true);
+        int inset = dp(root, 16);
+        shade.setPadding(inset, inset, inset, inset);
+        LinearLayout card = column(this);
+        card.setBackground(shape(card, CARD, 20, LINE));
+        card.setPadding(inset, inset, inset, inset);
+        strong(card, "Session ended", 20);
+        gap(card, 14);
+        int status = tab.process.getExitStatus();
+        String reason = tab.entry == null ? "Local shell closed" : tab.tunnel == null ? "Disconnected" : "Tunnel stopped";
+        text(card, status == 0 ? reason : reason + " · Exit " + status, 16, MUTED);
+        gap(card, 16);
+        button(card, tab.entry == null ? "Open again" : "Connect again", true, () -> {
+            if (active != tab || !tabs.contains(tab)) return;
+            select(null);
+            discard(tab);
+            if (tab.entry == null) localShell();
+            else startSaved(tab.entry, tab.tunnel);
+        });
+        gap(card, 12);
+        TextView back = button(card, "Back to profiles", false, () -> {
+            if (active != tab) return;
+            select(null);
+            discard(tab);
+        });
+        panel(back, TINT, 16, 0);
+        gap(card, 8);
+        button(card, "Show terminal output", false, () -> screen.removeView(shade));
+        shade.addView(card, -1, -2);
+        screen.addView(shade, -1, -1);
+        tab.tools.setVisibility(View.GONE);
+    }
+
     public void onSessionFinished(TerminalSession s) {
         for (Tab t : tabs)
             if (s == t.process) {
@@ -759,9 +835,12 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                     t.browser.setVisibility(View.GONE);
                 t.pad.stop();
                 t.tools.compact();
-                if (t == active)
+                endedCard(t);
+                if (t == active) {
+                    closeMenu();
                     getSystemService(InputMethodManager.class)
                         .hideSoftInputFromWindow(root.getWindowToken(), 0);
+                }
                 changed();
                 return;
             }
