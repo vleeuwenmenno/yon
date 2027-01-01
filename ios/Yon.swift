@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SafariServices
 import CoreText
 
 // MARK: - Model
@@ -184,8 +185,14 @@ final class Store: ObservableObject {
         if var p = last, p.identity == id { p.identity = ""; remember(p) }
     }
 
+    func hasKey(_ id: String) -> Bool {
+        guard UUID(uuidString: id) != nil, identities[id] != nil else { return false }
+        let path = NSHomeDirectory() + "/Library/Application Support/yon/identity-" + id
+        return FileManager.default.fileExists(atPath: path)
+    }
+
     func available(_ profile: Profile) -> Bool {
-        profile.keyID == "device_key" || identities[profile.keyID] != nil
+        profile.keyID == "device_key" || hasKey(profile.keyID)
     }
 
     func append(_ items: [Profile]) {
@@ -1034,7 +1041,7 @@ struct EditorView: View {
         _name = State(initialValue: original?.name ?? "")
         _host = State(initialValue: original?.host ?? "")
         _user = State(initialValue: original?.user ?? "")
-        _identity = State(initialValue: original?.keyID ?? "device_key")
+        _identity = State(initialValue: original.map { store.available($0) ? $0.keyID : "" } ?? "device_key")
         _tunnels = State(initialValue: original?.tunnels ?? [])
         _port = State(initialValue: String(original?.port ?? 444))
     }
@@ -1051,7 +1058,7 @@ struct EditorView: View {
                 Picker("Sign in with", selection: $identity) {
                     if identity.isEmpty { Text("Choose a key").tag("") }
                     Text("Device key").tag("device_key")
-                    ForEach(store.identities.keys.sorted(), id: \.self) { id in
+                    ForEach(store.identities.keys.filter { store.hasKey($0) }.sorted(), id: \.self) { id in
                         Text(store.identities[id] ?? "").tag(id)
                     }
                 }.pickerStyle(.menu).card()
@@ -1105,7 +1112,18 @@ struct EditorView: View {
 }
 
 @MainActor
+private struct TunnelBrowser: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
+
 struct TerminalView: View {
+    @State private var browsing = false
     @ObservedObject var session: Session
     @AppStorage("fontSize") private var fontSize = 13.0
     @State private var passphrase = ""
@@ -1121,7 +1139,10 @@ struct TerminalView: View {
             header
             if session.live, let tunnel = session.target?.selectedTunnel,
                let url = URL(string: "http://127.0.0.1:\(tunnel.phone)") {
-                Link("Open \(tunnel.title) on port \(tunnel.phone)", destination: url).padding(8)
+                Button("Open \(tunnel.title) on port \(tunnel.phone)") { browsing = true }
+                    .padding(8)
+                    .sheet(isPresented: $browsing) { TunnelBrowser(url: url) }
+                    .onDisappear { browsing = false }
             }
             if let notice = session.notice {
                 Text(notice)

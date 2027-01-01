@@ -145,7 +145,11 @@ fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
             }
             return Ok(json!({"key":private.public_key().fingerprint(ssh_key::HashAlg::Sha256).to_string()}));
         }
-        Request::Remove { id } => std::fs::remove_file(imported(&id)?)?,
+        Request::Remove { id } => match std::fs::remove_file(imported(&id)?) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        },
         Request::Close => *session = None,
         Request::Connect { host, user, port, cols, rows, identity, tunnel } => {
             ensure!(

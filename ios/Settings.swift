@@ -78,6 +78,7 @@ struct SettingsView: View {
                     ForEach(store.identities.keys.sorted(), id: \.self) { id in
                         HStack {
                             Text(store.identities[id] ?? "").font(.caption.monospaced())
+                            if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
                             Spacer()
                             Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
                                 .disabled(session.running && session.target?.identity == id)

@@ -88,7 +88,7 @@ For an x86-64 emulator add the `x86_64-linux-android` target and run `android/bu
 
 Open **Settings** with the gear in Profiles. **Import profiles** accepts the same JSON that Android exports. Review destinations before adding them. Choose a key in the profile editor and save it before connecting. **Export profiles** includes archived destinations and tunnel definitions, never private keys or host trust. Hold a profile to duplicate, archive, restore or delete it. Settings also has six terminal themes, text size, bold text, the public device key and OpenSSH Ed25519 key import. Encrypted files keep their passphrase.
 
-Expand **Tunnels** in the profile editor to create or edit a rule. Save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. The terminal includes a link for opening the local port. Other apps can reach that port. Closing the shell stops forwarding.
+Expand **Tunnels** in the profile editor to create or edit a rule. Save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. Open the page inside yon to keep forwarding active. Other apps can reach the port, but iOS can suspend yon in the background. If forwarding stops, reconnect from the profile. Closing the shell stops forwarding.
 
 **Local console** runs built-in commands. Use `yon --profiles`, `yon "My laptop"`, `yon user@host`, `dig HOST` for resolved IP addresses, `ping HOST [PORT]` for a TCP connection time including DNS (default port 443), or `speedtest` for the same Cloudflare transfer sizes as Android. There is no system shell, package manager or external program execution.
 
