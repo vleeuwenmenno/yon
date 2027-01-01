@@ -1,5 +1,6 @@
 //! Runs a single command: its input and output are ours, and nothing else is shown.
 
+use crate::connect::say_goodbye;
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::forward::Forward;
 use crate::log::Log;
@@ -9,7 +10,6 @@ use crate::style::{self, Ink, Pen};
 use crate::system;
 use crate::target::Target;
 use crate::terminal::{self, Prompt};
-use crate::ui::say_goodbye;
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{IsTerminal, Read, Write};
 use std::sync::atomic::Ordering;

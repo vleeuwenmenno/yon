@@ -2558,6 +2558,15 @@ dependencies = [
 name = "yon-ios"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "quinn",
+ "rustix",
+ "serde",
+ "serde_json",
+ "ssh-key",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "yon-screen",
  "yon-wire",
 ]

@@ -628,3 +628,34 @@ async fn dial(host: &str, port: u16, network: &mut watch::Receiver<u32>) -> Resu
 pub fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(500).collect()
 }
+
+/// Most time spent telling the server that we leave.
+const GOODBYE: Duration = Duration::from_secs(1);
+/// Lets the last packets out of the door.
+const DOOR: Duration = Duration::from_millis(20);
+
+/// Leaves. The session on the server ends too, unless its program is `done` already; then the
+/// `rest` of what it was owed goes first.
+pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&Link>, done: bool, rest: impl Iterator<Item = ToServer>) {
+    let Some(link) = link else {
+        // There may be a connection that is not ready yet. Dropping it tells the server.
+        connector.abort();
+        return tokio::time::sleep(DOOR).await;
+    };
+    if done {
+        link.connection.close(Close::Done.into(), b"");
+        return tokio::time::sleep(DOOR).await;
+    }
+    // The program still runs. Make sure the server hears that it has to end it.
+    let _ = tokio::time::timeout(GOODBYE, async {
+        for message in rest.chain([ToServer::Close]) {
+            if link.to_server.send(message).await.is_err() {
+                break;
+            }
+        }
+        link.connection.closed().await
+    })
+    .await;
+    link.connection.close(Close::Done.into(), b"");
+    tokio::time::sleep(DOOR).await;
+}

@@ -1,0 +1,306 @@
+//! One terminal per app. Swift owns the view, Rust owns the connection and keys.
+#![cfg(unix)]
+
+#[allow(dead_code)]
+#[path = "../crates/yon/src/connect.rs"]
+mod connect;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/files.rs"]
+mod files;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/forward.rs"]
+mod forward;
+mod grid;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/keys.rs"]
+mod keys;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/log.rs"]
+mod log;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/network.rs"]
+mod network;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/outbound.rs"]
+mod outbound;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/style.rs"]
+mod style;
+mod system;
+#[allow(dead_code)]
+#[path = "../crates/yon/src/target.rs"]
+mod target;
+
+use anyhow::{Context, Result, bail, ensure};
+use connect::{Event, Link, Pulse, Wanted};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char};
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use target::Target;
+use tokio::sync::{mpsc, oneshot, watch};
+use yon_screen::{Receiver, Screen};
+use yon_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient};
+
+fn key() -> Result<String> {
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+    let dir = system::config_dir();
+    ensure!(dir.is_absolute(), "Missing app home");
+    system::make_private_dir(&dir)?;
+    files::check_access(&dir.metadata()?, true)?;
+    let path = dir.join("device_key");
+    if !path.try_exists()? {
+        let mut seed = [0; 32];
+        aws_lc_rs::rand::fill(&mut seed).map_err(|_| anyhow::anyhow!("No system randomness"))?;
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "yon-ios")?;
+        let tmp = path.with_extension("tmp");
+        let mut file = system::private_file().write(true).truncate(true).create(true).open(&tmp)?;
+        file.write_all(key.to_openssh(LineEnding::LF)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(tmp, &path)?;
+    }
+    files::check_access(&path.metadata()?, true)?;
+    Ok(PrivateKey::read_openssh_file(&path)?.public_key().to_openssh()?)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Request {
+    Key,
+    Connect { host: String, user: String, port: u16, cols: u16, rows: u16 },
+    Poll,
+    Trust { accept: bool },
+    Input { text: String },
+    Resize { cols: u16, rows: u16 },
+    Close,
+}
+#[derive(Default)]
+struct View {
+    status: String,
+    ready: bool,
+    ended: bool,
+    question: Option<(String, oneshot::Sender<String>)>,
+    screen: Option<Arc<Screen>>,
+}
+struct Session {
+    view: Arc<Mutex<View>>,
+    input: mpsc::Sender<Request>,
+}
+
+fn size(cols: u16, rows: u16) -> (u16, u16) {
+    (cols.clamp(2, yon_screen::MAX_COLS), rows.clamp(2, yon_screen::MAX_ROWS))
+}
+
+fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
+    match request {
+        Request::Key => return Ok(json!({"key":key()?})),
+        Request::Close => *session = None,
+        Request::Connect { host, user, port, cols, rows } => {
+            ensure!(
+                !host.is_empty() && host.len() <= 255 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b)) && port != 0,
+                "Invalid address or port"
+            );
+            ensure!(!user.is_empty() && user.len() <= 256 && !user.chars().any(|c| c.is_control() || c.is_whitespace()), "Invalid user");
+            key()?;
+            let target = Target {
+                name: host.clone(),
+                address: host,
+                port,
+                user,
+                key_files: vec![system::config_dir().join("device_key")],
+                only_these: true,
+                agent: None,
+                forward_agent: false,
+            };
+            let (input, commands) = mpsc::channel(64);
+            let view = Arc::new(Mutex::new(View { status: "Connecting".into(), ..Default::default() }));
+            let shared = view.clone();
+            std::thread::Builder::new().spawn(move || {
+                let result = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|rt| rt.block_on(run(target, size(cols, rows), commands, &shared)));
+                let mut v = shared.lock().unwrap();
+                v.status = match result {
+                    Ok(()) => "Disconnected".into(),
+                    Err(e) => plain(&format!("{e:#}")),
+                };
+                v.question = None;
+                v.ready = false;
+                v.ended = true;
+            })?;
+            *session = Some(Session { view, input });
+        }
+        other => {
+            let s = session.as_ref().context("No session")?;
+            let mut v = s.view.lock().unwrap();
+            match other {
+                Request::Poll => {
+                    let screen = v.screen.take();
+                    let mut reply = json!({"status":v.status,"ready":v.ready,"ended":v.ended,"question":v.question.as_ref().map(|q|&q.0)});
+                    drop(v);
+                    reply["screen"] = screen.as_deref().map(grid::render).unwrap_or_default();
+                    return Ok(reply);
+                }
+                Request::Trust { accept } => {
+                    let (_, answer) = v.question.take().context("No pending question")?;
+                    answer.send(if accept { "yes" } else { "no" }.into()).map_err(|_| anyhow::anyhow!("Question expired"))?;
+                }
+                Request::Input { ref text } => {
+                    ensure!(v.ready && v.question.is_none(), "Terminal is not ready");
+                    ensure!(text.len() <= 16384, "Paste up to 16 KiB at once");
+                    s.input.try_send(other).map_err(|_| anyhow::anyhow!("Input queue full or closed"))?;
+                }
+                Request::Resize { .. } => s.input.try_send(other).map_err(|_| anyhow::anyhow!("Resize queue full or closed"))?,
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ok(json!({}))
+}
+
+// Remove the CLI's colour escapes from native alerts.
+fn plain(s: &str) -> String {
+    let mut chars = s.chars();
+    let mut text = String::new();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            chars.by_ref().find(|&c| c == 'm');
+        } else if c == '\n' || !c.is_control() {
+            text.push(c);
+        }
+    }
+    text
+}
+
+async fn run(target: Target, mut dimensions: (u16, u16), mut input: mpsc::Receiver<Request>, view: &Mutex<View>) -> Result<()> {
+    let wanted = Wanted { terminal: true, command: None, only_tunnels: false, forward: Default::default() };
+    let (send, mut events) = mpsc::channel(32);
+    let (stall, stalled) = watch::channel(0);
+    let connector = tokio::spawn(connect::keep_connected(target, wanted, send, stalled));
+    let mut link: Option<(u64, Link)> = None;
+    let mut log = log::Log::default();
+    let mut out = outbound::Outbox::default();
+    let mut receiver = Receiver::new();
+    let mut lines = 0;
+    let mut pulse = Pulse::new();
+    let mut last = Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let done = loop {
+        let current = link.as_ref().map(|l| l.0);
+        let full = link.as_ref().and_then(|l| out.send(&mut log, false, &l.1.to_server));
+        enum Action {
+            Room,
+            Tick,
+            Input(Option<Request>),
+            Event(Option<Event>),
+        }
+        let action = tokio::select! {
+            _ = outbound::room(full) => Action::Room,
+            _ = tick.tick() => Action::Tick,
+            cmd = input.recv() => Action::Input(cmd),
+            event = events.recv() => Action::Event(event),
+        };
+        match action {
+            Action::Room => {}
+            Action::Tick => {
+                let silence = pulse.silence(link.as_ref().map(|l| &l.1), !log.bytes.is_empty());
+                if current.is_some() && silence > Duration::from_secs(4) && last.elapsed() > Duration::from_secs(5) {
+                    last = Instant::now();
+                    stall.send_modify(|n| *n += 1);
+                }
+            }
+            Action::Input(cmd) => match cmd {
+                None => break false,
+                Some(Request::Input { text }) => {
+                    ensure!(log.bytes.len() + text.len() <= MAX_WAITING_INPUT, "Too much unconfirmed input");
+                    log.bytes.extend(text.bytes());
+                }
+                Some(Request::Resize { cols, rows }) => {
+                    dimensions = size(cols, rows);
+                    out.size = Some(dimensions);
+                }
+                _ => unreachable!(),
+            },
+            Action::Event(event) => match event.context("Connection ended")? {
+                Event::Status(text) | Event::Notice(text) => view.lock().unwrap().status = plain(&text),
+                Event::Ask { question, hidden, answer } => {
+                    ensure!(!hidden, "Passphrase required for device key");
+                    view.lock().unwrap().question = Some((plain(&question), answer));
+                }
+                Event::Prepare(reply) => {
+                    let _ = reply.send(Size { cols: dimensions.0, rows: dimensions.1, cursor_row: 0 });
+                }
+                Event::Up { number, mut login, link: new } => {
+                    if let Open::Return { lines: n, .. } = &mut login.open {
+                        *n = lines;
+                    }
+                    out = outbound::Outbox { login: Some(login), size: Some(dimensions), ..Default::default() };
+                    link = Some((number, new));
+                    log.restart();
+                    receiver = Receiver::new();
+                }
+                Event::Ready => {
+                    log.ready();
+                    let mut v = view.lock().unwrap();
+                    v.ready = true;
+                    v.status = "Connected".into();
+                }
+                Event::Down(n, _) if current == Some(n) => {
+                    link = None;
+                    let mut v = view.lock().unwrap();
+                    v.ready = false;
+                    v.status = "Reconnecting".into();
+                }
+                Event::Update(n, bytes) if current == Some(n) => {
+                    if let Some(frame) = receiver.receive(&bytes)? {
+                        log.confirm(frame.meta.seen);
+                        view.lock().unwrap().screen = Some(frame);
+                    }
+                    let ack = yon_wire::message::encode(&receiver.confirmation());
+                    if let Some((_, l)) = &link {
+                        let _ = l.connection.send_datagram(ack[4..].to_vec().into());
+                    }
+                }
+                Event::Lines(n, batch, _) if current == Some(n) => {
+                    lines = batch.first + batch.lines.len() as u64;
+                    out.lines = Some(lines);
+                }
+                Event::Message(n, ToClient::Exit(_)) if current == Some(n) => break true,
+                Event::Message(n, ToClient::Failed(why)) if current == Some(n) => bail!("{}", connect::clean(&why)),
+                Event::Failed(e) => return Err(e),
+                _ => {}
+            },
+        }
+    };
+    events.close();
+    let rest = std::iter::from_fn(|| out.next(&mut log, false));
+    connect::say_goodbye(connector, link.as_ref().map(|l| &l.1), done, rest).await;
+    Ok(())
+}
+
+thread_local! {
+ static CLIENT:RefCell<(Option<Session>,CString)>=RefCell::new((None,CString::default()));
+}
+
+/// Dispatch a request on the UI thread. The response lives until its next call.
+///
+/// # Safety
+/// The caller supplies a valid nul-terminated string and never frees the response.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yon_call(request: *const c_char) -> *const c_char {
+    CLIENT.with_borrow_mut(|(session, out)| {
+        // SAFETY: Swift passes a string within withCString's lifetime.
+        let bytes = unsafe { CStr::from_ptr(request) }.to_bytes();
+        let result = serde_json::from_slice(bytes).map_err(anyhow::Error::from).and_then(|r| call(session, r));
+        let value = result.unwrap_or_else(|e| json!({"error":format!("{e:#}")}));
+        *out = CString::new(value.to_string()).expect("JSON escapes NUL");
+        out.as_ptr()
+    })
+}

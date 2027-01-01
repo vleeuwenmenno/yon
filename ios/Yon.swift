@@ -1,0 +1,1220 @@
+import SwiftUI
+import UIKit
+import CoreText
+
+// MARK: - Model
+
+struct Run: Decodable, Equatable {
+    let x, y: Int
+    let text: String
+    let fg, bg: Int
+    let bold: Bool
+    let width: Int
+
+    /// Pieces that can be drawn at a cell boundary. A glyph from a fallback font never shifts the next one.
+    var pieces: [(text: String, x: Int, width: Int)] {
+        if text.utf8.allSatisfy({ $0 < 128 }) { return [(text, x, width)] }
+        let characters = Array(text)
+        let uniform = characters.count == width ? 1 : characters.count * 2 == width ? 2 : 0
+        var column = x
+        return characters.map { character in
+            let cells = uniform > 0 ? uniform : Run.isWide(character) ? 2 : 1
+            defer { column += cells }
+            return (String(character), column, cells)
+        }
+    }
+
+    private static func isWide(_ character: Character) -> Bool {
+        guard let first = character.unicodeScalars.first else { return false }
+        if first.properties.isEmojiPresentation || character.unicodeScalars.contains(where: { $0.value == 0xfe0f }) {
+            return true
+        }
+        switch first.value {
+        case 0x1100...0x115f, 0x2e80...0x303e, 0x3041...0xa4cf, 0xac00...0xd7a3, 0xf900...0xfaff,
+             0xfe30...0xfe6f, 0xff00...0xff60, 0xffe0...0xffe6, 0x20000...0x3fffd:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+struct Screen: Decodable, Equatable {
+    let cols, rows, cx, cy: Int
+    let cursor, app_cursor: Bool
+    let runs: [Run]
+
+    var text: String {
+        var lines: [Int: [Run]] = [:]
+        for run in runs { lines[run.y, default: []].append(run) }
+        let all = (0..<max(0, rows)).map { y -> String in
+            var line = "", column = 0
+            for run in (lines[y] ?? []).sorted(by: { $0.x < $1.x }) {
+                line += String(repeating: " ", count: max(0, run.x - column)) + run.text
+                column = run.x + run.width
+            }
+            while line.last == " " { line.removeLast() }
+            return line
+        }
+        return all.joined(separator: "\n").trimmingCharacters(in: .newlines)
+    }
+}
+
+struct Reply: Decodable {
+    let error, key, status, question: String?
+    let ready, ended: Bool?
+    let screen: Screen?
+}
+
+struct Failure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+enum Bridge {
+    @MainActor @discardableResult
+    static func call(_ op: String, _ values: [String: Any] = [:]) throws -> Reply {
+        if op == "key" || op == "connect" {
+            var dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/yon", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete])
+            var attributes = URLResourceValues()
+            attributes.isExcludedFromBackup = true
+            try dir.setResourceValues(attributes)
+        }
+        var request = values
+        request["op"] = op
+        let data = try JSONSerialization.data(withJSONObject: request)
+        let result: UnsafePointer<CChar>? = yon_call(String(decoding: data, as: UTF8.self))
+        guard let result = result else { throw Failure("The connection library did not answer") }
+        // Copied here, because the next call frees it.
+        let text = String(cString: result)
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: Data(text.utf8)) else {
+            throw Failure("The connection library sent an unreadable answer")
+        }
+        if let error = reply.error { throw Failure(error) }
+        return reply
+    }
+}
+
+enum Arrow: String, CaseIterable {
+    case up = "A", down = "B", right = "C", left = "D"
+}
+
+enum Keys {
+    static func arrow(_ arrow: Arrow, app: Bool, ctrl: Bool = false, alt: Bool = false) -> String {
+        let modifier = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0)
+        if modifier > 1 { return "\u{1b}[1;\(modifier)\(arrow.rawValue)" }
+        return (app ? "\u{1b}O" : "\u{1b}[") + arrow.rawValue
+    }
+
+    static func text(_ text: String, ctrl: Bool = false, alt: Bool = false) -> String {
+        var result = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        if ctrl, result.unicodeScalars.count == 1, let value = result.unicodeScalars.first?.value {
+            switch value {
+            case 0x40...0x5f, 0x61...0x7a: result = String(UnicodeScalar(UInt8(value & 0x1f)))
+            case 0x20: result = "\0"
+            case 0x2f: result = "\u{1f}"
+            case 0x3f: result = "\u{7f}"
+            default: break
+            }
+        }
+        return alt ? "\u{1b}" + result : result
+    }
+
+    /// Pasted text may not carry escape sequences or other control characters.
+    static func paste(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in Keys.text(text).unicodeScalars
+        where scalar == "\r" || scalar == "\t" || scalar.properties.generalCategory != .control {
+            scalars.append(scalar)
+        }
+        return String(scalars)
+    }
+}
+
+struct Profile: Codable, Hashable, Identifiable {
+    static let limit = 100
+    var id = UUID()
+    var name, host, user: String
+    var port: Int
+
+    init(id: UUID = UUID(), name: String, host: String, user: String, port: String) throws {
+        self.id = id
+        self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.user = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        if self.host.isEmpty { throw Failure("Enter a host") }
+        if self.host.range(of: "\\A[a-zA-Z0-9:][a-zA-Z0-9.:%_-]{0,252}\\z", options: .regularExpression) == nil {
+            throw Failure("Enter a host without a port")
+        }
+        if self.user.isEmpty { throw Failure("Enter a username") }
+        guard let number = Int(port), (1...65535).contains(number) else { throw Failure("Port must be 1 to 65535") }
+        self.port = number
+        let hidden = (self.name + self.user).unicodeScalars.contains {
+            $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+        }
+        if hidden || self.user.count > 128 || self.name.count > 80 {
+            throw Failure("Check the username and profile name")
+        }
+    }
+
+    var address: String { user + "@" + host + (port == 444 ? "" : " · port \(port)") }
+    var title: String { name.isEmpty ? user + "@" + host : name }
+    func sameServer(as other: Profile) -> Bool { host == other.host && user == other.user && port == other.port }
+}
+
+struct GridSize: Equatable {
+    let cols, rows: Int
+}
+
+// MARK: - State
+
+@MainActor
+final class Store: ObservableObject {
+    @Published private(set) var profiles: [Profile] = []
+    @Published private(set) var last: Profile?
+    @Published private(set) var key = ""
+    @Published private(set) var keyError: String?
+    private let defaults = UserDefaults.standard
+
+    init() {
+        if let data = defaults.data(forKey: "profiles") {
+            if let saved = try? JSONDecoder().decode([Profile].self, from: data) {
+                profiles = saved
+            } else {
+                defaults.set(data, forKey: "profiles.unreadable")
+            }
+        }
+        last = defaults.data(forKey: "last").flatMap { try? JSONDecoder().decode(Profile.self, from: $0) }
+    }
+
+    func loadKey() {
+        guard key.isEmpty else { return }
+        do {
+            guard let value = try Bridge.call("key").key, !value.isEmpty else { throw Failure("No device key") }
+            key = value
+            keyError = nil
+        } catch {
+            keyError = error.localizedDescription
+        }
+    }
+
+    func save(_ profile: Profile) throws {
+        if profile.name.isEmpty { throw Failure("Name this profile to save it") }
+        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[index] = profile
+        } else {
+            if profiles.count >= Profile.limit { throw Failure("Up to \(Profile.limit) profiles") }
+            profiles.append(profile)
+        }
+        write(profiles, "profiles")
+    }
+
+    func delete(_ profile: Profile) {
+        profiles.removeAll { $0.id == profile.id }
+        write(profiles, "profiles")
+    }
+
+    func remember(_ profile: Profile) {
+        last = profile
+        write(profile, "last")
+    }
+
+    private func write<T: Encodable>(_ value: T, _ name: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: name) }
+    }
+}
+
+@MainActor
+final class Session: ObservableObject {
+    @Published private(set) var target: Profile?
+    @Published private(set) var status = ""
+    @Published private(set) var ready = false
+    @Published private(set) var ended = false
+    @Published private(set) var question: String?
+    @Published var notice: String?
+    @Published var ctrl = false
+    @Published var alt = false
+    @Published var visible = false
+    /// Waits for the user to agree to close the live session.
+    @Published var pending: Profile?
+
+    private(set) var screen: Screen?
+    weak var grid: GridView?
+    /// Set by the grid's layout. The next tick sends it, so a keyboard animation costs few resizes.
+    var size: GridSize?
+    private var sent: GridSize?
+    private var loop: Task<Void, Never>?
+
+    var live: Bool { ready && !ended && question == nil }
+    var running: Bool { target != nil && !ended }
+
+    func request(_ profile: Profile) {
+        if running { pending = profile } else { start(profile) }
+    }
+
+    func start(_ profile: Profile) {
+        if running { finish() }
+        target = profile
+        status = "Connecting"
+        ready = false
+        ended = false
+        question = nil
+        notice = nil
+        ctrl = false
+        alt = false
+        pending = nil
+        sent = nil
+        screen = nil
+        grid?.show(nil)
+        visible = true
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self else { return }
+                self.tick()
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+        }
+    }
+
+    /// Connecting waits for the first layout, so the server starts with the right size.
+    private func tick() {
+        guard let target = target, !ended, let size = size else { return }
+        do {
+            if sent == nil {
+                sent = size
+                try Bridge.call("connect", ["host": target.host, "user": target.user, "port": target.port,
+                                            "cols": size.cols, "rows": size.rows])
+            } else if ready, sent != size {
+                sent = size
+                try Bridge.call("resize", ["cols": size.cols, "rows": size.rows])
+            }
+            let reply = try Bridge.call("poll")
+            if let value = reply.status, value != status { status = value }
+            if let value = reply.ready, value != ready { ready = value }
+            if reply.question != question { question = reply.question }
+            if let value = reply.screen {
+                screen = value
+                grid?.show(value)
+            }
+            if reply.ended == true { finish() }
+        } catch {
+            status = error.localizedDescription
+            finish()
+        }
+    }
+
+    private func finish() {
+        loop?.cancel()
+        loop = nil
+        ended = true
+        ready = false
+        question = nil
+        _ = try? Bridge.call("close")
+    }
+
+    func close() {
+        if running { finish() }
+        target = nil
+        screen = nil
+        visible = false
+    }
+
+    func trust(_ accept: Bool) {
+        guard question != nil else { return }
+        question = nil
+        do {
+            try Bridge.call("trust", ["accept": accept])
+        } catch {
+            status = error.localizedDescription
+            finish()
+        }
+    }
+
+    func send(_ text: String) {
+        guard live, !text.isEmpty else { return }
+        do {
+            try Bridge.call("input", ["text": text])
+            if notice != nil { notice = nil }
+        } catch {
+            notice = "Input was not delivered: " + error.localizedDescription
+        }
+    }
+
+    /// Text from the keyboard or key bar. It uses up Ctrl and Alt.
+    func type(_ text: String) {
+        send(Keys.text(text, ctrl: ctrl, alt: alt))
+        release()
+    }
+
+    func press(_ arrow: Arrow) {
+        move(arrow, ctrl: ctrl, alt: alt)
+        release()
+    }
+
+    func move(_ arrow: Arrow, ctrl: Bool = false, alt: Bool = false) {
+        send(Keys.arrow(arrow, app: screen?.app_cursor ?? false, ctrl: ctrl, alt: alt))
+    }
+
+    private func release() {
+        if ctrl { ctrl = false }
+        if alt { alt = false }
+    }
+}
+
+// MARK: - Terminal grid
+
+extension UIColor {
+    convenience init(rgb: Int) {
+        self.init(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                  blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
+final class GridView: UIView, UIKeyInput {
+    weak var session: Session?
+    private var screen: Screen?
+    private var fontSize: CGFloat = 0
+    private var regular = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    private var bold = UIFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+    private var cell = CGSize(width: 8, height: 16)
+    private let inset: CGFloat = 6
+    private let pad = CursorPad()
+
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var keyboardAppearance: UIKeyboardAppearance = .dark
+    var keyboardType: UIKeyboardType = .default
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = true
+        clipsToBounds = true
+        backgroundColor = UIColor(rgb: Theme.backgroundRGB)
+        contentMode = .redraw
+        isAccessibilityElement = true
+        accessibilityLabel = "Terminal"
+        addSubview(pad)
+        pad.send = { [weak self] arrow in self?.session?.move(arrow) }
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        hold.minimumPressDuration = 0.35
+        addGestureRecognizer(hold)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var accessibilityValue: String? {
+        get { screen?.text }
+        set {}
+    }
+
+    func show(_ screen: Screen?) {
+        self.screen = screen
+        setNeedsDisplay()
+    }
+
+    func setFontSize(_ size: CGFloat) {
+        guard size != fontSize else { return }
+        fontSize = size
+        regular = UIFont(name: "Menlo-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        bold = UIFont(name: "Menlo-Bold", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .bold)
+        let advance = CTLineGetTypographicBounds(line("0", regular, 0), nil, nil, nil)
+        cell = CGSize(width: max(1, CGFloat(advance)), height: max(1, ceil(regular.lineHeight)))
+        setNeedsLayout()
+        setNeedsDisplay()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let cols = Int((bounds.width - 2 * inset) / cell.width), rows = Int((bounds.height - 2 * inset) / cell.height)
+        guard fontSize > 0, cols >= 2, rows >= 1 else { return }
+        session?.size = GridSize(cols: min(cols, 1000), rows: min(rows, 1000))
+    }
+
+    // MARK: Drawing
+
+    private func line(_ text: String, _ font: UIFont, _ rgb: Int) -> CTLine {
+        let color = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
+        return CTLineCreateWithAttributedString(NSAttributedString(
+            string: text, attributes: [.font: font, color: UIColor(rgb: rgb).cgColor, .ligature: 0]))
+    }
+
+    /// Edges land on whole pixels, so neighbouring backgrounds leave no seam.
+    private func box(_ x: Int, _ y: Int, _ width: Int) -> CGRect {
+        let scale = max(1, contentScaleFactor)
+        let left = ((inset + CGFloat(x) * cell.width) * scale).rounded() / scale
+        let right = ((inset + CGFloat(x + width) * cell.width) * scale).rounded() / scale
+        return CGRect(x: left, y: inset + CGFloat(y) * cell.height, width: right - left, height: cell.height)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        context.setFillColor(UIColor(rgb: Theme.backgroundRGB).cgColor)
+        context.fill(bounds)
+        guard let screen = screen else { return }
+        for run in screen.runs where run.bg != Theme.backgroundRGB {
+            context.setFillColor(UIColor(rgb: run.bg).cgColor)
+            context.fill(box(run.x, run.y, run.width))
+        }
+        for run in screen.runs {
+            let font = run.bold ? bold : regular
+            for piece in run.pieces where piece.text.contains(where: { $0 != " " }) {
+                let line = self.line(piece.text, font, run.fg)
+                let wanted = CGFloat(piece.width) * cell.width
+                let natural = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                let squeeze = natural > wanted + 0.5 ? wanted / natural : 1
+                context.textMatrix = CGAffineTransform(scaleX: squeeze, y: -1)
+                context.textPosition = CGPoint(x: inset + CGFloat(piece.x) * cell.width,
+                                               y: inset + CGFloat(run.y) * cell.height + regular.ascender)
+                CTLineDraw(line, context)
+            }
+        }
+        if screen.cursor {
+            let cursor = box(screen.cx, screen.cy, 1), accent = UIColor(rgb: Theme.accentRGB)
+            if isFirstResponder {
+                context.setFillColor(accent.withAlphaComponent(0.6).cgColor)
+                context.fill(cursor)
+            } else {
+                context.setStrokeColor(accent.cgColor)
+                context.stroke(cursor.insetBy(dx: 0.5, dy: 0.5), width: 1)
+            }
+        }
+    }
+
+    // MARK: Keyboard
+
+    var live = false {
+        didSet {
+            guard live != oldValue else { return }
+            if live {
+                raiseKeyboard()
+            } else {
+                pad.stop()
+                _ = resignFirstResponder()
+            }
+        }
+    }
+
+    override var canBecomeFirstResponder: Bool { live }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { setNeedsDisplay() }
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        defer { setNeedsDisplay() }
+        return super.resignFirstResponder()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { pad.stop() } else { raiseKeyboard() }
+    }
+
+    private func raiseKeyboard() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.live, self.window != nil else { return }
+            _ = self.becomeFirstResponder()
+        }
+    }
+
+    func toggleKeyboard() {
+        _ = isFirstResponder ? resignFirstResponder() : becomeFirstResponder()
+    }
+
+    var hasText: Bool { true }
+    func insertText(_ text: String) { session?.type(text) }
+    func deleteBackward() { session?.type("\u{7f}") }
+
+    private static let arrows: [String: Arrow] = [
+        UIKeyCommand.inputUpArrow: .up, UIKeyCommand.inputDownArrow: .down,
+        UIKeyCommand.inputLeftArrow: .left, UIKeyCommand.inputRightArrow: .right,
+    ]
+
+    private lazy var commands: [UIKeyCommand] = {
+        var all: [(String, UIKeyModifierFlags)] = [(UIKeyCommand.inputEscape, []), ("\t", .shift)]
+        for input in GridView.arrows.keys {
+            for flags: UIKeyModifierFlags in [[], .control, .alternate] { all.append((input, flags)) }
+        }
+        all += "abcdefghijklmnopqrstuvwxyz[]\\/ ".map { (String($0), UIKeyModifierFlags.control) }
+        return all.map { input, flags in
+            let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(hardwareKey(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }()
+
+    override var keyCommands: [UIKeyCommand]? { live ? commands : nil }
+
+    @objc private func hardwareKey(_ command: UIKeyCommand) {
+        guard let input = command.input else { return }
+        let ctrl = command.modifierFlags.contains(.control), alt = command.modifierFlags.contains(.alternate)
+        if let arrow = GridView.arrows[input] {
+            session?.move(arrow, ctrl: ctrl, alt: alt)
+        } else if input == UIKeyCommand.inputEscape {
+            session?.send("\u{1b}")
+        } else if input == "\t" {
+            session?.send("\u{1b}[Z")
+        } else {
+            session?.send(Keys.text(input, ctrl: ctrl))
+        }
+    }
+
+    // MARK: Touch
+
+    @objc private func tapped() {
+        if live, !isFirstResponder { _ = becomeFirstResponder() }
+    }
+
+    @objc private func held(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: self)
+        switch gesture.state {
+        case .began where live:
+            // Shown away from the finger. The joystick itself is anchored where the hold began.
+            let low = point.y < bounds.height / 2
+            pad.center = CGPoint(x: bounds.midX, y: low ? max(50, bounds.height - 50) : 50)
+            pad.start(at: point)
+        case .changed:
+            pad.drag(to: point)
+        default:
+            pad.stop()
+        }
+    }
+}
+
+/// A relative joystick: dragging away from the hold repeats an arrow key, faster with distance.
+final class CursorPad: UIView {
+    var send: ((Arrow) -> Void)?
+    private var anchor = CGPoint.zero
+    private var direction: Arrow?
+    private var delay = 0.185
+    private var loop: Task<Void, Never>?
+    private var icons: [Arrow: UIImageView] = [:]
+
+    init() {
+        super.init(frame: CGRect(x: 0, y: 0, width: 76, height: 76))
+        isHidden = true
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(rgb: Theme.raisedRGB).withAlphaComponent(0.95)
+        layer.cornerRadius = 16
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(rgb: Theme.mutedRGB).withAlphaComponent(0.5).cgColor
+        let places: [(Arrow, String, CGFloat, CGFloat)] = [
+            (.up, "chevron.up", 38, 16), (.down, "chevron.down", 38, 60),
+            (.left, "chevron.left", 16, 38), (.right, "chevron.right", 60, 38),
+        ]
+        for (arrow, name, x, y) in places {
+            let icon = UIImageView(image: UIImage(systemName: name))
+            icon.contentMode = .scaleAspectFit
+            icon.frame = CGRect(x: x - 9, y: y - 9, width: 18, height: 18)
+            addSubview(icon)
+            icons[arrow] = icon
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func start(at point: CGPoint) {
+        anchor = point
+        isHidden = false
+        turn(nil)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    func stop() {
+        isHidden = true
+        turn(nil)
+    }
+
+    func drag(to point: CGPoint) {
+        guard !isHidden else { return }
+        let dx = point.x - anchor.x, dy = point.y - anchor.y
+        let distance = max(abs(dx), abs(dy))
+        var next: Arrow?
+        if distance >= (direction == nil ? 10 : 6) {
+            var sideways = abs(dx) > abs(dy)
+            // Near a diagonal, keep the axis already in use.
+            if let direction = direction, abs(abs(dx) - abs(dy)) < 4 {
+                sideways = direction == .left || direction == .right
+            }
+            next = sideways ? (dx > 0 ? .right : .left) : (dy > 0 ? .down : .up)
+        }
+        delay = max(0.042, 0.185 - Double(distance) * 0.0016)
+        if next != direction { turn(next) }
+    }
+
+    private func turn(_ next: Arrow?) {
+        direction = next
+        loop?.cancel()
+        loop = nil
+        for (arrow, icon) in icons {
+            icon.tintColor = UIColor(rgb: arrow == next ? Theme.accentRGB : Theme.mutedRGB)
+        }
+        guard let next = next else { return }
+        send?(next)
+        let first = max(0.145, delay + 0.08)
+        loop = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(first * 1e9))
+            while !Task.isCancelled {
+                guard let self = self, self.window != nil else { return }
+                self.send?(next)
+                try? await Task.sleep(nanoseconds: UInt64(self.delay * 1e9))
+            }
+        }
+    }
+}
+
+struct TerminalGrid: UIViewRepresentable {
+    @ObservedObject var session: Session
+    let fontSize: Double
+
+    func makeUIView(context: Context) -> GridView {
+        let view = GridView()
+        view.session = session
+        session.grid = view
+        view.show(session.screen)
+        return view
+    }
+
+    func updateUIView(_ view: GridView, context: Context) {
+        view.setFontSize(CGFloat(fontSize))
+        view.live = session.live
+    }
+}
+
+// MARK: - Look
+
+enum Theme {
+    static let backgroundRGB = 0x121119, raisedRGB = 0x2b2838, mutedRGB = 0xaea9c0, accentRGB = 0xbfa5ff
+    static let background = color(backgroundRGB), card = color(0x1d1b27), raised = color(raisedRGB)
+    static let line = color(0x353144), light = color(0xf4f2fc), muted = color(mutedRGB)
+    static let accent = color(accentRGB), tint = color(0x322b49), live = color(0x7fd9a8)
+    static let warn = color(0xf2c27b), danger = color(0xff8f95)
+    private static func color(_ rgb: Int) -> Color { Color(uiColor: UIColor(rgb: rgb)) }
+}
+
+struct WideButton: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .foregroundColor(primary ? Theme.background : Theme.accent)
+            .background(primary ? Theme.accent : Theme.tint)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+extension View {
+    func card() -> some View {
+        padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.line))
+    }
+
+    func page(_ title: String) -> some View {
+        background(Theme.background.ignoresSafeArea())
+            .navigationTitle(title)
+            .toolbarBackground(Theme.background, for: .navigationBar)
+    }
+}
+
+// MARK: - Pages
+
+@main
+@MainActor
+struct YonApp: App {
+    @StateObject private var store = Store()
+    @StateObject private var session = Session()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView(store: store, session: session)
+                .preferredColorScheme(.dark)
+                .tint(Theme.accent)
+        }
+    }
+}
+
+enum Route: Hashable {
+    case new, edit(Profile), key
+}
+
+@MainActor
+struct RootView: View {
+    @ObservedObject var store: Store
+    @ObservedObject var session: Session
+    @State private var path: [Route] = []
+
+    private var replacing: Binding<Bool> {
+        Binding(get: { session.pending != nil }, set: { if !$0 { session.pending = nil } })
+    }
+
+    var body: some View {
+        ZStack {
+            NavigationStack(path: $path) {
+                HomeView(store: store, path: $path, session: session, connect: connect)
+                    .navigationDestination(for: Route.self) { route in
+                        switch route {
+                        case .new: EditorView(store: store, original: nil, connect: connect)
+                        case .edit(let profile): EditorView(store: store, original: profile, connect: connect)
+                        case .key: KeyView(store: store)
+                        }
+                    }
+            }
+            .accessibilityHidden(session.visible)
+            if session.visible {
+                TerminalView(session: session)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(1)
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: session.visible)
+        .onAppear { store.loadKey() }
+        .alert("Close the current session?", isPresented: replacing, presenting: session.pending) { profile in
+            Button("Close and connect", role: .destructive) { session.start(profile) }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            Text("Connecting to \(profile.title) ends the session with \(session.target?.title ?? "the server").")
+        }
+    }
+
+    private func connect(_ profile: Profile) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        path = []
+        store.remember(profile)
+        session.request(profile)
+    }
+}
+
+@MainActor
+struct HomeView: View {
+    @ObservedObject var store: Store
+    @Binding var path: [Route]
+    @ObservedObject var session: Session
+    let connect: @MainActor (Profile) -> Void
+    @State private var deleting: Profile?
+
+    /// A quick connection that no profile covers.
+    private var recent: Profile? {
+        guard let last = store.last, !store.profiles.contains(where: { $0.sameServer(as: last) }) else { return nil }
+        return last
+    }
+
+    private var confirming: Binding<Bool> {
+        Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let target = session.target, session.running { current(target) }
+                if store.profiles.isEmpty && recent == nil {
+                    welcome
+                } else {
+                    Text(store.profiles.isEmpty ? "Save a connection to keep it here" : "Tap to connect · Hold for options")
+                        .font(.subheadline)
+                        .foregroundColor(Theme.muted)
+                    ForEach(store.profiles) { profile in row(profile, saved: true) }
+                    Button { path.append(.new) } label: { Label("New connection", systemImage: "plus") }
+                        .buttonStyle(WideButton(primary: store.profiles.isEmpty))
+                    if let recent = recent {
+                        Text("Last connection").font(.headline).foregroundColor(Theme.light).padding(.top, 12)
+                        row(recent, saved: false)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+        .page("Profiles")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { path.append(.key) } label: { Image(systemName: "key") }
+                    .accessibilityLabel("Device key")
+            }
+        }
+        .alert("Delete this profile?", isPresented: confirming, presenting: deleting) { profile in
+            Button("Delete", role: .destructive) { store.delete(profile) }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            Text(profile.title)
+        }
+    }
+
+    private func current(_ target: Profile) -> some View {
+        Button { session.visible = true } label: {
+            HStack(spacing: 14) {
+                Circle().fill(session.live ? Theme.live : Theme.warn).frame(width: 10, height: 10)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(target.title).font(.headline).foregroundColor(Theme.light).lineLimit(1)
+                    Text(session.question == nil ? "Return to session" : "Waiting for your answer")
+                        .font(.subheadline).foregroundColor(Theme.muted)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").foregroundColor(Theme.accent)
+            }
+            .card()
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Connect to your first server").font(.title2.bold()).foregroundColor(Theme.light)
+            Text("Add this iPhone's public key to ~/.ssh/authorized_keys on the server. Then connect.")
+                .foregroundColor(Theme.muted)
+            KeyPanel(store: store)
+            Button("New connection") { path.append(.new) }.buttonStyle(WideButton(primary: true))
+        }
+        .card()
+    }
+
+    private func row(_ profile: Profile, saved: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button { connect(profile) } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "terminal")
+                        .foregroundColor(Theme.accent)
+                        .frame(width: 44, height: 44)
+                        .background(Theme.tint)
+                        .clipShape(RoundedRectangle(cornerRadius: 13))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(profile.title).font(.headline).foregroundColor(Theme.light)
+                        Text(profile.address).font(.subheadline).foregroundColor(Theme.muted)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Connect to \(profile.title), \(profile.address)")
+            Button { path.append(.edit(profile)) } label: {
+                Image(systemName: saved ? "pencil" : "square.and.arrow.down")
+                    .foregroundColor(Theme.muted)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(saved ? "Edit \(profile.title)" : "Change or save \(profile.title)")
+        }
+        .card()
+        .contextMenu {
+            Button { connect(profile) } label: { Label("Connect", systemImage: "terminal") }
+            Button { path.append(.edit(profile)) } label: {
+                Label(saved ? "Edit" : "Change or save", systemImage: "pencil")
+            }
+            if saved {
+                Button(role: .destructive) { deleting = profile } label: { Label("Delete", systemImage: "trash") }
+            }
+        }
+    }
+}
+
+@MainActor
+struct KeyPanel: View {
+    @ObservedObject var store: Store
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let error = store.keyError {
+                Text(error).foregroundColor(Theme.danger)
+                Button("Try again") { store.loadKey() }.buttonStyle(WideButton())
+            } else {
+                Text(store.key)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundColor(Theme.light)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.background)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Device public key")
+                Button {
+                    UIPasteboard.general.string = store.key
+                    copied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_800_000_000)
+                        copied = false
+                    }
+                } label: {
+                    Label(copied ? "Copied" : "Copy public key", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(WideButton())
+                .disabled(store.key.isEmpty)
+            }
+        }
+    }
+}
+
+@MainActor
+struct KeyView: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Add this public key to ~/.ssh/authorized_keys on each server.").foregroundColor(Theme.muted)
+                KeyPanel(store: store)
+                Text("The private key stays inside this app.").font(.footnote).foregroundColor(Theme.muted)
+            }
+            .card()
+            .padding(16)
+        }
+        .page("Device key")
+    }
+}
+
+@MainActor
+struct EditorView: View {
+    @ObservedObject var store: Store
+    let original: Profile?
+    let connect: @MainActor (Profile) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var host: String
+    @State private var user: String
+    @State private var port: String
+    @State private var problem: String?
+
+    init(store: Store, original: Profile?, connect: @escaping @MainActor (Profile) -> Void) {
+        self.store = store
+        self.original = original
+        self.connect = connect
+        _name = State(initialValue: original?.name ?? "")
+        _host = State(initialValue: original?.host ?? "")
+        _user = State(initialValue: original?.user ?? "")
+        _port = State(initialValue: String(original?.port ?? 444))
+    }
+
+    private var saved: Bool { store.profiles.contains { $0.id == original?.id } }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                field("Host", "Hostname or IP address", $host).keyboardType(.URL)
+                field("Username", "Your account on the server", $user)
+                field("Port", "444", $port).keyboardType(.numberPad)
+                field("Profile name", saved ? "Name" : "Only needed to save", $name)
+                if let problem = problem {
+                    Label(problem, systemImage: "exclamationmark.circle").foregroundColor(Theme.danger)
+                }
+                Button(saved ? "Save" : "Connect") { submit(save: saved) }.buttonStyle(WideButton(primary: true))
+                Button(saved ? "Connect" : "Save profile") { submit(save: !saved) }.buttonStyle(WideButton())
+            }
+            .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .page(saved ? "Edit profile" : "New connection")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func field(_ label: String, _ hint: String, _ value: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(label).font(.subheadline.weight(.medium)).foregroundColor(Theme.muted).accessibilityHidden(true)
+            TextField(label, text: value, prompt: Text(hint).foregroundColor(Theme.muted.opacity(0.7)))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .foregroundColor(Theme.light)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 50)
+                .background(Theme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        }
+    }
+
+    private func submit(save: Bool) {
+        do {
+            let profile = try Profile(id: original?.id ?? UUID(), name: name, host: host, user: user, port: port)
+            if save {
+                try store.save(profile)
+                dismiss()
+            } else {
+                connect(profile)
+            }
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+}
+
+@MainActor
+struct TerminalView: View {
+    @ObservedObject var session: Session
+    @AppStorage("fontSize") private var fontSize = 13.0
+    @State private var closing = false
+    @State private var paste: String?
+
+    private var pasting: Binding<Bool> {
+        Binding(get: { paste != nil }, set: { if !$0 { paste = nil } })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if let notice = session.notice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundColor(Theme.danger)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.raised)
+            }
+            TerminalGrid(session: session, fontSize: fontSize)
+                .overlay { if !session.live { cover } }
+            keys
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .alert("Disconnect?", isPresented: $closing) {
+            Button("Disconnect", role: .destructive) { session.close() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This ends the session with \(session.target?.title ?? "the server").")
+        }
+        .alert("Paste several lines?", isPresented: pasting, presenting: paste) { text in
+            Button("Paste") { session.send(text) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Each line may run as a command right away.")
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Button {
+                if session.ended { session.close() } else { session.visible = false }
+            } label: {
+                Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Profiles")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.target?.title ?? "").font(.headline).foregroundColor(Theme.light)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(session.ended ? Theme.danger : session.live ? Theme.live : Theme.warn)
+                        .frame(width: 7, height: 7)
+                    Text(session.status).font(.caption).foregroundColor(Theme.muted)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            Menu {
+                Button { askPaste() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                    .disabled(!session.live)
+                Button { UIPasteboard.general.string = session.screen?.text } label: {
+                    Label("Copy screen", systemImage: "doc.on.doc")
+                }
+                Button { fontSize = min(24, fontSize + 1) } label: {
+                    Label("Larger text", systemImage: "plus.magnifyingglass")
+                }
+                Button { fontSize = max(8, fontSize - 1) } label: {
+                    Label("Smaller text", systemImage: "minus.magnifyingglass")
+                }
+                if !session.ended {
+                    Button(role: .destructive) { closing = true } label: { Label("Disconnect", systemImage: "xmark") }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Session options")
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 52)
+        .background(Theme.card)
+    }
+
+    private func askPaste() {
+        guard let text = UIPasteboard.general.string.map(Keys.paste), !text.isEmpty else { return }
+        if text.contains("\r") { paste = text } else { session.send(text) }
+    }
+
+    /// Hides the terminal while it takes no input: a host key question, progress, or the end.
+    private var cover: some View {
+        ZStack {
+            Theme.background.opacity(session.question == nil ? 0.8 : 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let question = session.question {
+                        Label("Check this server", systemImage: "lock.shield")
+                            .font(.title3.bold()).foregroundColor(Theme.light)
+                        Text(question)
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundColor(Theme.light)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Continue only if the fingerprint matches the one shown on the server.")
+                            .font(.subheadline).foregroundColor(Theme.warn)
+                        Button("Trust and connect") { session.trust(true) }.buttonStyle(WideButton(primary: true))
+                        Button("Do not connect") { session.trust(false) }.buttonStyle(WideButton())
+                    } else if session.ended {
+                        Text("Session ended").font(.title3.bold()).foregroundColor(Theme.light)
+                        Text(session.status).foregroundColor(Theme.muted).textSelection(.enabled)
+                        Button("Connect again") { if let target = session.target { session.start(target) } }
+                            .buttonStyle(WideButton(primary: true))
+                        Button("Back to profiles") { session.close() }.buttonStyle(WideButton())
+                    } else {
+                        HStack(spacing: 14) {
+                            ProgressView().tint(Theme.accent)
+                            Text(session.status).foregroundColor(Theme.light)
+                        }
+                        Button("Cancel") { session.close() }.buttonStyle(WideButton())
+                    }
+                }
+                .card()
+                .padding(16)
+            }
+        }
+    }
+
+    private var keys: some View {
+        HStack(spacing: 5) {
+            key("Esc") { session.type("\u{1b}") }
+            key("Tab") { session.type("\t") }
+            key("Ctrl", on: session.ctrl) { session.ctrl.toggle() }
+            key("Alt", on: session.alt) { session.alt.toggle() }
+            key("Left", icon: "arrow.left") { session.press(.left) }
+            key("Up", icon: "arrow.up") { session.press(.up) }
+            key("Down", icon: "arrow.down") { session.press(.down) }
+            key("Right", icon: "arrow.right") { session.press(.right) }
+            key("Show or hide keyboard", icon: "keyboard") { session.grid?.toggleKeyboard() }
+        }
+        .padding(6)
+        .background(Theme.card)
+        .disabled(!session.live)
+        .opacity(session.live ? 1 : 0.4)
+    }
+
+    private func key(_ name: String, icon: String? = nil, on: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                if let icon = icon { Image(systemName: icon) } else { Text(name) }
+            }
+            .font(.system(size: 14, weight: .medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .foregroundColor(on ? Theme.background : Theme.light)
+            .background(on ? Theme.accent : Theme.raised)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
