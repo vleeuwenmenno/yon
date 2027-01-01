@@ -3,6 +3,8 @@
 mod command;
 mod connect;
 mod dashboard;
+#[cfg(any(test, target_os = "android"))]
+mod export;
 mod files;
 mod forward;
 mod keys;
@@ -84,7 +86,7 @@ fn main() {
     std::process::exit(code);
 }
 
-/// The Android app enrolls its own key. Only the public half leaves the app.
+/// The Android app enrolls its own key. Only the public half leaves the app, unless the user exports it.
 #[cfg(target_os = "android")]
 fn device_key() -> Result<()> {
     use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
@@ -120,6 +122,12 @@ fn run() -> Result<i32> {
     #[cfg(target_os = "android")]
     if std::env::args().nth(1).as_deref() == Some("--device-key") {
         device_key()?;
+        return Ok(0);
+    }
+    // The passphrase comes through a pipe, because other processes can see arguments.
+    #[cfg(target_os = "android")]
+    if std::env::args().nth(1).as_deref() == Some("--export-device-key") {
+        export::device_key(&system::home().join("device_key"), std::io::stdin().lock(), std::io::stdout().lock())?;
         return Ok(0);
     }
     #[cfg(target_os = "android")]

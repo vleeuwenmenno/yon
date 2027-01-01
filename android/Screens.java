@@ -447,6 +447,10 @@ final class Screens {
             gap(device, 14);
             TextView copy = copy(device, app);
             panel(copy, RAISED, 14, 0);
+            gap(body, 10);
+            item(card(body), R.drawable.ic_upload, "Export private key",
+                "An encrypted file for your other device. Profiles are exported separately, without keys.",
+                app::exportKey);
             heading(body, "Imported keys");
             LinearLayout keys = card(body);
             for (String id : app.importedKeys()) {

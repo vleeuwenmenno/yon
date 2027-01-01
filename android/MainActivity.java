@@ -67,6 +67,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private Page page;
     private int homeScroll, stripScroll;
     private SudoAssist sudo;
+    private KeyExport keyExport;
+    /** The encrypted device key, until the user has chosen where to save it. */
+    private byte[] lockedKey;
 
     @Override
     public void onCreate(Bundle state) {
@@ -140,7 +143,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
 
     static final int IMPORT = 1;
-    private static final int EXPORT = 2, KEY = 3;
+    private static final int EXPORT = 2, KEY = 3, EXPORT_KEY = 4;
     void message(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
@@ -257,23 +260,42 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         else
             pick(EXPORT);
     }
+    void exportKey() {
+        if (!keyReady()) {
+            message(keyText());
+            return;
+        }
+        if (keyExport != null)
+            keyExport.cancel();
+        keyExport = new KeyExport(this, executable, home, file -> {
+            lockedKey = file;
+            pick(EXPORT_KEY);
+        });
+    }
     void pick(int request) {
-        Intent i =
-            new Intent(request == EXPORT ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+        boolean create = request == EXPORT || request == EXPORT_KEY;
+        Intent i = new Intent(create ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType(request == EXPORT ? "application/json" : "*/*");
-        if (request == EXPORT)
-            i.putExtra(Intent.EXTRA_TITLE, "yon-profiles.json");
+        i.setType(request == EXPORT ? "application/json" : request == EXPORT_KEY ? "application/octet-stream" : "*/*");
+        if (create)
+            i.putExtra(Intent.EXTRA_TITLE, request == EXPORT ? "yon-profiles.json" : "yon-device-key");
         startActivityForResult(i, request);
     }
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        byte[] locked = request == EXPORT_KEY ? lockedKey : null;
+        if (request == EXPORT_KEY)
+            lockedKey = null;
         if (result != RESULT_OK || data == null || data.getData() == null)
             return;
         Uri uri = data.getData();
         if (!"content".equals(uri.getScheme()))
             return;
+        if (request == EXPORT_KEY) {
+            new Thread(() -> saveKey(uri, locked)).start();
+            return;
+        }
         String json = request == EXPORT ? profiles.json(false) : null;
         new Thread(() -> {
             try {
@@ -301,6 +323,22 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                                                               : "Could not read yon profiles"));
             }
         }).start();
+    }
+    /** Android can end the app while the user chooses a place. Then there is no key left to write. */
+    private void saveKey(Uri uri, byte[] locked) {
+        String result = "Encrypted key saved. Delete the file after importing it.";
+        try {
+            if (locked == null)
+                throw new IOException();
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                out.write(locked);
+            }
+        } catch (Exception e) {
+            // It may be an older export the user chose to replace, so leave deleting to them.
+            result = "Could not save the key. Export it again and do not use this file.";
+        }
+        String text = result;
+        runOnUiThread(() -> message(text));
     }
     private void transfer(InputStream in, OutputStream out, int limit) throws IOException {
         byte[] buffer = new byte[4096];
@@ -701,6 +739,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     public void onDestroy() {
         if (sudo != null)
             sudo.cancel();
+        if (keyExport != null)
+            keyExport.cancel();
         for (Tab t : tabs)
             if (t.process.isRunning())
                 stopTab(t);
