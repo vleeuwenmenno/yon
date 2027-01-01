@@ -258,8 +258,14 @@ impl Predictor {
             self.judge(old, new);
         }
         self.take_answered(old, new);
-        self.end_guard(new);
-        self.learn_prompt(new);
+        // A fixed-length answer may have ended without Enter. Do not learn it as part of the prompt.
+        if new.meta.shell && new.meta.echo && !new.meta.alt && self.prompt_on(new).is_some_and(|x| x > 0 && x == usize::from(new.meta.cx)) {
+            self.guarded = false;
+            self.known = Known::Typed(Edit::default());
+            self.typed.clear();
+        } else {
+            self.learn_prompt(new);
+        }
     }
 
     /// Would we have guessed this screen? Then the program shows what is typed.
@@ -348,14 +354,6 @@ impl Predictor {
                     }
                 }
             };
-        }
-    }
-
-    /// The prompt is back, so no password question is open.
-    fn end_guard(&mut self, new: &Screen) {
-        if self.guarded && new.meta.shell && new.meta.echo {
-            let at_start = self.prompt_on(new).is_some_and(|x| x > 0 && x == usize::from(new.meta.cx));
-            self.guarded = !at_start;
         }
     }
 
