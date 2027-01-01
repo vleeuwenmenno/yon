@@ -7,7 +7,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -156,8 +156,14 @@ pub fn user() -> Option<String> {
     std::env::var("USER").ok()
 }
 
+/// Whether a file is ours, and others have no access.
 pub fn is_private(path: &Path) -> std::io::Result<bool> {
-    Ok(std::fs::metadata(path)?.permissions().mode() & 0o077 == 0)
+    // The kernel puts our user on sockets that we make.
+    let us = sockopt::socket_peercred(UnixDatagram::pair()?.0)?.uid.as_raw();
+    Ok(is_private_to(us, &std::fs::metadata(path)?))
+}
+fn is_private_to(user: u32, file: &std::fs::Metadata) -> bool {
+    file.uid() == user && file.mode() & 0o077 == 0
 }
 
 /// Options for a file that others can read, or not.
@@ -174,4 +180,19 @@ pub fn system_dir() -> PathBuf {
 /// systemd reads the key for us, because we may not.
 pub fn key_dir() -> Result<PathBuf> {
     Ok(std::env::var_os("CREDENTIALS_DIRECTORY").context("systemd starts this; see --help for --user")?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_private_file_of_another_user_is_not_ours() {
+        let path = std::env::temp_dir().join(format!("yond-private-{}", std::process::id()));
+        file_options(true).write(true).create_new(true).open(&path).unwrap();
+        let file = std::fs::metadata(&path).unwrap();
+        assert!(is_private(&path).unwrap() && is_private_to(file.uid(), &file));
+        assert!(!is_private_to(file.uid() + 1, &file));
+        std::fs::remove_file(path).unwrap();
+    }
 }

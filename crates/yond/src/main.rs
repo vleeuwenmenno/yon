@@ -31,7 +31,7 @@ The yon server.
 
 usage: yond                    the system service, for all accounts; systemd starts it
        yond --user --listen ADDRESS[:PORT]... [--authorized-keys FILE]...
-       yond --make-host-key    make /etc/yon/host_key, unless it exists
+       yond --make-host-key    make /etc/yon/host_key, or check the one that is there
 
   --user                    serve only the account that starts it, without root
   --listen ADDRESS[:PORT]   where to listen; the port is 4440 unless given. Name both the IPv4
@@ -210,36 +210,51 @@ fn task() -> Result<Task> {
 }
 
 /// The server's identity, made the first time. The public half is next to it, for the login
-/// process and for `ssh-keygen -l`.
+/// process and for `ssh-keygen -l`. Clients refuse a server whose key changed, so that takes
+/// someone who removes both halves: if one does not fit the other, we do not guess which is right.
 fn host_key(dir: &Path) -> Result<Vec<u8>> {
-    let path = dir.join("host_key");
+    let (path, public) = (dir.join("host_key"), dir.join("host_key.pub"));
     let context = || format!("host key {}", path.display());
+    let known = match std::fs::read_to_string(&public) {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        text => Some(text.with_context(|| public.display().to_string())?),
+    };
     let key = match std::fs::read(&path) {
         Ok(key) => {
-            if !system::is_private(&path)? {
-                bail!("{}: others can read it; it must be private", context());
-            }
+            ensure!(system::is_private(&path)?, "{}: it must belong to the account that starts yond, without access for others", context());
             key
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
+            ensure!(known.is_none(), "{} is gone: restore it, or remove {} too for a new key", context(), public.display());
             let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?.as_ref().to_vec();
-            write_whole(&path, &key, true).with_context(context)?;
+            write_new(&path, &key, true).with_context(context)?;
             key
         }
         Err(e) => return Err(e).with_context(context),
     };
     let (_, host): (_, HostKey) = quic::server(&key).with_context(context)?;
-    write_whole(&dir.join("host_key.pub"), format!("{}\n", host.to_openssh()).as_bytes(), false).with_context(context)?;
+    match known {
+        Some(known) => ensure!(
+            HostKey::from_openssh(&known) == Some(host),
+            "{} does not belong to {}: restore the right one, or remove the public one if the private one is right",
+            context(),
+            public.display()
+        ),
+        None => write_new(&public, format!("{}\n", host.to_openssh()).as_bytes(), false).with_context(|| public.display().to_string())?,
+    }
     Ok(key)
 }
 
-/// Writes a file so that it is complete, or not there at all.
-fn write_whole(path: &Path, contents: &[u8], is_private: bool) -> std::io::Result<()> {
+/// Makes a file that is complete, or not there at all. Never replaces one.
+fn write_new(path: &Path, contents: &[u8], is_private: bool) -> std::io::Result<()> {
     let new = path.with_extension(format!("new-{}", std::process::id()));
     let mut file = system::file_options(is_private).write(true).create_new(true).open(&new)?;
     file.write_all(contents)?;
     file.sync_all()?;
-    std::fs::rename(&new, path)
+    // Unlike a rename, this fails if another process was first.
+    let made = std::fs::hard_link(&new, path);
+    std::fs::remove_file(&new)?;
+    made
 }
 
 #[cfg(test)]
@@ -250,6 +265,57 @@ mod tests {
 
     /// Longer than any of this takes.
     const LONG: Duration = Duration::from_secs(10);
+
+    /// An empty directory.
+    fn directory(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("yond-{name}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_host_key_is_never_replaced() {
+        let (dir, other) = (directory("key"), directory("other-key"));
+        let (path, public) = (dir.join("host_key"), dir.join("host_key.pub"));
+        let key = host_key(&dir).unwrap();
+        let text = std::fs::read(&public).unwrap();
+        assert_eq!(host_key(&dir).unwrap(), key);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing else is left");
+        assert_eq!(write_new(&path, b"x", true).unwrap_err().kind(), ErrorKind::AlreadyExists);
+
+        std::fs::remove_file(&public).unwrap();
+        assert_eq!(host_key(&dir).unwrap(), key);
+        assert_eq!(std::fs::read(&public).unwrap(), text, "the public half is made again");
+
+        host_key(&other).unwrap();
+        let wrong = std::fs::read(other.join("host_key.pub")).unwrap();
+        for wrong in [&wrong[..], b"", b"\xff"] {
+            std::fs::write(&public, wrong).unwrap();
+            assert!(host_key(&dir).is_err(), "another public half");
+            assert_eq!((std::fs::read(&path).unwrap(), &std::fs::read(&public).unwrap()[..]), (key.clone(), wrong));
+        }
+
+        std::fs::write(&public, &text).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(host_key(&dir).is_err(), "only the public half was restored");
+        assert!(!path.exists() && std::fs::read(&public).unwrap() == text);
+        for dir in [dir, other] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_key_that_others_can_use_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = directory("open-key");
+        let key = host_key(&dir).unwrap();
+        for (mode, good) in [(0o400, true), (0o640, false), (0o604, false), (0o620, false), (0o600, true)] {
+            std::fs::set_permissions(dir.join("host_key"), PermissionsExt::from_mode(mode)).unwrap();
+            assert_eq!(host_key(&dir).ok(), good.then(|| key.clone()), "{mode:o}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn it_stops_while_it_waits_for_an_address() {

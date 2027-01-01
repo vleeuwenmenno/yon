@@ -2,6 +2,7 @@
 
 use crate::system::{config_dir, make_private_dir, private_file, state_dir};
 use anyhow::{Context, Result};
+use std::fs::Metadata;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use yon_wire::proof::HostKey;
@@ -20,8 +21,41 @@ pub fn known_hosts() -> PathBuf {
     config_dir().join("known_hosts")
 }
 
+/// Refuses what belongs to another user, and what others can write to or, if it is `secret`, use at
+/// all. Root can change anything anyway, so it may own it.
+#[cfg(unix)]
+pub fn check_access(metadata: &Metadata, secret: bool) -> Result<()> {
+    check_access_for(rustix::process::geteuid().as_raw(), metadata, secret)
+}
+#[cfg(unix)]
+fn check_access_for(user: u32, metadata: &Metadata, secret: bool) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let (rights, problem) =
+        if secret { (0o077, "others have access to it; run chmod go= on it") } else { (0o022, "others can write to it; run chmod go-w on it") };
+    anyhow::ensure!([user, 0].contains(&metadata.uid()), "it belongs to another user");
+    anyhow::ensure!(metadata.mode() & rights == 0, problem);
+    Ok(())
+}
+/// Windows keeps others out of the user's folders.
+#[cfg(windows)]
+pub fn check_access(_: &Metadata, _: bool) -> Result<()> {
+    Ok(())
+}
+
+/// Whoever can write to the file of known hosts, or put another in its place, can pose as a server.
+fn check_hosts_file(file: &Path) -> Result<()> {
+    for path in [file.parent().unwrap_or(file), file] {
+        match std::fs::metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            metadata => metadata.map_err(Into::into).and_then(|m| check_access(&m, false)).with_context(|| path.display().to_string())?,
+        }
+    }
+    Ok(())
+}
+
 /// Compares a server's key with the one in the file: lines of a name and a key.
 pub fn check_host(file: &Path, name: &str, key: &HostKey) -> Result<Known> {
+    check_hosts_file(file)?;
     let (key, mut seen) = (key.to_openssh(), false);
     for line in read(file)?.lines() {
         let Some((n, known)) = line.split_once(' ') else { continue };
@@ -37,6 +71,7 @@ pub fn check_host(file: &Path, name: &str, key: &HostKey) -> Result<Known> {
 
 pub fn remember_host(file: &Path, name: &str, key: &HostKey) -> Result<()> {
     make_dir(file)?;
+    check_hosts_file(file)?;
     let mut out = private_file().append(true).create(true).open(file).with_context(|| file.display().to_string())?;
     // A file edited by hand may lack its last line break.
     let gap = if read(file)?.is_empty() || read(file)?.ends_with('\n') { "" } else { "\n" };
@@ -97,5 +132,38 @@ mod tests {
         assert_eq!(check_host(&file, "[x]:444", &a).unwrap(), Known::Yes);
         assert_eq!(check_host(&file, "[y]:444", &b).unwrap(), Known::Yes);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn known_hosts_that_others_can_change_are_refused() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let file = std::env::temp_dir().join(format!("yon-hosts-{}/known_hosts", std::process::id()));
+        let (dir, key) = (file.parent().unwrap(), HostKey([1; 32]));
+        let allow = |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        make_dir(&file).unwrap();
+        allow(dir, 0o770);
+        assert!(check_host(&file, "x", &key).is_err() && remember_host(&file, "x", &key).is_err(), "others could make the file");
+        assert!(!file.exists());
+        allow(dir, 0o755);
+        remember_host(&file, "x", &key).unwrap();
+        for (path, good, bad) in [(&*file, 0o644, [0o620, 0o602]), (dir, 0o755, [0o720, 0o1777])] {
+            for mode in bad {
+                allow(path, mode);
+                let error = format!("{:#}", check_host(&file, "x", &key).unwrap_err());
+                assert!(error.starts_with(&format!("{}: others can write", path.display())), "{error}");
+                assert!(remember_host(&file, "y", &key).is_err());
+            }
+            allow(path, good);
+            assert_eq!(check_host(&file, "x", &key).unwrap(), Known::Yes);
+        }
+        assert_eq!(check_host(&file, "y", &key).unwrap(), Known::No, "nothing was added");
+
+        let metadata = std::fs::metadata(&file).unwrap();
+        assert!(check_access_for(metadata.uid(), &metadata, false).is_ok());
+        if metadata.uid() != 0 {
+            assert!(check_access_for(metadata.uid() + 1, &metadata, false).is_err(), "the file of another user");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

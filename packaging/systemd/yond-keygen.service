@@ -1,7 +1,6 @@
+# Runs before each start of the server, which can follow a restored backup.
 [Unit]
-Description=Make the host key of the yon server
-ConditionPathExists=|!/etc/yon/host_key
-ConditionPathExists=|!/etc/yon/host_key.pub
+Description=Make or check the host key of the yon server
 
 [Service]
 Type=oneshot

@@ -7,6 +7,7 @@ use crate::target::{Options, Target};
 use anyhow::{Context, Result, bail};
 use ssh_key::{Algorithm, EcdsaCurve, HashAlg, PrivateKey, PublicKey, Signature};
 use std::collections::VecDeque;
+use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -114,12 +115,17 @@ impl Keys {
         let mut files = Vec::new();
         for path in &target.key_files {
             let public = PublicKey::read_openssh_file(&PathBuf::from(format!("{}.pub", path.display()))).ok();
-            match std::fs::read(path) {
-                Ok(text) => match PrivateKey::from_openssh(&text) {
+            match read(path) {
+                Ok((metadata, text)) => match PrivateKey::from_openssh(&text) {
                     Ok(key) => {
                         let public = key.public_key().clone();
                         let locked = key.is_encrypted();
+                        // An agent may hold it too, and that is still fine.
                         wanted.push(public.clone());
+                        if let Err(e) = files::check_access(&metadata, true) {
+                            problems.push(format!("{}: {e}", path.display()));
+                            continue;
+                        }
                         let name = printable(key.comment());
                         let source = if locked { Source::Locked } else { Source::File }(path.clone(), Box::new(key));
                         files.push(Key { public, name, source });
@@ -227,6 +233,12 @@ pub fn list(mut options: Options, pen: Pen) -> Result<String> {
     Ok(format!("\n{title} {}\n{}\n\n{}\n", pen.paint(Ink::Strong, whose), pen.paint(Ink::Quiet, agent), Keys::find(&target, last.as_deref()).describe(pen)))
 }
 
+fn read(path: &Path) -> std::io::Result<(Metadata, Vec<u8>)> {
+    let (mut file, mut text) = (File::open(path)?, Vec::new());
+    file.read_to_end(&mut text)?;
+    Ok((file.metadata()?, text))
+}
+
 /// Without characters that could do something to a terminal.
 fn printable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
@@ -307,6 +319,50 @@ mod tests {
         }
     }
 
+    fn write(path: &Path, key: &PrivateKey) {
+        let mut file = system::private_file().write(true).create(true).truncate(true).open(path).unwrap();
+        file.write_all(key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_keys_that_others_can_use_are_refused_but_public_ones_are_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yon-open-keys-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[1; 32]));
+        write(&dir.join("key"), &key);
+        std::fs::write(dir.join("public"), key.public_key().to_openssh().unwrap()).unwrap();
+        let allow = |name: &str, mode| std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        for (mode, good) in [(0o600, true), (0o400, true), (0o640, false), (0o604, false), (0o620, false)] {
+            allow("key", mode);
+            let mut keys = Keys::find(&target(&dir, &["key"]), None);
+            assert_eq!((keys.next_batch().len(), keys.problems.len()), if good { (1, 0) } else { (0, 1) }, "{mode:o}: {:?}", keys.problems);
+        }
+
+        // An agent that holds this key, for both ways to name it.
+        let socket = dir.join("agent");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let blob = key.public_key().to_bytes().unwrap();
+        let agent = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut client, _) = listener.accept().unwrap();
+                client.read_exact(&mut [0; 5]).unwrap();
+                let answer = [&[LISTED, 0, 0, 0, 1][..], &(blob.len() as u32).to_be_bytes(), &blob, &[0; 4]].concat();
+                client.write_all(&[&(answer.len() as u32).to_be_bytes()[..], &answer].concat()).unwrap();
+            }
+        });
+        allow("public", 0o666);
+        for (name, problems) in [("public", 0), ("key", 1)] {
+            let mut keys = Keys::find(&Target { agent: Some(socket.clone()), only_these: true, ..target(&dir, &[name]) }, None);
+            let batch = keys.next_batch();
+            assert!(batch.len() == 1 && matches!(batch[0].source, Source::Agent(_)), "{name}");
+            assert_eq!(keys.problems.len(), problems, "{name}: {:?}", keys.problems);
+        }
+        agent.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn p256_files_are_never_offered_for_signing() {
         let dir = std::env::temp_dir().join(format!("yon-p256-{}", std::process::id()));
@@ -315,7 +371,7 @@ mod tests {
         let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, algorithm).unwrap();
         let locked = key.encrypt(&mut ssh_key::rand_core::OsRng, "secret").unwrap();
         for key in [key, locked] {
-            std::fs::write(dir.join("key"), key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes()).unwrap();
+            write(&dir.join("key"), &key);
             let mut keys = Keys::find(&target(&dir, &["key"]), None);
             assert!(keys.next_batch().is_empty());
             assert!(keys.problems.iter().any(|message| message.contains("SSH agent for P-256")));
@@ -334,7 +390,7 @@ mod tests {
             if n == 0 {
                 key = key.encrypt(&mut ssh_key::rand_core::OsRng, "secret").unwrap();
             }
-            std::fs::write(dir.join(n.to_string()), key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes()).unwrap();
+            write(&dir.join(n.to_string()), &key);
         }
         let target = target(&dir, &["0", "missing", "1", "2", "3", "4"]);
         let batches = |last: Option<&str>| {
