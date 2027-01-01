@@ -34,7 +34,7 @@ struct TerminalDeck: View {
                 } else {
                     ForEach(0..<9, id: \.self) { i in key(shortcuts[i], compact: true) }
                     TerminalKey("Open tools", icon: "square.grid.2x2") {
-                        session.grid?.resignFirstResponder()
+                        _ = session.grid?.resignFirstResponder()
                         panel = "Keypad"
                         expanded = true
                     }.frame(width: 42)

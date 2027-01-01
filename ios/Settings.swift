@@ -60,7 +60,66 @@ struct SettingsView: View {
     @State private var problem: String?
     @State private var removing: String?
 
-    var body: some View {
+    private func keyRow(_ id: String) -> some View {
+        let count = store.profiles.filter { $0.identity == id }.count
+        let detail = count == 0 ? "Not used by a profile" : count == 1 ? "1 profile" : "\(count) profiles"
+        return HStack {
+            VStack(alignment: .leading) {
+                Text(store.identities[id] ?? "").font(.caption.monospaced())
+                Text(detail).font(.caption).foregroundColor(Theme.muted)
+            }
+            if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
+            Spacer()
+            Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
+                .disabled(session.running && session.target?.identity == id)
+        }
+    }
+
+    @ViewBuilder private func keySections(_ reader: ScrollViewProxy) -> some View {
+        Text("Device key").font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add this public key to ~/.ssh/authorized_keys on each server.").font(.footnote).foregroundColor(Theme.muted)
+            KeyPanel(store: store)
+        }.card()
+        Text("Imported keys").font(.headline)
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(store.identities.keys.sorted(), id: \.self) { id in
+                keyRow(id)
+            }
+            ImportKeyButton(store: store) { _ in
+                notice = "Key imported. Choose it in a profile to use it."
+                reader.scrollTo("top", anchor: .top)
+            }
+        }.card()
+    }
+
+    @ViewBuilder private var profileSection: some View {
+        Text("Profiles").font(.headline)
+        VStack(spacing: 12) {
+            action("Import profiles", "square.and.arrow.down", "Add profiles from a yon JSON file") { picker = .profiles }
+            Divider()
+            action("Export profiles", "square.and.arrow.up", "Includes tunnels and archive status, never keys") {
+                do { document = try ProfileDocument(store.profiles); exporting = true }
+                catch { problem = error.localizedDescription }
+            }.disabled(store.profiles.isEmpty)
+        }.card()
+        Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
+        if showFiles {
+            LocalImports { url, kind in
+                if kind == .key { localKey = url }
+                else { read(url, kind, temporary: false) }
+            }
+        }
+    }
+
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        let number = info?["CFBundleShortVersionString"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        return "yon \(number) · build \(build)"
+    }
+
+    private var sections: some View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -69,51 +128,10 @@ struct SettingsView: View {
                     if !notice.isEmpty { Text(notice).foregroundColor(Theme.accent) }
                     if !review.isEmpty { pendingProfiles } else {
                         TerminalAppearance()
-                        Text("Device key").font(.headline)
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Add this public key to ~/.ssh/authorized_keys on each server.").font(.footnote).foregroundColor(Theme.muted)
-                            KeyPanel(store: store)
-                        }.card()
-                        Text("Imported keys").font(.headline)
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(store.identities.keys.sorted(), id: \.self) { id in
-                                HStack {
-                                    VStack(alignment: .leading) {
-                                        Text(store.identities[id] ?? "").font(.caption.monospaced())
-                                        let count = store.profiles.filter { $0.identity == id }.count
-                                        Text(count == 0 ? "Not used by a profile" : count == 1 ? "1 profile" : "\(count) profiles")
-                                            .font(.caption).foregroundColor(Theme.muted)
-                                    }
-                                    if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
-                                    Spacer()
-                                    Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
-                                        .disabled(session.running && session.target?.identity == id)
-                                }
-                            }
-                            ImportKeyButton(store: store) { _ in
-                                notice = "Key imported. Choose it in a profile to use it."
-                                reader.scrollTo("top", anchor: .top)
-                            }
-                        }.card()
+                        keySections(reader)
                         QuickSettings()
-                        Text("Profiles").font(.headline)
-                        VStack(spacing: 12) {
-                            action("Import profiles", "square.and.arrow.down", "Add profiles from a yon JSON file") { picker = .profiles }
-                            Divider()
-                            action("Export profiles", "square.and.arrow.up", "Includes tunnels and archive status, never keys") {
-                                do { document = try ProfileDocument(store.profiles); exporting = true }
-                                catch { problem = error.localizedDescription }
-                            }.disabled(store.profiles.isEmpty)
-                        }.card()
-                        Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
-                        if showFiles {
-                            LocalImports { url, kind in
-                                if kind == .key { localKey = url }
-                                else { read(url, kind, temporary: false) }
-                            }
-                        }
-                        Text("yon " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                            + " · build " + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))
+                        profileSection
+                        Text(version)
                             .font(.caption).foregroundColor(Theme.muted).frame(maxWidth: .infinity)
                     }
                 }.padding(16)
@@ -121,6 +139,10 @@ struct SettingsView: View {
             .onChange(of: review.isEmpty) { _ in reader.scrollTo("top", anchor: .top) }
             .onChange(of: reading) { _ in reader.scrollTo("top", anchor: .top) }
         }
+    }
+
+    var body: some View {
+        sections
         .page("Settings")
         .onAppear {
             if openProfiles && !started { started = true; picker = .profiles }
