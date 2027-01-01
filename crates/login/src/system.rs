@@ -61,6 +61,7 @@ pub struct Pam {
     handle: *mut c_void,
     status: c_int,
     is_open: bool,
+    has_credentials: bool,
     /// PAM keeps a pointer to this, and through it to `said`.
     _conversation: Box<Conversation>,
     said: Box<RefCell<String>>,
@@ -79,7 +80,7 @@ impl Pam {
         if status != SUCCESS || handle.is_null() {
             return Err("PAM does not start".into());
         }
-        let mut pam = Self { handle, status, is_open: false, _conversation: conversation, said };
+        let mut pam = Self { handle, status, is_open: false, has_credentials: false, _conversation: conversation, said };
         // Some modules want a terminal. This name is the one that they know from SSH.
         for (item, value) in [(TTY, c"ssh"), (REMOTE_HOST, client.as_c_str())] {
             // SAFETY: the handle is valid until `drop`; PAM copies the string.
@@ -104,7 +105,7 @@ impl Pam {
         // SAFETY: the handle is valid until `drop`. Failing to set credentials is normal without a
         // password, and ignored, as OpenSSH does.
         self.status = unsafe {
-            pam_setcred(self.handle, ESTABLISH_CREDENTIALS);
+            self.has_credentials = pam_setcred(self.handle, ESTABLISH_CREDENTIALS) == SUCCESS;
             pam_open_session(self.handle, 0)
         };
         self.check()?;
@@ -153,7 +154,9 @@ impl Drop for Pam {
         unsafe {
             if self.is_open {
                 self.status = pam_close_session(self.handle, 0);
-                pam_setcred(self.handle, DELETE_CREDENTIALS);
+            }
+            if (self.has_credentials || self.is_open) && pam_setcred(self.handle, DELETE_CREDENTIALS) != SUCCESS {
+                yon_local::log("PAM could not delete login credentials");
             }
             pam_end(self.handle, self.status);
         }

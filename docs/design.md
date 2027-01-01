@@ -218,6 +218,8 @@ Each client opens a Unix socket in `$XDG_RUNTIME_DIR/yon/`. On Windows it is a l
 
 In a terminal this is a live view, made with [ratatui](https://ratatui.rs). In a file or pipe it is plain text, once. All of yon's own words use the 16 colours of the user's theme, and none in a file or if `NO_COLOR` is set.
 
+Sessions are identified by the local client PID and tunnels by local port. Hostnames, addresses and tunnel destinations stay out of statistics. The JSON `kind` field is 0 for terminals, 1 for commands and 2 for tunnels only.
+
 The same socket offers line-delimited JSON (`yon stat --json`), so benchmarks and people read the same numbers. Benchmarks also count bytes at the network interface, to check yon's own accounting.
 
 ## Budgets

@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use yon_local::{FromSession, MAX_FRAME, Ports, Setup, receive_file, send_file};
 use yon_session::{Account, Command, Session};
-use yon_wire::message::{self, ToClient};
+use yon_wire::message::{self, MAX_AGENT_USERS, ToClient};
 
 /// The socket on which files are passed to and from the network process, while there is one.
 type Door = Option<Arc<UnixStream>>;
@@ -135,10 +135,41 @@ async fn lend(agent: Option<&Agent>, door: watch::Receiver<Door>) {
             continue;
         };
         while waiting.try_join_next().is_some() {}
+        if waiting.len() >= MAX_AGENT_USERS as usize {
+            continue;
+        }
         let mut door = door.clone();
         waiting.spawn(tokio::time::timeout(COMING_BACK, async move {
             let door = door.wait_for(Option::is_some).await.ok()?.clone()?;
             door.async_io(Interest::WRITABLE, || send_file(&*door, &program)).await.ok()
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn only_eight_programs_can_wait_for_the_agent_to_return() {
+        let agent = Agent::offer(&mut Vec::new()).unwrap();
+        let (doors, door) = watch::channel(None);
+        let check = async {
+            let mut programs = Vec::new();
+            for _ in 0..=MAX_AGENT_USERS {
+                programs.push(UnixStream::connect(agent.dir.join("socket")).await.unwrap());
+            }
+            assert_eq!(programs.last_mut().unwrap().read(&mut [0]).await.unwrap(), 0);
+            let (send, receive) = UnixStream::pair().unwrap();
+            doors.send_replace(Some(Arc::new(send)));
+            for _ in 0..MAX_AGENT_USERS {
+                receive.async_io(Interest::READABLE, || receive_file(&receive)).await.unwrap();
+            }
+        };
+        tokio::select! {
+            () = lend(Some(&agent), door) => panic!("agent stopped"),
+            done = tokio::time::timeout(Duration::from_secs(3), check) => done.unwrap(),
+        }
     }
 }

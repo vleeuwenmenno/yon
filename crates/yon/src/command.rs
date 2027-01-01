@@ -186,8 +186,6 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                 if let Some(offer) = &offer {
                     offer.update(&Stats {
                         kind,
-                        host: name.clone(),
-                        address: job.link.as_ref().map_or(String::new(), |(_, link)| link.connection.remote_address().to_string()),
                         seconds: started.elapsed().as_secs(),
                         connected: job.link.is_some(),
                         connected_seconds: connected_at.filter(|_| job.link.is_some()).map_or(0, |at| at.elapsed().as_secs()),

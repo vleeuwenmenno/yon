@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
-use yon_wire::message::{self, MAX_TUNNEL, Tunnel, TunnelAnswer};
+use yon_wire::message::{self, MAX_TUNNEL, MAX_TUNNELS, Tunnel, TunnelAnswer};
 use yon_wire::quic::{Passed, join};
 
 /// A program that uses a tunnel waits this long for a lost connection to come back.
@@ -41,6 +41,7 @@ pub struct Numbers {
 pub struct Port {
     /// As the user gave it: with an address if there was one.
     pub name: String,
+    pub number: u16,
     pub to: String,
     pub passed: Passed,
     /// Connections through it at the moment, and all there have been.
@@ -78,7 +79,7 @@ impl Forward {
                     Err(e) => return Err(e).with_context(|| format!("cannot listen on {address}")),
                 }
             }
-            ports.push(Port { to: format!("{}:{}", rule.to.host, rule.to.port), name: rule.name, ..Port::default() });
+            ports.push(Port { number: rule.listen[0].port(), to: format!("{}:{}", rule.to.host, rule.to.port), name: rule.name, ..Port::default() });
         }
         let agent = target.agent.clone().filter(|_| target.forward_agent);
         ensure!(agent.is_some() || !target.forward_agent, "there is no SSH agent here to forward: SSH_AUTH_SOCK is not set");
@@ -99,9 +100,10 @@ impl Forward {
     /// Serves the ports, over whatever connection there is at the moment, until dropped.
     pub fn start(&mut self, connection: &watch::Sender<Option<Connection>>, events: &mpsc::Sender<Event>) -> Result<JoinSet<()>> {
         let mut tasks = JoinSet::new();
+        let slots = Arc::new(Semaphore::new(MAX_TUNNELS as usize));
         for (listener, port, to) in self.listeners.drain(..) {
             let listener = TcpListener::from_std(listener)?;
-            tasks.spawn(listen(listener, port, to, connection.subscribe(), self.numbers.clone(), events.clone()));
+            tasks.spawn(listen(listener, port, to, connection.subscribe(), self.numbers.clone(), events.clone(), slots.clone()));
         }
         Ok(tasks)
     }
@@ -155,6 +157,7 @@ async fn listen(
     connection: watch::Receiver<Option<Connection>>,
     numbers: Arc<Numbers>,
     events: mpsc::Sender<Event>,
+    slots: Arc<Semaphore>,
 ) {
     let mut tunnels = JoinSet::new();
     loop {
@@ -162,8 +165,14 @@ async fn listen(
             tokio::time::sleep(Duration::from_millis(100)).await; // too many open files, or the program left already
             continue;
         };
+        // An idle listener must not reserve a place. At most one extra socket waits per listener.
+        let Ok(slot) = slots.clone().acquire_owned().await else { return };
         while tunnels.try_join_next().is_some() {}
-        tunnels.spawn(tunnel(socket, port, to.clone(), connection.clone(), numbers.clone(), events.clone()));
+        let work = tunnel(socket, port, to.clone(), connection.clone(), numbers.clone(), events.clone());
+        tunnels.spawn(async move {
+            let _slot = slot;
+            work.await
+        });
     }
 }
 
@@ -277,6 +286,30 @@ fn framed(contents: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn disconnected_tunnels_share_a_limit() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (connection, _) = watch::channel(None);
+        let (events, _) = mpsc::channel(1);
+        let numbers = Arc::new(Numbers { ports: vec![Port::default()], ..Numbers::default() });
+        let mut jobs = JoinSet::new();
+        let mut sockets = Vec::new();
+        for _ in 0..2 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            sockets.push(TcpStream::connect(listener.local_addr().unwrap()).await.unwrap());
+            jobs.spawn(listen(listener, 0, Rule::parse("8080").unwrap().to, connection.subscribe(), numbers.clone(), events.clone(), slots.clone()));
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while numbers.ports[0].open.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(slots.available_permits(), 0);
+        assert_eq!(numbers.ports[0].open.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn rules_are_read_as_ssh_does() {

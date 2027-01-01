@@ -70,6 +70,13 @@ impl Drop for Stranger<'_> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    Retry,
+    Refuse,
+    Accept,
+}
+
 struct Channel {
     connection: Connection,
     send: SendStream,
@@ -89,25 +96,35 @@ impl Server {
         Arc::new(Self { logins, strangers: Mutex::default() })
     }
 
+    fn admit(&self, address: IpAddr, can_retry: bool) -> Admission {
+        let mut strangers = lock(&self.strangers);
+        let total = strangers.values().sum::<usize>();
+        if total >= MAX_STRANGERS / 2 && can_retry {
+            return Admission::Retry;
+        }
+        if total >= MAX_STRANGERS || strangers.get(&address).copied().unwrap_or(0) >= MAX_STRANGERS_PER_ADDRESS {
+            return Admission::Refuse;
+        }
+        *strangers.entry(address).or_default() += 1;
+        Admission::Accept
+    }
+
     /// Serves until the endpoint is closed.
     pub async fn serve(self: Arc<Self>, endpoint: Endpoint) {
         let port = endpoint.local_addr().map_or(0, |a| a.port());
         while let Some(incoming) = endpoint.accept().await {
             let address = network_of(incoming.remote_address().ip());
-            let (total, here) = {
-                let strangers = lock(&self.strangers);
-                (strangers.values().sum::<usize>(), strangers.get(&address).copied().unwrap_or(0))
-            };
-            if total >= MAX_STRANGERS / 2 && incoming.may_retry() && !incoming.remote_address_validated() {
-                // Busy: first prove that the address is real, at the cost of a round trip.
-                let _ = incoming.retry();
-                continue;
+            match self.admit(address, incoming.may_retry() && !incoming.remote_address_validated()) {
+                Admission::Retry => {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                Admission::Refuse => {
+                    incoming.refuse();
+                    continue;
+                }
+                Admission::Accept => {}
             }
-            if total >= MAX_STRANGERS || here >= MAX_STRANGERS_PER_ADDRESS {
-                incoming.refuse();
-                continue;
-            }
-            *lock(&self.strangers).entry(address).or_default() += 1;
             let server = self.clone();
             tokio::spawn(async move {
                 let stranger = Stranger { server: &server, address };
@@ -412,4 +429,42 @@ fn network_of(address: IpAddr) -> IpAddr {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_reserves_only_accepted_connections() {
+        let server = Server::new(Logins::System);
+        let address = |n| IpAddr::from([192, 0, 2, n]);
+        for n in 0..8 {
+            for _ in 0..8 {
+                assert_eq!(server.admit(address(n), false), Admission::Accept);
+            }
+            assert_eq!(server.admit(address(n), false), Admission::Refuse);
+            if n == 3 {
+                assert_eq!(server.admit(address(4), true), Admission::Retry);
+            }
+        }
+        assert_eq!(server.admit(address(9), false), Admission::Refuse);
+        drop(Stranger { server: &server, address: address(0) });
+        assert_eq!(server.admit(address(9), false), Admission::Accept);
+    }
+
+    #[tokio::test]
+    async fn updates_have_separate_room_from_scrollback() {
+        let (messages, _out) = mpsc::channel(8);
+        let (updates, screens) = mpsc::channel(8);
+        let (lines, history) = mpsc::channel(8);
+        let mut input = Vec::new();
+        for _ in 0..4 {
+            input.extend(message::encode(&FromSession::Update(vec![0; 4 << 20])));
+            input.extend(message::encode(&FromSession::Lines(vec![0; 4 << 20])));
+        }
+        // Each frame has a header, so two and four respectively exceed the byte limits.
+        assert!(read_session(BufReader::new(&input[..]), messages, updates, lines).await.is_err());
+        assert_eq!((screens.len(), history.len()), (1, 3));
+    }
 }

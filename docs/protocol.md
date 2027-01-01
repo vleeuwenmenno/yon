@@ -27,7 +27,7 @@ client                                          server
 | Accepted | Which proof was good |
 | Gone / Failed | There is no such session / it cannot start, and why |
 
-An unknown user, a wrong key and a blocked account look the same.
+An unknown user, a wrong key and an account blocked by yon's settings look the same. On Linux, only after an authorized key is proved does the client get a reason for a refusal from PAM, such as account expiry.
 
 A key proof is an OpenSSH `SSHSIG` signature with namespace `yon-login-1` over:
 
@@ -92,6 +92,8 @@ With `-N` the session runs no program, and lasts until the client leaves.
 
 With `-A`, the session makes a socket that only its user can reach, and sets `SSH_AUTH_SOCK`. For each program that connects, the server opens a stream to the client, at most 8 at once. On it are the messages of the [agent protocol](https://datatracker.ietf.org/doc/draft-ietf-sshm-ssh-agent/). The client passes on two: the wish for the list of keys, and for a signature. It refuses all others. Without `-A` the client allows no such streams.
 
+On Linux, up to 8 new agent connections can wait up to 10 seconds for the same session to reconnect. Further requests during that wait are closed. No new request reaches the local agent while the client is offline.
+
 ## Inside the server
 
 | Between | Messages |
@@ -105,7 +107,7 @@ With `-A`, the session makes a socket that only its user can reach, and sets `SS
 
 The network process does not know where tunnels lead. The login process tells the session what the key allows.
 
-A session may be 8 messages and 4 batches of scrollback ahead of what went out. The network process disconnects one that sends more, and keeps at most 16 MB for one, so no session can fill its memory.
+A session may be 8 messages and 4 batches of scrollback ahead of what went out. The network process limits queued messages and scrollback together to 16 MiB per connection. Exceeding either limit disconnects that session. Screen updates have a separate 8 MiB allowance so they can be dropped without blocking messages. These limits count encoded frames in the queues, excluding the frame being read, transport buffers and other process memory.
 
 ## Changing the protocol
 

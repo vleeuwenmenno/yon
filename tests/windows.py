@@ -129,7 +129,7 @@ first.type("clear; stty size\r")
 check("and a new size", first.wait(r"^25 80"), first.text())
 
 view = Window("stat", cols=120, rows=40)
-check("yon stat shows the session", view.wait(re.escape(ip) + ".*connected") and view.wait("keys shown"), view.text())
+check("yon stat shows the session", view.wait(r"PID [0-9]+.*connected") and view.wait("keys shown"), view.text())
 print(view.text())
 view.type("q")
 check("and q leaves", view.ended() == 0)

@@ -246,7 +246,11 @@ impl Connector {
         self.check_host(&connection).await?;
         match self.log_in(&connection).await {
             Ok(active) => Ok(active),
-            Err(Failure::Temporary) if was_refused(&connection) => Err(anyhow!("{} ended the login; the log of yond there tells why", self.target.name).into()),
+            // A full login socket can close without a reply. Keep the return key until
+            // the server actually answers the return request.
+            Err(Failure::Temporary) if !self.logged_in && was_refused(&connection) => {
+                Err(anyhow!("{} ended the login; the log of yond there tells why", self.target.name).into())
+            }
             Err(Failure::Temporary) => {
                 self.tell(Event::Down(self.number, false)).await?;
                 connection.close(Close::Replaced.into(), b"");

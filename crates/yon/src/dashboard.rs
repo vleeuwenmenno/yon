@@ -98,12 +98,12 @@ impl Dashboard {
     }
 
     fn draw_list(&self, frame: &mut Frame, area: Rect) {
-        let head = ["", "server", "for", "↓ now", "↑ now", "total", "round trip", "lost"];
+        let head = ["", "client PID", "for", "↓ now", "↑ now", "total", "round trip", "lost"];
         let right = |text: String| Cell::from(Line::from(text).right_aligned());
         let rows = self.sessions.iter().map(|(_, s)| {
             Row::new([
                 Cell::from(if s.connected { "●".fg(Color::Green) } else { "●".fg(Color::Red) }),
-                Cell::from(s.host.clone().bold()),
+                Cell::from(s.pid.to_string().bold()),
                 Cell::from(kind(s.kind).dim()),
                 right(format!("{}/s", bytes(s.received_per_second))).fg(DOWN),
                 right(format!("{}/s", bytes(s.sent_per_second))).fg(UP),
@@ -136,7 +136,7 @@ fn draw_session(frame: &mut Frame, area: Rect, s: &Stats) {
 
     let state =
         if s.connected { format!("connected for {}", time(s.connected_seconds)).fg(Color::Green) } else { "no connection, trying".fg(Color::Red).bold() };
-    frame.render_widget(Line::from(vec![" ".into(), s.host.clone().bold(), "  ".into(), s.address.clone().dim(), "  ".into(), state]), title);
+    frame.render_widget(Line::from(vec![" ".into(), format!("PID {}", s.pid).bold(), "  ".into(), state]), title);
 
     let [down, up] = Layout::horizontal([Constraint::Fill(1); 2]).areas(charts);
     draw_chart(frame, down, "↓ down", DOWN, &s.received_history, s.received_per_second);
@@ -172,8 +172,7 @@ fn draw_tunnels(frame: &mut Frame, area: Rect, s: &Stats) {
     let is_wide = area.width >= WIDE;
     // Name, width, and whether a narrow terminal has it too.
     let columns = [
-        ("port here", 10, true),
-        ("leads to", 0, true),
+        ("port here", 0, true),
         ("open", 4, true),
         ("so far", 6, false),
         ("↓ now", 10, true),
@@ -182,13 +181,12 @@ fn draw_tunnels(frame: &mut Frame, area: Rect, s: &Stats) {
         ("↑ total", 8, false),
     ];
     let is_shown = |n: usize| is_wide || columns[n].2;
-    let choose = |cells: [Cell<'static>; 8]| Row::new(cells.into_iter().enumerate().filter(|(n, _)| is_shown(*n)).map(|(_, cell)| cell));
-    let mut heads = columns.iter().enumerate().map(|(n, (name, ..))| if n > 1 { right((*name).into()) } else { Cell::from(*name) });
+    let choose = |cells: [Cell<'static>; 7]| Row::new(cells.into_iter().enumerate().filter(|(n, _)| is_shown(*n)).map(|(_, cell)| cell));
+    let mut heads = columns.iter().enumerate().map(|(n, (name, ..))| if n > 0 { right((*name).into()) } else { Cell::from(*name) });
     let head = choose(std::array::from_fn(|_| heads.next().unwrap_or_default()));
     let rows = s.tunnels.iter().map(|t| {
         choose([
-            Cell::from(t.port.clone().bold()),
-            Cell::from(Line::from(vec!["→ ".dim(), t.to.clone().into()])),
+            Cell::from(t.port.to_string().bold()),
             right(t.open.to_string()).fg(if t.open > 0 { Color::Green } else { Color::Reset }),
             right(t.opened.to_string()),
             right(format!("{}/s", bytes(t.received_per_second))).fg(DOWN),
@@ -338,15 +336,15 @@ mod tests {
 
     #[test]
     fn it_fits_every_size() {
-        let tunnel = TunnelStats { port: "8081".into(), to: "db:80".into(), open: 2, opened: 9, received: 2_000_000, ..TunnelStats::default() };
-        let terminal = Stats { host: "far".into(), connected: true, received: 3000, sent: 1000, received_history: vec![0, 5, 10], ..Stats::default() };
-        let tunnels = Stats { host: "near".into(), kind: Kind::Tunnels, tunnels: vec![tunnel], ..Stats::default() };
+        let tunnel = TunnelStats { port: 8081, open: 2, opened: 9, received: 2_000_000, ..TunnelStats::default() };
+        let terminal = Stats { pid: 1, connected: true, received: 3000, sent: 1000, received_history: vec![0, 5, 10], ..Stats::default() };
+        let tunnels = Stats { pid: 2, kind: Kind::Tunnels, tunnels: vec![tunnel], ..Stats::default() };
         let mut dashboard = Dashboard { sessions: vec![("1".into(), terminal), ("2".into(), tunnels)], chosen: None };
         let text = show(&dashboard, 120, 40);
-        assert!(text.contains("keys shown") && text.contains("4.0 KB") && !text.contains("leads to"), "{text}");
+        assert!(text.contains("keys shown") && text.contains("4.0 KB") && !text.contains("port here"), "{text}");
         dashboard.choose(1);
         let text = show(&dashboard, 120, 40);
-        assert!(text.contains("db:80") && text.contains("no connection"), "{text}");
+        assert!(text.contains("8081") && text.contains("no connection"), "{text}");
         dashboard.choose(1);
         assert_eq!(dashboard.position(), 0, "after the last comes the first");
         let short = Dashboard { sessions: vec![("1".into(), Stats { received_history: vec![0, 900, 0, 0, 0], ..Stats::default() })], chosen: None };

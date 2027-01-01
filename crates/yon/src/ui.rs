@@ -462,8 +462,6 @@ impl Ui {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let delay = |part: usize| delays.get(delays.len() * part / 100).map_or(0.0, |d| ms(*d));
         Stats {
-            host: self.name.clone(),
-            address: self.link.as_ref().map_or(String::new(), |(_, link)| link.connection.remote_address().to_string()),
             seconds: self.started.elapsed().as_secs(),
             first_screen_ms: self.first_screen.map_or(0.0, ms),
             connected_seconds: self.connected_at.filter(|_| self.link.is_some()).map_or(0, |at| at.elapsed().as_secs()),

@@ -193,8 +193,16 @@ fn read_time(text: &str) -> Option<i64> {
     }
     let part = |range: std::ops::Range<usize>| digits.get(range).map_or(Some(0), |d| d.parse().ok());
     let (month, day, hour, minute, second) = (part(4..6)?, part(6..8)?, part(8..10)?, part(10..12)?, part(12..14)?);
-    let is_real = (1..=12).contains(&month) && (1..=31).contains(&day) && hour < 24 && minute < 60 && second < 60;
-    if is_real { to_seconds(part(0..4)?, month, day, hour, minute, second) } else { None }
+    let year = part(0..4)?;
+    let days = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    let is_real = (1..=days).contains(&day) && hour < 24 && minute < 60 && second < 60;
+    if is_real { to_seconds(year, month, day, hour, minute, second) } else { None }
 }
 
 /// Splits `option,option="a, b" rest`. As in OpenSSH, commas and spaces inside quotes do not
@@ -374,7 +382,10 @@ mod tests {
         assert_eq!(read_time("20000101Z"), Some(946_684_800));
         assert_eq!(read_time("20000101000102Z"), Some(946_684_862));
         assert!(read_time("20000101").is_some_and(|t| (t - 946_684_800).abs() <= 14 * 3600));
-        assert_eq!(read_time("2000"), None);
+        assert!(read_time("20000229Z").is_some());
+        for invalid in ["2000", "21000229Z", "20250431", "20260229010101Z", "20260100"] {
+            assert_eq!(read_time(invalid), None);
+        }
     }
 
     #[cfg(unix)]

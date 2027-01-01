@@ -22,12 +22,25 @@ const WATCHED: Duration = Duration::from_secs(3);
 
 /// What a session is for.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
+#[serde(into = "u8", try_from = "u8")]
 pub enum Kind {
     #[default]
     Terminal,
     Command,
     Tunnels,
+}
+
+impl From<Kind> for u8 {
+    fn from(kind: Kind) -> Self {
+        kind as u8
+    }
+}
+
+impl TryFrom<u8> for Kind {
+    type Error = &'static str;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        [Self::Terminal, Self::Command, Self::Tunnels].get(usize::from(value)).copied().ok_or("unknown session kind")
+    }
 }
 
 impl Kind {
@@ -43,8 +56,7 @@ impl Kind {
 /// One port of `-L`. Bytes are contents, without headers.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct TunnelStats {
-    pub port: String,
-    pub to: String,
+    pub port: u16,
     pub open: u64,
     pub opened: u64,
     pub sent: u64,
@@ -58,8 +70,7 @@ pub struct TunnelStats {
 #[serde(default)]
 pub struct Stats {
     pub kind: Kind,
-    pub host: String,
-    pub address: String,
+    pub pid: u32,
     pub seconds: u64,
     pub first_screen_ms: f64,
     /// Connections that got as far as the session, and how long the last one has been there.
@@ -213,14 +224,14 @@ pub fn summary(s: &Stats, pen: Pen) -> String {
 
 fn table(sessions: &[Stats]) -> String {
     let mut out =
-        format!("{:<20}{:>12}{:>12}{:>12}{:>11}{:>8}{:>10}{:>10}\n", "server", "up/s", "down/s", "total", "round trip", "lost", "key shown", "waiting");
+        format!("{:<20}{:>12}{:>12}{:>12}{:>11}{:>8}{:>10}{:>10}\n", "client PID", "up/s", "down/s", "total", "round trip", "lost", "key shown", "waiting");
     for s in sessions {
         let typing =
             if s.kind == Kind::Terminal { format!("{:>7.0} ms{:>8.1} s", s.key_ms, s.waiting_ms as f64 / 1000.0) } else { format!("{:>20}", s.kind.name()) };
         let lost = 100.0 * s.lost_packets as f64 / s.packets.max(1) as f64;
         out += &format!(
             "{:<20}{:>12}{:>12}{:>12}{:>8.0} ms{:>6.1} %{typing}{}\n",
-            s.host.chars().take(19).collect::<String>(),
+            s.pid,
             bytes(s.sent_per_second),
             bytes(s.received_per_second),
             bytes((s.sent + s.received) as f64),
@@ -230,12 +241,11 @@ fn table(sessions: &[Stats]) -> String {
         );
         for t in &s.tunnels {
             out += &format!(
-                "{:<20}{:>12}{:>12}{:>12}   to {}, {} open\n",
+                "{:<20}{:>12}{:>12}{:>12}   {} open\n",
                 format!("  port {}", t.port),
                 bytes(t.sent_per_second),
                 bytes(t.received_per_second),
                 bytes((t.sent + t.received) as f64),
-                t.to,
                 t.open
             );
         }
@@ -254,7 +264,7 @@ fn details(sessions: &[Stats]) -> String {
         let share = |part: u64, of: u64| 100.0 * part as f64 / of.max(1) as f64;
         let size = |n: u64| bytes(n as f64);
         let state = if s.connected { format!("connected for {}", time(s.connected_seconds)) } else { "NO CONNECTION, trying".into() };
-        out += &format!("{}  {}  {}, {state}\n\n", s.host, s.address, s.kind.name());
+        out += &format!("PID {}  {}, {state}\n\n", s.pid, s.kind.name());
         let mut line = |name: &str, text: String| out += &format!("  {name:<12}{text}\n");
         let is_terminal = s.kind == Kind::Terminal;
         let first = if is_terminal { format!(" first screen after {:.2} s,", s.first_screen_ms / 1000.0) } else { String::new() };
@@ -299,7 +309,7 @@ fn details(sessions: &[Stats]) -> String {
             line(if name == "down" { "last minute" } else { "" }, format!("{name:<5}{:<60} {}/s now, {}/s at most", bars(history), bytes(now), size(most)));
         }
         for (n, t) in s.tunnels.iter().enumerate() {
-            line(if n == 0 { "tunnels" } else { "" }, format!("port {} to {}: {} open now, {} so far", t.port, t.to, t.open, t.opened));
+            line(if n == 0 { "tunnels" } else { "" }, format!("port {}: {} open now, {} so far", t.port, t.open, t.opened));
             for (name, total, now) in [("down", t.received, t.received_per_second), ("up", t.sent, t.sent_per_second)] {
                 line("", format!("  {name:<5}{:>9}   {}/s now", size(total), bytes(now)));
             }
@@ -429,8 +439,7 @@ impl Traffic {
     pub fn stats(&self) -> Stats {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         let tunnels = self.tunnels.ports.iter().zip(&self.ports).map(|(port, (sent, received))| TunnelStats {
-            port: port.name.clone(),
-            to: port.to.clone(),
+            port: port.number,
             open: port.open.load(Ordering::Relaxed),
             opened: port.opened.load(Ordering::Relaxed),
             sent: sent.total,
@@ -440,6 +449,7 @@ impl Traffic {
         });
         let tunnels: Vec<_> = tunnels.collect();
         Stats {
+            pid: std::process::id(),
             connections: self.connections,
             sent: self.sent.total,
             received: self.received.total,
@@ -478,28 +488,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stats_carry_no_text_values() {
+        let stats = Stats { kind: Kind::Tunnels, tunnels: vec![TunnelStats::default()], ..Stats::default() };
+        let json = serde_json::to_value(&stats).unwrap();
+        assert!(!json.to_string().contains(":\""));
+        assert_eq!(serde_json::from_value::<Stats>(json).unwrap().kind, stats.kind);
+    }
+
+    #[test]
     fn numbers_read_well() {
         assert_eq!([5, 65, 7260].map(time), ["5 s", "1 min 5 s", "2 h 1 min"]);
         assert_eq!(bars(&[0, 1, 50, 100]), " ▁▄█");
-        let stats = Stats { host: "far".into(), sent: 1000, received: 3000, screen_bytes: 500, printed: Some(400_000), connected: true, ..Stats::default() };
+        let stats = Stats { pid: 123, sent: 1000, received: 3000, screen_bytes: 500, printed: Some(400_000), connected: true, ..Stats::default() };
         let text = details(&[stats]);
         assert!(text.contains("500 B in 0 screens, 0 B scrollback, 2.5 KB packaging"), "{text}");
         assert!(text.contains("yon needed 1.0 %"), "{text}");
 
         // Tunnels alone: nothing about typing, and each port by itself.
-        let tunnel = TunnelStats {
-            port: "8081".into(),
-            to: "db:80".into(),
-            open: 2,
-            opened: 9,
-            received: 2_000_000,
-            received_per_second: 5e5,
-            ..TunnelStats::default()
-        };
+        let tunnel = TunnelStats { port: 8081, open: 2, opened: 9, received: 2_000_000, received_per_second: 5e5, ..TunnelStats::default() };
         let stats = Stats { kind: Kind::Tunnels, received: 2_100_000, tunnels_received: 2_000_000, tunnels: vec![tunnel], ..Stats::default() };
         let text = details(std::slice::from_ref(&stats));
         assert!(text.contains("2.0 MB tunnels, 100.0 KB packaging") && !text.contains("typing"), "{text}");
-        assert!(text.contains("port 8081 to db:80: 2 open now, 9 so far") && text.contains("2.0 MB   500.0 KB/s now"), "{text}");
-        assert!(table(&[stats]).contains("to db:80, 2 open"));
+        assert!(text.contains("port 8081: 2 open now, 9 so far") && text.contains("2.0 MB   500.0 KB/s now"), "{text}");
+        assert!(table(&[stats]).contains("2 open"));
     }
 }
