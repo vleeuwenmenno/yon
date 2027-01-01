@@ -16,6 +16,12 @@ The [Android app](../android/) runs the actual Rust client inside a private pseu
 3. Tap **New connection**. Enter the VPN address or DNS name, user and port (444 by default). Tap **Connect**. Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the Linux server before answering yes. A changed key stops login.
 4. Tap the terminal to type. Pinch to resize text.
 
+### Move a device key to iPhone
+
+On Android choose **Settings → Device key → Export private key**. Enter a unique passphrase of at least 12 characters twice. Transfer the encrypted OpenSSH file privately and use **Settings → Import key** on iPhone. Choose the imported fingerprint when reviewing profiles or editing a profile. No server change is needed for accounts that already accept this key.
+
+Both devices can now use the same identity. Removing the public key from a server revokes both copies. Prefer separate keys when independent revocation matters. Delete the transfer file after testing and keep the passphrase safe. Profile exports never contain keys.
+
 ### Local shell
 
 Tap **Local shell** to run Android’s `/system/bin/sh` in a tab. Its home folder persists inside yon. Commands run as the app and can read its keys, profiles and settings. Only run code you trust. The shell uses the programs supplied by the phone, without a package manager or root access.
@@ -23,7 +29,7 @@ Tap **Local shell** to run Android’s `/system/bin/sh` in a tab. Its home folde
 - `yon --profiles` lists active profiles. `yon "My laptop"` uses the address, user, port and identity saved in the app. Changes apply on the next invocation. Rename duplicate profiles to disambiguate them. For names like `stat` use `yon --profile stat`.
 - `yon user@host` uses the device key by default. The usual options, single commands and forwarding work here too.
 - `ping -c 3 example.com` uses Android’s ping when available. `dig example.com MX` queries Android’s configured DNS resolver. Without a type it requests A records.
-- `speedtest` downloads 10 MB and uploads 2 MB over HTTPS to speed.cloudflare.com. The reported Mbps include connection setup. Allow for protocol overhead on metered links. Press Ctrl-C to stop.
+- `speedtest` measures five TCP connects to speed.cloudflare.com, then three 8 MB downloads and three 2 MB uploads over HTTPS. Budget 30 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. This measures a single stream to Cloudflare. Press Ctrl-C to stop.
 
 ### Tabs and screens
 
@@ -86,7 +92,7 @@ The local client must report a login that the server accepted after the host key
 - you switch tabs or the session ends
 - two minutes pass
 
-**yon cannot verify the prompt.** The server tells the client whether echo is off, but the app cannot read that yet. A remote program can imitate sudo and turn echo off too. Use this only right after running sudo yourself. The account shown is the one you logged in with. Inside su, ssh or a container sudo may ask for another. If the connection fails just after **Insert**, the client delivers the text when the same session returns.
+**yon cannot verify the prompt.** The app requires a screen that reports hidden input. This can rule out ordinary echoing prompts but cannot guarantee secrecy. A remote program can imitate sudo and turn echo off too. Use this only right after running sudo yourself. The account shown is the one you logged in with. Inside su, ssh or a container sudo may ask for another. If the connection fails just after **Insert**, the client delivers the text when the same session returns.
 
 yon does not save the password or log it, and asks Android not to offer saving it. Screenshots of the dialog are blocked. Java cannot guarantee that every copy in memory is erased. Your keyboard and autofill service see what they fill. A password starting with `~.` or `~~` is refused because the client reads those as its own [commands](../README.md). Type such a password in the terminal with one extra `~` in front.
 
@@ -106,7 +112,7 @@ For an x86-64 emulator add the `x86_64-linux-android` target and run `android/bu
 
 ## iPhone preview
 
-Open **Settings** with the gear in Profiles. **Import profiles** accepts the same JSON that Android exports. Review destinations before adding them. Choose a key in the profile editor and save it before connecting. **Export profiles** includes archived destinations and tunnel definitions, never private keys or host trust. Hold a profile to duplicate, archive, restore or delete it. Settings also has six terminal themes, text size, bold text, the public device key and OpenSSH Ed25519 key import. Encrypted files keep their passphrase.
+Open **Settings** with the gear in Profiles. **Import profiles** accepts the same JSON that Android exports. Review destinations before adding them. Choose a key when reviewing the import or in each profile before connecting. **Export profiles** includes archived destinations and tunnel definitions, never private keys or host trust. Hold a profile to duplicate, archive, restore or delete it. Settings also has six terminal themes, text size, bold text, the public device key and OpenSSH Ed25519 key import. Encrypted files keep their passphrase.
 
 Expand **Tunnels** in the profile editor to create or edit a rule. Save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. Open the page inside yon to keep forwarding active. Other apps can reach the port, but iOS can suspend yon in the background. If forwarding stops, reconnect from the profile. Closing the shell stops forwarding.
 

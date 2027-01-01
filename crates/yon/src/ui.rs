@@ -432,6 +432,7 @@ impl Ui {
         let delay = |part: usize| delays.get(delays.len() * part / 100).map_or(0.0, |d| ms(*d));
         Stats {
             seconds: self.started.elapsed().as_secs(),
+            echo_suppressed: !self.screen.meta.echo,
             first_screen_ms: self.first_screen.map_or(0.0, ms),
             connected_seconds: self.connected_at.filter(|_| self.link.is_some()).map_or(0, |at| at.elapsed().as_secs()),
             key_ms: delay(50),

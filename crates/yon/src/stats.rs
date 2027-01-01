@@ -69,6 +69,8 @@ pub struct TunnelStats {
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct Stats {
+    /// The latest server screen suppresses local echo. This does not authenticate a prompt.
+    pub echo_suppressed: bool,
     pub kind: Kind,
     pub pid: u32,
     pub seconds: u64,

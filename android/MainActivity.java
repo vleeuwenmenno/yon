@@ -692,12 +692,10 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private void stopTab(Tab tab) {
         if (tab.process.getPid() <= 0)
             return;
-        // Android's interactive shell can ignore HUP and TERM. The remote client needs TERM
-        // so it can notify its server before exiting.
+        // Let local shells run their job cleanup trap. An unresponsive shell may ignore TERM.
+        android.os.Process.sendSignal(tab.process.getPid(), 15);
         if (tab.entry == null)
-            tab.process.finishIfRunning();
-        else
-            android.os.Process.sendSignal(tab.process.getPid(), 15);
+            new android.os.Handler(getMainLooper()).postDelayed(tab.process::finishIfRunning, 750);
     }
     @Override
     public void onDestroy() {

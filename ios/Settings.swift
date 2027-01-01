@@ -52,6 +52,9 @@ struct SettingsView: View {
     @State private var exporting = false
     @State private var importing = false
     @State private var importingKey = false
+    @State private var reading = false
+    @State private var notice = ""
+    @State private var reviewKey = ""
     @State private var review: [Profile] = []
     @State private var problem: String?
     @State private var removing: String?
@@ -59,6 +62,9 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if reading { ProgressView("Opening file…") }
+                if !notice.isEmpty { Text(notice).foregroundColor(Theme.accent) }
+                if !review.isEmpty { pendingProfiles }
                 Text("Profiles").font(.headline)
                 VStack(spacing: 12) {
                     action("Import profiles", "square.and.arrow.down") { importingKey = false; importing = true }
@@ -91,48 +97,37 @@ struct SettingsView: View {
             }.padding(16)
         }
         .page("Settings")
-        .fileImporter(isPresented: $importing, allowedContentTypes: importingKey ? [.data] : [.json, .plainText]) { result in
-            do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let file = try FileHandle(forReadingFrom: url)
-                defer { try? file.close() }
-                let limit = importingKey ? 65536 : 2 * 1024 * 1024
-                guard let data = try file.read(upToCount: limit + 1), data.count <= limit else {
-                    throw Failure("Empty file or file too large")
-                }
-                if importingKey { try store.importKey(data) }
-                else {
-                    let items = try PortableProfile.read(data)
-                    guard items.count + store.profiles.count <= Profile.limit else { throw Failure("Up to 100 profiles") }
-                    review = items
-                }
-            } catch { problem = error.localizedDescription }
+        .disabled(reading)
+        // Android shares and cloud drives sometimes give JSON a generic file type.
+        // Validate the contents after picking, regardless of the filename.
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+            let key = importingKey
+            reading = true
+            notice = ""
+            review = []
+            reviewKey = ""
+            Task { @MainActor in
+                defer { reading = false }
+                do {
+                    let url = try result.get()
+                    let data = try await Task.detached {
+                        try ImportFile.read(url, limit: key ? 65536 : 2 * 1024 * 1024)
+                    }.value
+                    if key {
+                        try store.importKey(data)
+                        notice = "Key imported. Choose it in a profile."
+                    } else {
+                        let items = try PortableProfile.read(data)
+                        guard items.count + store.profiles.count <= Profile.limit else { throw Failure("Up to 100 profiles") }
+                        review = items
+                    }
+                } catch is DecodingError {
+                    problem = "Choose a yon profiles JSON export. For a private key, use Import key."
+                } catch { problem = error.localizedDescription }
+            }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "yon-profiles") {
             if case .failure(let error) = $0 { problem = error.localizedDescription }
-        }
-        .sheet(isPresented: Binding(get: { !review.isEmpty }, set: { if !$0 { review = [] } })) {
-            NavigationStack {
-                List {
-                    Text("Check each destination. Choose a key before connecting. Existing profiles stay unchanged.")
-                    ForEach(review) { p in
-                        VStack(alignment: .leading) {
-                            Text(p.title + (p.archived == true ? " (archived)" : "")).bold()
-                            Text(p.address).font(.subheadline)
-                            ForEach(p.tunnels ?? [], id: \.self) { Text($0.route).font(.caption) }
-                        }
-                    }
-                }
-                .navigationTitle("Review profiles")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { review = [] } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Add \(review.count)") { store.append(review); review = [] }
-                    }
-                }
-            }
         }
         .alert("Remove this key?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                presenting: removing) { id in
@@ -144,6 +139,36 @@ struct SettingsView: View {
         .alert("Settings", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: { Text(problem ?? "") }
+    }
+
+    private var pendingProfiles: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Review profiles").font(.headline)
+            Text("Existing profiles stay unchanged. Only use a shared key if all these servers are yours.").font(.footnote)
+            Picker("Key for new profiles", selection: $reviewKey) {
+                Text("Choose later").tag("")
+                Text("Device key").tag("device_key")
+                ForEach(store.identities.keys.filter { store.hasKey($0) }.sorted(), id: \.self) { id in
+                    Text(store.identities[id] ?? "").tag(id)
+                }
+            }
+            ForEach(review) { p in
+                Divider()
+                Text(p.title + (p.archived == true ? " (archived)" : "")).bold()
+                Text(p.address).font(.subheadline)
+                ForEach(p.tunnels ?? [], id: \.self) { Text($0.route).font(.caption) }
+            }
+            HStack {
+                Button("Cancel") { review = [] }
+                Spacer()
+                Button("Add \(review.count) profiles") {
+                    for index in review.indices { review[index].identity = reviewKey }
+                    store.append(review)
+                    notice = "Added \(review.count)." + (reviewKey.isEmpty ? " Choose a key in each profile." : "")
+                    review = []
+                }.buttonStyle(.borderedProminent)
+            }
+        }.card()
     }
 
     private func action(_ title: String, _ symbol: String, _ tap: @escaping () -> Void) -> some View {
@@ -173,5 +198,34 @@ struct SettingsView: View {
                 }
             }.card()
         }
+    }
+}
+
+// Coordinate provider downloads off the UI thread, holding access through the last read.
+private enum ImportFile {
+    static func read(_ url: URL, limit: Int) throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var error: NSError?
+        var result: Result<Data, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { file in
+            result = Result {
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw Failure("Choose a regular file")
+                }
+                let handle = try FileHandle(forReadingFrom: file)
+                defer { try? handle.close() }
+                var bytes = Data()
+                while let part = try handle.read(upToCount: min(65536, limit + 1 - bytes.count)), !part.isEmpty {
+                    bytes.append(part)
+                    guard bytes.count <= limit else { throw Failure("File too large") }
+                }
+                guard !bytes.isEmpty else { throw Failure("Empty file") }
+                return bytes
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw Failure("Could not read the file. Try saving a copy in Files.") }
+        return try result.get()
     }
 }

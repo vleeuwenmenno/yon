@@ -103,7 +103,7 @@ final class SudoAssist {
             JSONObject o = new JSONObject(json);
             boolean live = o.getInt("kind") == 0 && o.getInt("pid") == pid && o.getBoolean("connected")
                 && o.getLong("connections") > 0 && o.getDouble("first_screen_ms") > 0
-                && o.getLong("waiting_ms") < SILENT_MS;
+                && o.getBoolean("echo_suppressed") && o.getLong("waiting_ms") < SILENT_MS;
             return live ? new long[] {o.getLong("connections"), o.getLong("packets_received")} : null;
         } catch (JSONException e) {
             return null;
@@ -113,7 +113,7 @@ final class SudoAssist {
         if (done)
             return;
         if (report == null) {
-            stop("The session is not connected. Nothing was sent.");
+            stop("Wait for a connected session with hidden input. Nothing was sent.");
             return;
         }
         if (packets < 0) {
@@ -169,8 +169,8 @@ final class SudoAssist {
         fact(body, "Account", entry.user);
         fact(body, "Server", entry.host + "  ·  port " + entry.port);
         text(body,
-            "yon checked the server key and login. It cannot tell which program is asking or whether "
-                + "typing is hidden. Any program can imitate sudo. Continue only if you just ran sudo here. "
+            "yon checked the server key and login. The server reports hidden input. "
+                + "Any program can imitate sudo. Continue only if you just ran sudo here. "
                 + "After su, ssh or a container it may be another account.",
             13, WARN);
         gap(body, 10);

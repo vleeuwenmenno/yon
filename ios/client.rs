@@ -23,6 +23,8 @@ mod network;
 #[allow(dead_code)]
 #[path = "../crates/yon/src/outbound.rs"]
 mod outbound;
+#[path = "../crates/yon/src/speed.rs"]
+mod speed;
 #[allow(dead_code)]
 #[path = "../crates/yon/src/style.rs"]
 mod style;
@@ -73,6 +75,7 @@ enum Request {
     Import { id: String, text: String },
     Remove { id: String },
     Unlock { passphrase: String },
+    Speed { values: Vec<f64> },
     Probe { host: String, port: Option<u16> },
     Connect { host: String, user: String, port: u16, cols: u16, rows: u16, identity: Option<String>, tunnel: Option<Tunnel> },
     Poll,
@@ -132,6 +135,12 @@ fn probe(host: String, port: Option<u16>) -> Result<Value> {
 fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
     match request {
         Request::Key => return Ok(json!({"key":key()?})),
+        Request::Speed { mut values } => {
+            let line = speed::step(&mut values)?;
+            let done = values.len() == speed::STEPS;
+            let summary = done.then(|| speed::summary(&values));
+            return Ok(json!({"line":line,"values":values,"summary":summary}));
+        }
         Request::Probe { host, port } => return probe(host, port),
         Request::Import { id, text } => {
             ensure!(text.len() <= 65536, "Key too large");

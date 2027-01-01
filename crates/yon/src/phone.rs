@@ -60,33 +60,19 @@ pub fn profiles(name: Option<&str>, options: &mut Options, explicit: bool) -> Re
 }
 
 #[cfg(target_os = "android")]
+#[path = "speed.rs"]
+mod speed;
+
+#[cfg(target_os = "android")]
 pub fn speedtest(args: &[String]) -> Result<()> {
-    use std::{
-        io::Read,
-        time::{Duration, Instant},
-    };
-    if !args.is_empty() {
-        println!("speedtest   Cloudflare HTTPS, 10 MB down and 2 MB up plus overhead. Includes connection setup.");
-        return Ok(());
+    println!("{} · Ctrl-C to stop", speed::TITLE);
+    if args.is_empty() {
+        let mut values = Vec::new();
+        for _ in 0..speed::STEPS {
+            println!("{}", speed::step(&mut values)?);
+        }
+        println!("{}", speed::summary(&values));
     }
-    println!("Cloudflare HTTPS · 10 MB down, 2 MB up · Ctrl-C to stop");
-    let start = Instant::now();
-    let response = attohttpc::get("https://speed.cloudflare.com/__down?bytes=10000000")
-        .follow_redirects(false)
-        .timeout(Duration::from_secs(60))
-        .send()?
-        .error_for_status()?;
-    ensure!(response.is_success(), "Download refused");
-    println!("First response   {:.0} ms", start.elapsed().as_secs_f64() * 1000.);
-    let n = std::io::copy(&mut response.take(10_000_001), &mut std::io::sink())?;
-    ensure!(n == 10_000_000, "Unexpected download size ({n} bytes)");
-    println!("Download         {:.2} Mbps", 80. / start.elapsed().as_secs_f64());
-    let data = vec![0u8; 2_000_000];
-    let start = Instant::now();
-    let response =
-        attohttpc::post("https://speed.cloudflare.com/__up").bytes(data).follow_redirects(false).timeout(Duration::from_secs(60)).send()?.error_for_status()?;
-    ensure!(response.is_success(), "Upload refused");
-    println!("Upload           {:.2} Mbps", 16. / start.elapsed().as_secs_f64());
     Ok(())
 }
 
