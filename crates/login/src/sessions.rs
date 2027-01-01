@@ -44,9 +44,15 @@ impl Drop for Place {
     }
 }
 
-/// The marks of ended sessions.
-fn ended(all: &Path) -> impl Iterator<Item = fs::DirEntry> {
-    fs::read_dir(all).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ENDED))
+/// Claims and endings both reserve space in this directory.
+fn lock_directory(all: &Path) -> std::io::Result<File> {
+    let lock = File::options().write(true).create(true).truncate(false).open(all.join("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn is_mark(entry: &fs::DirEntry) -> bool {
+    entry.file_name().to_string_lossy().ends_with(ENDED)
 }
 
 /// The mark of this session, if it has ended.
@@ -54,20 +60,21 @@ fn mark(dir: &Path) -> PathBuf {
     dir.with_extension(&ENDED[1..])
 }
 
-/// Removes a session, but remembers that it was there. Returns false if there is no room for
-/// that, or it fails. Then the directory stays, and is what remembers it, until a later claim.
-fn forget(dir: &Path) -> bool {
-    // A user can start and end many sessions, and these files belong to root.
-    let is_room = dir.parent().is_some_and(|all| ended(all).count() < MOST_REMEMBERED);
-    is_room && record_end(dir)
+/// If the mark cannot be made, the directory itself remembers the session.
+fn forget(dir: &Path) {
+    let Some(all) = dir.parent() else { return };
+    let Ok(_lock) = lock_directory(all) else { return };
+    let Ok(entries) = fs::read_dir(all) else { return };
+    if entries.filter(|entry| entry.as_ref().map_or(true, is_mark)).take(MOST_REMEMBERED).count() < MOST_REMEMBERED {
+        record_end(dir);
+    }
 }
 
 fn record_end(dir: &Path) -> bool {
     if fs::write(mark(dir), "").is_err() {
         return false;
     }
-    let _ = fs::remove_dir_all(dir);
-    true
+    fs::remove_dir_all(dir).is_ok()
 }
 
 /// What is there before the session itself starts.
@@ -189,24 +196,27 @@ impl Sessions {
         is_too_long || mark(&self.dir(session)).try_exists().unwrap_or(true)
     }
 
-    fn clean_up(&self) -> usize {
+    fn clean_up(&self) -> std::io::Result<usize> {
         let mut room = MOST_REMEMBERED;
-        for entry in ended(&self.0) {
+        for entry in fs::read_dir(&self.0)? {
+            let entry = entry?;
+            if !is_mark(&entry) {
+                continue;
+            }
             let is_old = || entry.metadata().ok()?.modified().ok()?.elapsed().ok().map(|age| age > REMEMBERED);
             if is_old() != Some(true) || fs::remove_file(entry.path()).is_err() {
                 room = room.saturating_sub(1);
             }
         }
-        room
+        Ok(room)
     }
 
     /// Makes room for a session, if its owner has fewer than `most`, and everyone together fewer
     /// than `most_in_all`. About `since`, see `may_have_ended`.
     pub fn claim(&self, session: &SessionId, owner: &Owner, since: Option<Duration>, most: usize, most_in_all: usize) -> Result<Claim> {
         // One at a time, or two logins could both take the last place. Closing the file unlocks it.
-        let lock = File::options().write(true).create(true).truncate(false).open(self.0.join("lock"))?;
-        lock.lock()?;
-        let mut room = self.clean_up();
+        let _lock = lock_directory(&self.0)?;
+        let mut room = self.clean_up()?;
         // Without waiting for any of them: others wait for the lock.
         let (mut own, mut all, mut retained) = (0, 0, 0);
         for dir in self.all()? {
@@ -531,6 +541,31 @@ mod tests {
         for (listener, _first) in [orphan_begun, alive_begun] {
             listener.set_nonblocking(true).unwrap();
             assert!(listener.accept().is_ok() && listener.accept().is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn concurrent_ends_share_the_last_mark() {
+        let (dir, sessions) = open("ends");
+        let jobs: Vec<_> = (0..4).map(|id| made(sessions.claim(&[id; 16], &owner("me"), now(), 4, ANY))).collect();
+        for n in 1..MOST_REMEMBERED {
+            fs::write(dir.join(format!("{n}{ENDED}")), "").unwrap();
+        }
+        let start = std::sync::Barrier::new(jobs.len());
+        std::thread::scope(|scope| {
+            for job in jobs {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    drop(job);
+                });
+            }
+        });
+        assert_eq!(sessions.all().unwrap().len(), 3);
+        for id in 0..4 {
+            assert!(sessions.owner(&[id; 16]).is_some() || sessions.may_have_ended(&[id; 16], now()));
         }
         fs::remove_dir_all(dir).unwrap();
     }
