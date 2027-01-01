@@ -114,7 +114,7 @@ jobs:
           wsl --install -d Ubuntu-24.04 --no-launch --web-download
           cp server/*.deb yon.deb && mkdir -p yond
           wsl -d Ubuntu-24.04 -u root -- bash -c 'dpkg-deb -x yon.deb /tmp/x && cp /tmp/x/usr/bin/yond /tmp/x/usr/lib/yon/* yond/' </dev/null
-      - run: python -m pip install -q pywinpty pyte
+      - run: python -m pip install -q pywinpty pyte psutil==7.2.2
       - name: Try the client in a console
         if: matrix.arch == 'x86_64'
         shell: bash

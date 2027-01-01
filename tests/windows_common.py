@@ -66,12 +66,9 @@ def powershell(script):
     return subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, errors="replace", timeout=90, env=environment)
 
 
-def processes(where, *, names=()):
+def processes(where):
     """The processes that match, as (id, name). `where` is a PowerShell condition on Win32_Process."""
-    # Filtering inside WMI avoids fetching every process on the ARM runner.
-    query = " OR ".join(f"Name='{name}'" for name in names)
-    select = f' -Filter "{query}"' if query else ""
-    done = powershell(f"$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process{select} | Where-Object {{ {where} }} | ForEach-Object {{ \"$($_.ProcessId) $($_.Name)\" }}")
+    done = powershell(f"$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object {{ {where} }} | ForEach-Object {{ \"$($_.ProcessId) $($_.Name)\" }}")
     if done.returncode:
         raise RuntimeError(done.stderr)  # or it would look as if there are none
     return [tuple(line.split(" ", 1)) for line in done.stdout.splitlines() if line]

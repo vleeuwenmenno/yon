@@ -4,6 +4,7 @@ import http.server, os, re, secrets, subprocess, sys, threading, time, urllib.re
 import windows_common as common
 
 common.only_in_hosted_ci()
+import psutil
 import pyte
 from winpty import PtyProcess
 
@@ -59,9 +60,22 @@ def run(*arguments, key=mine, **more):
     return subprocess.run([yon, *options, "-i", key, *arguments], capture_output=True, timeout=60, env=environment, **more)
 
 
+# WMI can take 45 seconds for one snapshot on Windows ARM. Read only the
+# matching processes directly so we can observe shutdown within 20 seconds.
+def ours(name, matches):
+    found = []
+    for process in psutil.process_iter(["name"]):
+        try:
+            if (process.info["name"] or "").lower() == name and matches(process):
+                found.append((str(process.pid), name))
+        except psutil.NoSuchProcess:
+            pass
+    return found
+
+
 def sessions():
     path = os.path.realpath(os.path.join(at, "yon-session.exe"))
-    return len(common.processes(f"$_.ExecutablePath -eq '{path}'", names=("yon-session.exe",)))
+    return len(ours("yon-session.exe", lambda p: os.path.normcase(p.exe()) == os.path.normcase(path)))
 
 
 class Window:
@@ -168,7 +182,7 @@ check("the status of the shell", w.ended() == 5, str(w.process.exitstatus))
 
 
 def pings():
-    return common.processes(f"$_.Name -eq 'PING.EXE' -and $_.CommandLine -like '*{net}.*'", names=("PING.EXE",))
+    return ours("ping.exe", lambda p: any(arg in (first_ping, later_ping) for arg in p.cmdline()))
 
 
 common.later(lambda: common.end(pings()))
@@ -179,7 +193,7 @@ for n in range(6):
     leaving = Window(*options, "-i", mine, HOST)
     leaving.wait(r"^PS .*> *$")
     leaving.type(f"ping -t {later_ping}\r")
-    leaving.wait(re.escape(later_ping))
+    check("ping started", leaving.wait(r"(?m)^.*" + re.escape(later_ping) + r".*TTL=", 10), leaving.text())
     leaving.type("\r~.")
     leaving.ended()
     start = time.monotonic()
