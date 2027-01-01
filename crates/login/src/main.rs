@@ -215,7 +215,7 @@ impl Server {
         if account.is_administrator()? {
             let (file, dir, system) = ([service::administrator_keys()], yon_local::system_dir(), system::Sid("S-1-5-18".into()));
             if let Some((proof, key, allowed)) = keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &file, &dir, &system, client)?))) {
-                log(&format!("{}: {} logged in as administrator with {}", request.client, account.name, key.fingerprint(HashAlg::Sha256)));
+                log(&format!("{}: accepted {} for administrator {}", request.client, key.fingerprint(HashAlg::Sha256), account.name));
                 return Ok(Some(Guest { account, allowed, proof }));
             }
             account.give_up_administrator()?;
@@ -225,7 +225,7 @@ impl Server {
             .with_its_rights(|| keys.iter().find_map(|(proof, key)| Some((*proof, key, keys::find(key, &files, &account.home, &account.uid, client)?))))?;
         drop(reading);
         Ok(found.map(|(proof, key, allowed)| {
-            log(&format!("{}: {} logged in with {}", request.client, account.name, key.fingerprint(HashAlg::Sha256)));
+            log(&format!("{}: accepted {} for {}", request.client, key.fingerprint(HashAlg::Sha256), account.name));
             Guest { account, allowed, proof }
         }))
     }
@@ -320,13 +320,14 @@ impl Server {
         let setup = Setup { shell: account.shell.clone(), home: account.home.clone(), environment, start, greeting, ports, abandoned };
 
         #[cfg(unix)]
-        let mut child = system::start_session(&account, self.own.is_none(), begun, &setup, |first| self.introduce(socket, request, proof, first))?;
+        let mut child =
+            system::start_session(&account, self.own.is_none(), begun, &setup, |first| self.introduce(socket, request, &account.name, proof, first))?;
         #[cfg(windows)]
         let child = {
             let sessions::Begun = begun;
             let (child, way) = system::start_session(&account, &setup)?;
             place.lead_to(&way)?;
-            self.introduce(socket, request, proof, &way);
+            self.introduce(socket, request, &account.name, proof, &way);
             child
         };
         child.wait()?;
@@ -337,7 +338,8 @@ impl Server {
     }
 
     /// Tells the network process how to reach the session that has just started.
-    fn introduce(&self, socket: &mut Socket, request: &Request, proof: u8, session: &Route) {
+    fn introduce(&self, socket: &mut Socket, request: &Request, user: &str, proof: u8, session: &Route) {
+        log(&format!("{}: started a session for {user}", request.client));
         if let Err(e) = accept(socket, proof, session) {
             // The session runs, and the client can still return to it.
             log(&format!("{}: lost while logging in: {e:#}", request.client));

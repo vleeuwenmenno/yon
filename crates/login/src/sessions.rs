@@ -105,11 +105,13 @@ impl Sessions {
         // It may just be starting.
         for _ in 0..100 {
             if let Some(way) = read_way(&dir) {
-                if yon_local::way::is_there(&way) {
-                    return Ok(Some(way));
+                if is_dead(&dir) {
+                    forget(&dir); // left behind when a process was ended, or the machine stopped
+                    return Ok(None);
                 }
-                forget(&dir); // left behind when a process was ended, or the machine stopped
-                return Ok(None);
+                // A busy session can be slow to answer. It is not gone, so the client may try again.
+                anyhow::ensure!(yon_local::way::is_there(&way), "a session does not answer");
+                return Ok(Some(way));
             }
             if !dir.exists() {
                 return Ok(None);
@@ -135,27 +137,25 @@ impl Sessions {
         }
     }
 
+    /// The directories of this user's sessions.
+    fn of(&self, user: &str) -> impl Iterator<Item = PathBuf> {
+        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
+        let sessions = entries.filter(|e| !e.file_name().to_string_lossy().ends_with(ENDED)).map(|e| e.path());
+        sessions.filter(move |dir| fs::read_to_string(dir.join("owner")).is_ok_and(|text| text.split_once(' ').is_some_and(|(_, u)| u == user)))
+    }
+
     /// How many sessions this user has.
     pub fn count(&self, user: &str) -> usize {
-        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
-        let sessions = entries.filter(|e| !e.file_name().to_string_lossy().ends_with(ENDED));
-        let owners = sessions.filter_map(|e| fs::read_to_string(e.path().join("owner")).ok());
-        owners.filter(|text| text.split_once(' ').is_some_and(|(_, u)| u == user)).count()
+        let sessions = self.of(user);
+        // On Windows, one that ended without anyone to clean up is still there until the next claim.
+        #[cfg(any(windows, test))]
+        let sessions = sessions.filter(|dir| !is_dead(dir));
+        sessions.count()
     }
 
     /// Whether this session was there and has ended not too long ago, or may have.
     pub fn may_have_ended(&self, session: &SessionId) -> bool {
         self.dir(session).with_extension(&ENDED[1..]).exists() || ended(&self.0).count() >= MOST_REMEMBERED
-    }
-
-    /// Sessions that ended without anyone to clean up, as when the machine stopped.
-    #[cfg(windows)]
-    fn forget_dead(&self) {
-        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
-            if read_way(&entry.path()).is_some_and(|way| !yon_local::way::is_there(&way)) {
-                forget(&entry.path());
-            }
-        }
     }
 
     fn clean_up(&self) {
@@ -173,8 +173,9 @@ impl Sessions {
         let lock = File::options().write(true).create(true).truncate(false).open(self.0.join("lock"))?;
         lock.lock()?;
         self.clean_up();
-        #[cfg(windows)]
-        self.forget_dead();
+        // Only this user's, and without waiting for any of them: others wait for the lock.
+        #[cfg(any(windows, test))]
+        self.of(&owner.user).filter(|dir| is_dead(dir)).for_each(|dir| forget(&dir));
         if self.dir(session).exists() {
             return Ok(Claim::Exists);
         }
@@ -208,6 +209,15 @@ fn private_dir() -> DirBuilder {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
+}
+
+/// Whether a session on Windows is certainly gone: nothing holds its port any more. Looking costs
+/// no waiting. A session that is slow to answer still holds it.
+#[cfg(any(windows, test))]
+fn is_dead(dir: &Path) -> bool {
+    let way = fs::read_to_string(dir.join("way")).ok();
+    let port = way.and_then(|text| text.split_once(' ')?.0.parse::<u16>().ok());
+    port.is_some_and(|port| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 #[cfg(windows)]
@@ -245,6 +255,32 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_whose_port_is_free_takes_no_place() {
+        let dir = std::env::temp_dir().join(format!("yond-stale-{}", std::process::id()));
+        let sessions = Sessions::open(dir.clone()).unwrap();
+        let owner = Owner { user: "me".into(), return_key: [1; 32] };
+        let other = Owner { user: "you".into(), return_key: [2; 32] };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let way = format!("{} {}", listener.local_addr().unwrap().port(), hex(&[3; 32]));
+        let mut places = Vec::new();
+        for (id, owner) in [(1, &owner), (2, &other)] {
+            let Claim::Made(place, _) = sessions.claim(&[id; 16], owner, 1).unwrap() else { panic!() };
+            fs::write(place.0.join("way"), &way).unwrap();
+            places.push(place);
+        }
+        // It does not answer, but it is there.
+        assert_eq!(sessions.count("me"), 1);
+        assert!(matches!(sessions.claim(&[4; 16], &owner, 1).unwrap(), Claim::Full));
+        drop(listener);
+        assert_eq!(sessions.count("me"), 0);
+        let Claim::Made(new, _) = sessions.claim(&[4; 16], &owner, 1).unwrap() else { panic!() };
+        assert!(sessions.may_have_ended(&[1; 16]) && sessions.owner(&[1; 16]).is_none());
+        assert_eq!(sessions.owner(&[2; 16]), Some(other), "left for its owner's next claim");
+        drop((new, places));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_session_is_claimed_once_and_forgotten_when_it_ends() {
