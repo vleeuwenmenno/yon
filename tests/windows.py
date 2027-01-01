@@ -150,7 +150,7 @@ sums = [hashlib.md5(urllib.request.urlopen("http://127.0.0.1:4560/big", timeout=
 check("a tunnel", sums[0] == sums[1], str(sums))
 time.sleep(1.2)
 numbers = run("stat", "-v").stdout.decode()
-check("and its numbers", "port 4560 to localhost:4559: 0 open now, 1 so far" in numbers, numbers)
+check("and its numbers", "port 4560: 0 open now, 1 so far" in numbers and "localhost:4559" not in numbers, numbers)
 tunnel.kill()
 
 job = subprocess.Popen([yon, *options, "-n", ip, "for i in $(seq 50); do echo $i; sleep .1; done"], stdout=subprocess.PIPE, env=environment)
