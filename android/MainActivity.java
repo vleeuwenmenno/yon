@@ -43,8 +43,13 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         TerminalDeck tools;
         CursorPad pad;
         boolean closing;
-        Tab(Entry e) {
-            title = e.title();
+        final Entry entry;
+        final Tunnel tunnel;
+        TextView browser;
+        Tab(Entry e, Tunnel tunnel) {
+            entry = e;
+            this.tunnel = tunnel;
+            title = tunnel == null ? e.title() : ":" + tunnel.local + " · " + e.title();
             key = e.key;
         }
     }
@@ -222,7 +227,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             -> new AlertDialog.Builder(this)
                 .setTitle("Import OpenSSH Ed25519 key?")
                 .setMessage("yon keeps a private copy on this phone. A key without a passphrase remains "
-                            + "unencrypted. Use only a trusted file.")
+                    + "unencrypted. Use only a trusted file.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Choose file", (d, w) -> pick(KEY))
                 .show());
@@ -239,6 +244,15 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         connect.setTextColor(BG);
         panel(connect, ACCENT, 14);
         connect.setEnabled(publicKey != null);
+        gap(body, 8);
+        action(body, "Open tunnel", v -> {
+            try {
+                askTunnel(new Entry(name.getText().toString().trim(), host.getText().toString().trim(),
+                    user.getText().toString().trim(), port.getText().toString().trim(), selected));
+            } catch (IllegalArgumentException ex) {
+                message(ex.getMessage());
+            }
+        });
         gap(body, 32);
         label(body, "Device key", 18, LIGHT).setTypeface(Typeface.DEFAULT_BOLD);
         gap(body, 8);
@@ -579,12 +593,33 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         } else
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
+    void startTunnel() {
+        if (active != null && active.process.isRunning())
+            askTunnel(active.entry);
+    }
+    private void askTunnel(Entry entry) {
+        if (!available(entry.key)) {
+            message("Choose a key first");
+            return;
+        }
+        Tunnel.ask(this, entry, tunnel -> open(entry, tunnel));
+    }
     private void open(Entry e) {
+        open(e, null);
+    }
+    private void open(Entry e, Tunnel tunnel) {
         if (tabs.size() >= 8) {
             message("Close a tab first (8 maximum)");
             return;
         }
-        Tab tab = new Tab(e);
+        if (tunnel != null)
+            for (Tab t : tabs)
+                if (t.tunnel != null && t.tunnel.local == tunnel.local && t.process.isRunning()) {
+                    message("Phone port " + tunnel.local + " already has a tunnel");
+                    select(t);
+                    return;
+                }
+        Tab tab = new Tab(e, tunnel);
         LinearLayout page = tab.page;
         content.addView(page, -1, -1);
         TerminalView terminal = tab.view;
@@ -593,6 +628,13 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         terminal.setTextSize(dp(prefs.getInt("size", 11)));
         terminal.setTypeface(Typeface.MONOSPACE);
         terminal.setFocusableInTouchMode(true);
+        if (tunnel != null) {
+            tab.browser = action(page, "Open " + tunnel.url(), v -> {
+                if (tab.process.isRunning())
+                    tunnel.browse(this);
+            });
+            tab.browser.setVisibility(View.GONE);
+        }
         FrameLayout screen = new FrameLayout(this);
         page.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
         screen.addView(terminal, -1, -1);
@@ -604,7 +646,10 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         indicator.setMargins(0, dp(14), dp(22), 0);
         screen.addView(cursor, indicator);
         terminal.setOnTouchListener(cursor);
-        String[] args = {"yon", "-t", "-p", port, "-i", home + "/" + e.key, "-l", user, "--", host};
+        String[] args = tunnel == null
+            ? new String[] {"yon", "-t", "-p", port, "-i", home + "/" + e.key, "-l", user, "--", host}
+            : new String[] {"yon", "-N", "-L", tunnel.rule(), "-p", port, "-i", home + "/" + e.key, "-l",
+                  user, "--", host};
         String[] env = {"HOME=" + home, "USER=" + user, "TERM=xterm-256color", "LANG=C.UTF-8",
             "PATH=/system/bin", "XDG_RUNTIME_DIR=" + home};
         TerminalSession session = tab.process = new TerminalSession(executable, home, args, env, 4000, this);
@@ -644,7 +689,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         }
         new AlertDialog.Builder(this)
             .setTitle("Disconnect " + tab.title + "?")
-            .setMessage("This closes the remote shell and can stop running commands.")
+            .setMessage(tab.tunnel == null
+                    ? "This closes the remote shell and can stop running commands."
+                    : "Stop forwarding phone port " + tab.tunnel.local + "? Your shell stays open.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Disconnect",
                 (d, w) -> {
@@ -680,6 +727,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                     discard(t);
                     return;
                 }
+                if (t.browser != null)
+                    t.browser.setVisibility(View.GONE);
                 t.pad.stop();
                 t.tools.compact();
                 if (t == active)
@@ -698,7 +747,12 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         if (s == session)
             terminal.invalidate();
     }
-    public void onTitleChanged(TerminalSession s) {}
+    public void onTitleChanged(TerminalSession s) {
+        for (Tab t : tabs)
+            if (t.process == s && t.browser != null && s.isRunning()
+                && "yon-tunnel-ready".equals(s.getTitle()))
+                t.browser.setVisibility(View.VISIBLE);
+    }
     public void onSingleTapUp(MotionEvent e) {
         keyboard();
     }

@@ -24,6 +24,15 @@ Enter a name and connection details, select a key and tap **Save**. Tap a saved 
 
 **Import key** accepts OpenSSH Ed25519 private key files. Use the key selector to switch keys or remove an imported copy. An encrypted file keeps its passphrase protection. The client asks for the passphrase when needed. The original file stays where you selected it. Importing makes a local copy independent of the password manager. The [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/) lists desktop platforms only.
 
+### Preview a development server on Android
+
+1. Start the server in a yon shell. For example, run a web app on port 5173.
+2. Open the grid, then **Keypad** and **Tunnel**. Without a shell, fill in the connection form and tap **Open tunnel**.
+3. Enter 5173 as the server port. Leave the phone port blank to use the same number or choose a free port. The destination defaults to 127.0.0.1 on the server. You can also enter a hostname or IPv4 address the server can reach.
+4. Tap **Start tunnel**. After login, tap **Open http://127.0.0.1:5173**. For HTTPS or a specific path, enter the corresponding URL in your browser.
+
+Each tunnel uses a separate login and tab. Closing that tab stops forwarding and leaves the shell running. The listener binds to the phone's IPv4 loopback address. Other apps on the phone can reach it. Android may suspend or stop yon in the background.
+
 ### Terminal controls
 
 Hold a blank spot in the terminal until the arrows appear at the top right. Drag from that spot to send arrow keys. Drag farther to repeat faster, return to the starting point to pause or lift to stop. Hold text to select it. Swipe without holding to scroll.
@@ -44,7 +53,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview4-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview4-tunnels-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.

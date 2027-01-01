@@ -110,6 +110,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     connected_at = Some(Instant::now());
                     spinner.stop();
                     if let Some(tunnels) = tunnels.take() {
+                        // Enable the Android browser shortcut only after login and binding succeeded.
+                        #[cfg(target_os = "android")]
+                        eprint!("\x1b]0;yon-tunnel-ready\x07");
                         remark(&format!("{} {}\n{tunnels}", pen.paint(Ink::Title, "TUNNELS"), pen.paint(Ink::Strong, &name)));
                     }
                     job.log.ready();
