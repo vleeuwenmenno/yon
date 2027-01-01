@@ -182,3 +182,71 @@ fn decode_base64(text: &str) -> Vec<u8> {
     }
     out
 }
+
+/// Streaming text, a spinner, a fixed prompt and synchronized redraws on a satellite link.
+#[test]
+fn streaming_tui() {
+    for loss in [0, 5, 20] {
+        let mut costs = Vec::new();
+        for seed in 0..seeds(5).min(100) {
+            let mut s = Session::new(100, 30, 0, loss, 117 + 2 * seed);
+            s.rtt = std::time::Duration::from_millis(600);
+            s.server.write(b"\x1b[?1049h\x1b[?2004h");
+            s.settle();
+            for n in 0..120 {
+                if n == 60 {
+                    s.resize(86, 26);
+                }
+                let spinner = ["⠋", "⠙", "⠹", "⠸"][n % 4];
+                let line = format!(
+                    "\x1b[?2026h\x1b[H\x1b[36m{spinner} working {n:03}\x1b[0m\x1b[{};1H  {:03} │ file_{}.rs  +{} -{}   日本語 e\u{301}\x1b[K\x1b[24;1H❯ prompt \x1b[?2026l",
+                    2 + n % 20,
+                    n,
+                    n,
+                    n + 1,
+                    n / 2
+                );
+                for part in line.as_bytes().chunks(7) {
+                    s.server.write(part);
+                }
+                for _ in 0..10 {
+                    s.step();
+                }
+            }
+            let last = s.now;
+            s.settle();
+            s.assert_same("streamed response");
+            costs.push((s.payload, (s.now - last).as_millis(), s.updates));
+            s.server.write(b"\x1b[?2004l\x1b[?1049l");
+            s.settle();
+            s.assert_same("returned to shell");
+        }
+        println!("{loss}% loss: {costs:?}");
+    }
+}
+
+#[test]
+fn a_key_does_not_wait_behind_a_full_window_of_redraws() {
+    let mut s = Session::new(80, 24, 0, 0, 31);
+    s.rtt = std::time::Duration::from_millis(600);
+    s.settle();
+    for _ in 0..10 {
+        s.server.write(b"x");
+        s.step();
+    }
+    let full = s.updates;
+    s.server.write(b"a");
+    s.program.seen = 1;
+    s.step();
+    assert_eq!(s.updates, full + 1);
+    s.server.write(b"b");
+    s.program.seen = 2;
+    s.step();
+    assert_eq!(s.updates, full + 1);
+    for _ in 0..29 {
+        s.step();
+    }
+    assert_eq!(s.received.meta.seen, 1);
+    s.settle();
+    s.assert_same("after typing into an animation");
+}

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use yon_screen::{Batch, Painter, Predictor, Program, Receiver, Screen, Sender, Terminal, View};
 
 pub const ROUND_TRIP: Duration = Duration::from_millis(100);
-const HALF: Duration = Duration::from_millis(50);
+
 const STEP: Duration = Duration::from_millis(10);
 
 /// Repeatable random numbers.
@@ -55,6 +55,8 @@ pub struct Session {
     pub loss: usize,
     pub program: Program,
     pub updates: usize,
+    pub payload: usize,
+    pub rtt: Duration,
 }
 
 impl Session {
@@ -83,6 +85,8 @@ impl Session {
             loss,
             program,
             updates: 0,
+            payload: 0,
+            rtt: ROUND_TRIP,
         }
     }
 
@@ -97,16 +101,17 @@ impl Session {
             return;
         }
         let late = if !reliable && self.random.percent(self.loss) { STEP * self.random.below(20) as u32 } else { Duration::ZERO };
-        self.packets.push((self.now + HALF + late, packet));
+        self.packets.push((self.now + self.rtt / 2 + late, packet));
     }
 
     /// Lets a little time pass.
     pub fn step(&mut self) {
         self.now += STEP;
         let screen = self.server.screen(self.program);
-        if let Some(update) = self.sender.next(&screen, ROUND_TRIP, self.now) {
+        if let Some(update) = self.sender.next(&screen, self.rtt, self.now) {
             self.updates += 1;
-            self.send(Packet::Update(update.encode()), false);
+            self.payload += update.len();
+            self.send(Packet::Update(update), false);
         }
         if let Some(batch) = self.server.history().from(self.lines_sent.max(screen.meta.kept), 100) {
             self.lines_sent = batch.first + batch.lines.len() as u64;

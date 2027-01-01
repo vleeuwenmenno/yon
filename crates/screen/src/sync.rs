@@ -43,6 +43,7 @@ pub struct Sender {
     /// Updates that may be under way at once: more while delay is low, fewer when it rises.
     window: f64,
     fastest: Duration,
+    consecutive: u8,
     narrowed: Option<Instant>,
     /// When something was lost, and how long to be careful after that.
     lost: Option<(Instant, Duration)>,
@@ -50,7 +51,7 @@ pub struct Sender {
 
 impl Default for Sender {
     fn default() -> Self {
-        Self { next_id: 1, base: None, waiting: VecDeque::new(), window: FIRST_WINDOW, fastest: Duration::MAX, narrowed: None, lost: None }
+        Self { next_id: 1, base: None, waiting: VecDeque::new(), window: FIRST_WINDOW, fastest: Duration::MAX, consecutive: 0, narrowed: None, lost: None }
     }
 }
 
@@ -69,6 +70,7 @@ impl Sender {
             }
             return;
         };
+        self.consecutive = if i == 0 { self.consecutive.saturating_add(1) } else { 0 };
         let took = now.saturating_duration_since(self.waiting[i].at);
         self.fastest = self.fastest.min(took);
         if took < self.fastest + QUEUE {
@@ -83,6 +85,7 @@ impl Sender {
     }
 
     fn something_was_lost(&mut self, now: Instant) {
+        self.consecutive = 0;
         let careful = match self.lost {
             Some((at, careful)) if now < at + careful => careful,
             Some((at, careful)) if now < at + 4 * careful => (2 * careful).min(MOST_CAREFUL),
@@ -98,12 +101,16 @@ impl Sender {
 
     /// The next update to send, if one is needed and the link has room. `round_trip` is the
     /// connection's current estimate.
-    pub fn next(&mut self, screen: &Arc<Screen>, round_trip: Duration, now: Instant) -> Option<Update> {
+    pub fn next(&mut self, screen: &Arc<Screen>, round_trip: Duration, now: Instant) -> Option<Vec<u8>> {
         let patience = round_trip * 3 / 2 + QUEUE;
         let age = |s: &Sent| now.saturating_duration_since(s.at);
         let newest = self.waiting.back().map(|s| &s.screen).or(self.base.as_ref().map(|(_, s)| s));
         let is_new = newest.is_none_or(|s| !Arc::ptr_eq(s, screen) && **s != **screen);
-        let has_room = self.waiting.iter().filter(|s| age(s) < patience).count() < self.window as usize;
+        // On a long link a redraw can fill the window just before a key arrives.
+        // Allow one extra answer, independent of any unconfirmed redraw.
+        let in_flight = self.waiting.iter().filter(|s| age(s) < patience).count();
+        let priority = round_trip > QUEUE * 2 && newest.is_some_and(|s| screen.meta.seen > s.meta.seen);
+        let has_room = in_flight < self.window as usize + usize::from(priority);
         let was_lost = self.waiting.back().is_some_and(|s| age(s) >= patience);
         if !(is_new && has_room || was_lost) {
             return None;
@@ -114,12 +121,15 @@ impl Sender {
         let id = self.next_id;
         self.next_id += 1;
         let (base_id, base) = self.base.as_ref().map_or((0, None), |(id, s)| (*id, Some(&**s)));
-        let mut update = Update::between(id, base_id, base, screen);
+        let mut update = Update::between(id, base_id, base, screen).encode();
         let is_careful = self.lost.is_some_and(|(at, careful)| now < at + careful);
-        if let Some(last) = self.waiting.back().filter(|_| !is_careful) {
+        // Smaller savings are worthwhile on a link with a steady run of confirmations.
+        let threshold = if self.consecutive >= 24 { 48 } else { WORTH_IT };
+        if let Some(last) = self.waiting.back().filter(|_| !priority && !is_careful && update.len() > threshold) {
             let mut smaller = Update::between(id, last.id, Some(&last.screen), screen);
             smaller.keep = base_id;
-            if smaller.encode().len() + WORTH_IT < update.encode().len() {
+            let smaller = smaller.encode();
+            if smaller.len() + threshold < update.len() {
                 update = smaller;
             }
         }

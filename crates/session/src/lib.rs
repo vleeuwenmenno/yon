@@ -483,7 +483,7 @@ impl InTerminal {
         let is_due = retry_at.is_some_and(|at| wake.passed(at)) || self.changed.is_some_and(|at| wake.passed((at + PIECES).max(may_send)));
         if is_due && let Some(update) = client.sender.next(&self.screen, link.round_trip, wake.now) {
             // A full channel loses it, as the network might. A newer one will follow.
-            let _ = link.updates.try_send(update.encode());
+            let _ = link.updates.try_send(update);
             client.pace.left = (client.pace.left - 1.0).max(0.0);
             self.changed = None;
             if let Some(at) = client.sender.retry_at(link.round_trip) {
