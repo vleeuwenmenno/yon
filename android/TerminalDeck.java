@@ -16,8 +16,8 @@ import java.util.*;
 
 /** Shortcut strip and the panel that takes the place of the soft keyboard. */
 final class TerminalDeck extends LinearLayout {
-    private static final int PANEL = 0xff252630, KEY = 0xff30323c, TEXT = 0xffe6e1ca, MUTED = 0xffaaaeb1,
-                             ACTIVE = 0xff464953;
+    private static final int PANEL = Ui.CARD, KEY = Ui.RAISED, TEXT = Ui.LIGHT, MUTED = Ui.MUTED,
+                             ACTIVE = 0xff443d5e;
     private static final String[] TABS = {"Keypad", "Snippets", "History", "Themes"};
     private static final String[] DEFAULTS = {"⇧Tab", "?", "/", "Paste", "Esc", "Tab", "Ctrl", "Alt", "^C"};
     private static final String[][] ROWS = {{"←", "↑", "↓", "→", "Esc", "Tab", "Ctrl", "Alt"},
@@ -38,6 +38,8 @@ final class TerminalDeck extends LinearLayout {
     private final String[] shortcuts = DEFAULTS.clone();
     private final ArrayList<String> snippets = new ArrayList<>();
     private ScrollView scroll;
+    private int size, theme = -1;
+    private Boolean bold;
 
     TerminalDeck(MainActivity app, TerminalView term, SharedPreferences prefs) {
         super(app);
@@ -55,7 +57,7 @@ final class TerminalDeck extends LinearLayout {
             shortcuts[i] = prefs.getString("shortcut" + i, DEFAULTS[i]);
         for (int i = 0; i < prefs.getInt("snippetCount", 0); i++)
             snippets.add(prefs.getString("snippet" + i, ""));
-        applyTheme();
+        applyLook();
         compact();
     }
     private int dp(int n) {
@@ -91,13 +93,10 @@ final class TerminalDeck extends LinearLayout {
         paint(t, color, 9);
         return t;
     }
-    private void side(LinearLayout row, String label, String description, Runnable click) {
-        TextView key = button(row, label, KEY, click);
-        key.setTextSize(21);
-        key.setContentDescription(description);
-        LayoutParams p = (LayoutParams) key.getLayoutParams();
-        p.weight = 0;
-        p.width = dp(43);
+    private void side(LinearLayout row, int icon, String description, Runnable click) {
+        LayoutParams p = (LayoutParams) Ui.icon(row, icon, description, click).getLayoutParams();
+        p.width = dp(46);
+        p.height = dp(46);
     }
     boolean expanded() {
         return tab >= 0;
@@ -109,7 +108,7 @@ final class TerminalDeck extends LinearLayout {
         modifiers.clear();
         LinearLayout row = line(this);
         for (String name : shortcuts) key(row, name, true);
-        side(row, "⊞", "Open tools", () -> show(0));
+        side(row, R.drawable.ic_grid, "Open tools", () -> show(0));
         updateModifiers();
     }
     private void show(int index) {
@@ -132,7 +131,7 @@ final class TerminalDeck extends LinearLayout {
                 t.setTypeface(Typeface.DEFAULT_BOLD);
             }
         }
-        side(header, "⌨", "Show keyboard", app::keyboard);
+        side(header, R.drawable.ic_keyboard, "Show keyboard", app::keyboard);
         scroll = new ScrollView(app);
         LinearLayout body = new LinearLayout(app);
         body.setOrientation(VERTICAL);
@@ -260,7 +259,7 @@ final class TerminalDeck extends LinearLayout {
     private void updateModifiers() {
         for (TextView t : modifiers) {
             boolean active = "Ctrl".contentEquals(t.getText()) ? ctrl : alt;
-            paint(t, active ? 0xffbfa5ff : expanded() ? KEY : PANEL, 9);
+            paint(t, active ? Ui.ACCENT : expanded() ? KEY : PANEL, 9);
             t.setTextColor(active ? PANEL : TEXT);
         }
     }
@@ -438,111 +437,25 @@ final class TerminalDeck extends LinearLayout {
         query.setText("");
     }
 
-    private static final String[] NAMES = {"Midnight", "Paper", "Carbon", "Sand", "Wave", "Forest"};
-    // Background, foreground, green, blue, amber, red, violet, cyan.
-    private static final String[][] COLORS = {
-        {"141729", "e0e5f1", "54dea1", "8fbaff", "ffcd7a", "ff8181", "be9fff", "76dae3"},
-        {"e4e9ed", "283145", "15764b", "305aa4", "835900", "aa3742", "724695", "14686e"},
-        {"101110", "dad9cf", "a4c34c", "86abdb", "ecba65", "f07968", "c897de", "6ac3b0"},
-        {"fffaec", "282721", "677c19", "335c94", "8a5c1e", "b02f36", "874781", "226b69"},
-        {"20202a", "ded9c1", "99ba72", "8caee4", "dfbc7d", "ed737c", "b89bd3", "87bbb1"},
-        {"191e1c", "ced7cb", "97c58a", "93b5bc", "dbbd85", "dc8174", "bda9cb", "82c5b2"}};
-    private int color(int n, int index) {
-        return Color.parseColor("#" + COLORS[n][index]);
-    }
-    private void applyTheme() {
-        int n = prefs.getInt("theme", 4);
-        Properties p = new Properties();
-        String[] c = COLORS[n];
-        p.setProperty("background", "#" + c[0]);
-        p.setProperty("foreground", "#" + c[1]);
-        p.setProperty("cursor", "#" + c[4]);
-        int[] ansi = {0, 5, 2, 4, 3, 6, 7, 1};
-        for (int i = 0; i < 16; i++) {
-            int value = color(n, ansi[i % 8]);
-            if (i >= 8)
-                value = Color.rgb((Color.red(value) * 3 + Color.red(color(n, 1))) / 4,
-                    (Color.green(value) * 3 + Color.green(color(n, 1))) / 4,
-                    (Color.blue(value) * 3 + Color.blue(color(n, 1))) / 4);
-            p.setProperty("color" + i, String.format(Locale.ROOT, "#%06x", value & 0xffffff));
+    /** Catch up with settings changed elsewhere. Leave colors set by the remote program alone otherwise. */
+    void applyLook() {
+        if (size != Appearance.size(prefs)) {
+            size = Appearance.size(prefs);
+            term.setTextSize(dp(size));
         }
-        TerminalColors.COLOR_SCHEME.updateWith(p);
-        if (term.mEmulator != null)
-            term.mEmulator.mColors.reset();
-        term.setBackgroundColor(color(n, 0));
-        term.invalidate();
-        term.setTypeface(Typeface.create(
-            Typeface.MONOSPACE, prefs.getBoolean("bold", false) ? Typeface.BOLD : Typeface.NORMAL));
-    }
-    private void resize(int delta) {
-        int size = Math.min(24, Math.max(8, prefs.getInt("size", 11) + delta));
-        term.setTextSize(dp(size));
-        prefs.edit().putInt("size", size).apply();
-        show(3);
+        if (theme != Appearance.theme(prefs)) {
+            theme = Appearance.theme(prefs);
+            Appearance.paint(term, theme);
+        }
+        if (bold == null || bold != Appearance.bold(prefs)) {
+            bold = Appearance.bold(prefs);
+            term.setTypeface(Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL));
+        }
     }
     private void themes(LinearLayout body) {
-        LinearLayout row = line(body);
-        button(row, "A−", KEY, () -> resize(-1));
-        button(row, "A+", KEY, () -> resize(1)).setTextSize(19);
-        boolean bold = prefs.getBoolean("bold", false);
-        TextView font =
-            button(row, "Mono " + (bold ? "Bold " : "Regular ") + prefs.getInt("size", 11), KEY, () -> {
-                prefs.edit().putBoolean("bold", !bold).apply();
-                applyTheme();
-                show(3);
-            });
-        ((LayoutParams) font.getLayoutParams()).weight = 2.6f;
-        font.setTypeface(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
-        for (int i = 0; i < NAMES.length; i++) {
-            if (i % 3 == 0)
-                row = line(body);
-            int n = i;
-            LinearLayout tile = new LinearLayout(app);
-            tile.setOrientation(VERTICAL);
-            LayoutParams params = new LayoutParams(0, -2, 1);
-            params.setMargins(dp(4), dp(8), dp(4), 0);
-            row.addView(tile, params);
-            boolean selected = prefs.getInt("theme", 4) == n;
-            View sample = new View(app) {
-                final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
-                @Override
-                protected void onDraw(Canvas canvas) {
-                    float w = getWidth(), h = getHeight();
-                    pen.setColor(color(n, 0));
-                    canvas.drawRoundRect(0, 0, w, h, dp(10), dp(10), pen);
-                    if (selected) {
-                        pen.setStrokeWidth(dp(2));
-                        pen.setStyle(Paint.Style.STROKE);
-                        pen.setColor(0xffbea8ff);
-                        canvas.drawRoundRect(dp(1), dp(1), w - dp(1), h - dp(1), dp(10), dp(10), pen);
-                        pen.setStyle(Paint.Style.FILL);
-                    }
-                    pen.setStrokeWidth(dp(5));
-                    pen.setStrokeCap(Paint.Cap.ROUND);
-                    for (int j = 0; j < 3; j++) {
-                        float y = h * (j + 1) / 4;
-                        pen.setColor(color(n, j == 0 ? 1 : j == 1 ? 3 : 2));
-                        canvas.drawLine(w * .11f, y, w * (j == 0 ? .86f : j == 1 ? .59f : .32f), y, pen);
-                        if (j > 0) {
-                            pen.setColor(color(n, j == 1 ? 4 : 1));
-                            canvas.drawLine(
-                                w * (j == 1 ? .71f : .45f), y, w * (j == 1 ? .86f : .65f), y, pen);
-                        }
-                    }
-                }
-            };
-            tile.addView(sample, -1, dp(66));
-            TextView title = new TextView(app);
-            title.setGravity(Gravity.CENTER);
-            title.setTextSize(12);
-            title.setTextColor(selected ? TEXT : MUTED);
-            title.setText(NAMES[i]);
-            tile.addView(title, -1, dp(27));
-            tile.setOnClickListener(v -> {
-                prefs.edit().putInt("theme", n).apply();
-                applyTheme();
-                show(3);
-            });
-        }
+        Appearance.controls(body, prefs, () -> {
+            applyLook();
+            show(3);
+        });
     }
 }

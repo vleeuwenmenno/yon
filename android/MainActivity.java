@@ -1,16 +1,17 @@
 package sh.yon.terminal;
 
 import static sh.yon.terminal.Profiles.*;
+import static sh.yon.terminal.Ui.*;
 
 import android.app.*;
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.*;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
-import android.text.InputType;
+import android.text.TextUtils;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
@@ -18,52 +19,53 @@ import com.termux.terminal.*;
 import com.termux.view.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 
 /** Each live tab owns a yon process and a private PTY. */
 public final class MainActivity extends Activity implements TerminalViewClient, TerminalSessionClient {
-    private static final int BG = 0xff121119, CARD = 0xff201e2b, LIGHT = 0xfff6f5ff, MUTED = 0xffb7b2c9,
-                             ACCENT = 0xffbfa5ff;
-    private LinearLayout root;
-    private SharedPreferences prefs;
+    SharedPreferences prefs;
+    Profiles profiles;
+    private LinearLayout root, header;
+    private FrameLayout content;
     private String executable, home, publicKey;
+    private boolean keyFailed;
     private TerminalSession session;
     private TerminalView terminal;
-    private TextView copy, connect, keyLabel;
     private CursorPad cursor;
     private TerminalDeck deck;
 
     private final class Tab {
-        final String title, key;
-        final LinearLayout page = column();
+        final String title;
+        final Entry entry;
+        final LinearLayout page = column(MainActivity.this);
         final TerminalView view = new TerminalView(MainActivity.this, null);
         TerminalSession process;
         TerminalDeck tools;
         CursorPad pad;
         boolean closing;
-        final Entry entry;
         final Tunnel tunnel;
         TextView browser;
         Tab(Entry e, Tunnel tunnel) {
-            entry = e;
             this.tunnel = tunnel;
-            title = tunnel == null ? e.title() : ":" + tunnel.local + " · " + e.title();
-            key = e.key;
+            entry = e;
+            String base = tunnel == null ? e.title() : ":" + tunnel.local + " · " + e.title();
+            String name = base;
+            for (int n = 2; taken(name); n++) name = base + " " + n;
+            title = name;
+        }
+        private boolean taken(String name) {
+            for (Tab t : tabs)
+                if (t.title.equals(name))
+                    return true;
+            return false;
         }
     }
     private final ArrayList<Tab> tabs = new ArrayList<>();
-    private Tab active;
-    private LinearLayout header;
-    private FrameLayout content;
-    private ScrollView scroll;
-    private Profiles profiles;
-    private Entry editing;
-    private EditText name, host, user, port;
-    private TextView identity, remove;
-    private String selected = DEVICE;
-    private LinearLayout list;
+    // A tab is in front, or else a page is. Going back from a form or the settings returns to origin.
+    private Tab active, origin;
+    private Page page;
+    private int homeScroll, stripScroll;
 
     @Override
     public void onCreate(Bundle state) {
@@ -71,7 +73,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         prefs = getPreferences(MODE_PRIVATE);
         executable = getApplicationInfo().nativeLibraryDir + "/libyon.so";
         home = getNoBackupFilesDir().getAbsolutePath();
-        root = column();
+        root = column(this);
         root.setBackgroundColor(BG);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -84,15 +86,17 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         }
         setContentView(root);
         header = row(root);
+        header.setMinimumHeight(dp(root, 56));
+        header.setPadding(dp(root, 4), 0, dp(root, 4), 0);
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         profiles = new Profiles(prefs);
-        form();
         select(null);
         new Thread(this::loadKey).start();
     }
 
     private void loadKey() {
+        String found = null;
         try {
             ProcessBuilder builder = new ProcessBuilder(executable, "--device-key");
             builder.environment().put("HOME", home);
@@ -102,323 +106,155 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 throw new IOException("Timeout");
             }
             String key = new BufferedReader(new InputStreamReader(process.getInputStream())).readLine();
-            if (process.exitValue() != 0 || key == null || !key.startsWith("ssh-ed25519 "))
-                throw new IOException();
-            runOnUiThread(() -> {
-                publicKey = key;
-                keyLabel.setText(key);
-                copy.setEnabled(true);
-                connect.setEnabled(true);
-            });
-        } catch (Exception e) {
-            runOnUiThread(() -> keyLabel.setText("Could not open the device key. Restart yon to try again."));
+            if (process.exitValue() == 0 && key != null && key.startsWith("ssh-ed25519 "))
+                found = key;
+        } catch (IOException | InterruptedException e) {
+            // Reported on the screens that show the key.
+        }
+        String key = found;
+        runOnUiThread(() -> {
+            publicKey = key;
+            keyFailed = key == null;
+            refresh();
+        });
+    }
+    boolean keyReady() {
+        return publicKey != null;
+    }
+    String keyText() {
+        return publicKey != null ? publicKey
+            : keyFailed          ? "Could not open the device key. Restart yon to try again."
+                                 : "Opening the device key…";
+    }
+    void copyKey() {
+        getSystemService(ClipboardManager.class)
+            .setPrimaryClip(ClipData.newPlainText("yon public key", publicKey));
+    }
+    String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
         }
     }
 
-    private int dp(float n) {
-        return Math.round(n * getResources().getDisplayMetrics().density);
-    }
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        return l;
-    }
-    private LinearLayout row(LinearLayout parent) {
-        LinearLayout l = new LinearLayout(this);
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        parent.addView(l, -1, -2);
-        return l;
-    }
-    private void gap(LinearLayout parent, int size) {
-        parent.addView(new Space(this), dp(size), dp(size));
-    }
-    private void panel(View v, int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(dp(radius));
-        shape.setColor(color);
-        if (v instanceof EditText) {
-            shape.setStroke(dp(1),
-                new ColorStateList(
-                    new int[][] {{android.R.attr.state_focused}, {}}, new int[] {ACCENT, CARD}));
-            v.setBackground(shape);
-        } else {
-            v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape, null));
-        }
-    }
-    private TextView label(LinearLayout parent, String value, int size, int color) {
-        TextView t = new TextView(this);
-        t.setText(value);
-        t.setTextSize(size);
-        t.setTextColor(color);
-        parent.addView(t);
-        return t;
-    }
-    private TextView action(LinearLayout parent, String text, View.OnClickListener click) {
-        TextView v = label(parent, text, 15, ACCENT);
-        v.setGravity(Gravity.CENTER);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
-        v.setMinHeight(dp(48));
-        v.setPadding(dp(6), 0, dp(6), 0);
-        v.setOnClickListener(click);
-        v.setFocusable(true);
-        v.setLayoutParams(parent.getOrientation() == LinearLayout.HORIZONTAL
-                ? new LinearLayout.LayoutParams(0, dp(48), 1)
-                : new LinearLayout.LayoutParams(-1, dp(52)));
-        panel(v, CARD, 12);
-        return v;
-    }
-    private EditText field(LinearLayout parent, String name, String hint, String initial) {
-        label(parent, name, 14, MUTED);
-        gap(parent, 6);
-        EditText e = new EditText(this);
-        e.setSingleLine();
-        e.setInputType(name.equals("Port")
-                ? InputType.TYPE_CLASS_NUMBER
-                : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        e.setTextSize(16);
-        e.setHint(hint);
-        e.setText(prefs.getString(name, initial));
-        e.setHintTextColor(0xff898399);
-        e.setTextColor(LIGHT);
-        e.setContentDescription(name);
-        panel(e, CARD, 12);
-        e.setPadding(dp(14), 0, dp(14), 0);
-        parent.addView(e, -1, dp(54));
-        return e;
-    }
-    private void form() {
-        scroll = new ScrollView(this);
-        content.addView(scroll, -1, -1);
-        LinearLayout body = column();
-        body.setPadding(dp(24), dp(26), dp(24), dp(24));
-        scroll.addView(body);
-        TextView brand = label(body, ">_  yon", 23, ACCENT);
-        brand.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        gap(body, 16);
-        LinearLayout heading = row(body);
-        label(heading, "Profiles", 20, LIGHT).setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        action(heading, "Import", v -> pick(IMPORT));
-        gap(heading, 6);
-        action(heading, "Export", v -> pick(EXPORT));
-        list = column();
-        body.addView(list, -1, -2);
-        refresh();
-        gap(body, 16);
-        name = field(body, "Profile name", "Optional for quick connect", "");
-        gap(body, 12);
-        host = field(body, "Host", "Hostname or IP address", "");
-        gap(body, 16);
-        LinearLayout pair = row(body);
-        LinearLayout left = column(), right = column();
-        pair.addView(left, new LinearLayout.LayoutParams(0, -2, 2));
-        gap(pair, 12);
-        pair.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
-        user = field(left, "User", "Username", "");
-        port = field(right, "Port", "444", "444");
-        gap(body, 12);
-        LinearLayout keys = row(body);
-        identity = action(keys, "Device key ▾", v -> chooseKey());
-        identity.setSingleLine();
-        selectKey(prefs.getString("lastIdentity", DEVICE));
-        gap(keys, 6);
-        action(keys, "Import key",
-            v
-            -> new AlertDialog.Builder(this)
-                .setTitle("Import OpenSSH Ed25519 key?")
-                .setMessage("yon keeps a private copy on this phone. A key without a passphrase remains "
-                    + "unencrypted. Use only a trusted file.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Choose file", (d, w) -> pick(KEY))
-                .show());
-        gap(body, 12);
-        LinearLayout actions = row(body);
-        action(actions, "Save", v -> submit(true));
-        gap(actions, 6);
-        action(actions, "New", v -> edit(null));
-        gap(actions, 6);
-        remove = action(actions, "Delete", v -> deleteProfile());
-        remove.setEnabled(false);
-        gap(body, 12);
-        connect = action(body, "Connect", v -> submit(false));
-        connect.setTextColor(BG);
-        panel(connect, ACCENT, 14);
-        connect.setEnabled(publicKey != null);
-        gap(body, 8);
-        action(body, "Open tunnel", v -> {
-            try {
-                askTunnel(new Entry(name.getText().toString().trim(), host.getText().toString().trim(),
-                    user.getText().toString().trim(), port.getText().toString().trim(), selected));
-            } catch (IllegalArgumentException ex) {
-                message(ex.getMessage());
-            }
-        });
-        gap(body, 32);
-        label(body, "Device key", 18, LIGHT).setTypeface(Typeface.DEFAULT_BOLD);
-        gap(body, 8);
-        label(body, "Add this public key to ~/.ssh/authorized_keys on the server before connecting.", 14,
-            MUTED);
-        gap(body, 14);
-        keyLabel = label(body, publicKey == null ? "Opening key…" : publicKey, 13, LIGHT);
-        keyLabel.setTypeface(Typeface.MONOSPACE);
-        keyLabel.setTextIsSelectable(true);
-        gap(body, 12);
-        copy = action(body, "Copy public key", v -> {
-            getSystemService(ClipboardManager.class)
-                .setPrimaryClip(ClipData.newPlainText("yon public key", publicKey));
-            copy.setText("Copied");
-            v.postDelayed(() -> copy.setText("Copy public key"), 1800);
-        });
-        copy.setEnabled(publicKey != null);
-    }
-
-    private static final int IMPORT = 1, EXPORT = 2, KEY = 3;
+    static final int IMPORT = 1;
+    private static final int EXPORT = 2, KEY = 3;
     private void message(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
+    /** Update the visible list after a change. A form keeps what was typed. */
     private void refresh() {
-        list.removeAllViews();
-        for (Entry e : profiles.entries) {
-            gap(list, 6);
-            LinearLayout line = row(list);
-            TextView t = action(line, e.name + "\n" + e.user + "@" + e.host + " · " + e.port, v -> edit(e));
-            t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            t.setTextSize(13);
-            t.setMaxLines(2);
-            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            gap(line, 5);
-            button(line, "›", "Connect to " + e.name, v -> {
-                if (!available(e.key)) {
-                    edit(e);
-                    chooseKey();
-                } else
-                    open(e);
-            });
-        }
+        if (page instanceof Screens.Home)
+            ((Screens.Home) page).refresh();
+        else if (page instanceof Screens.Settings)
+            ((Screens.Settings) page).refresh();
     }
-    private void edit(Entry e) {
-        editing = e;
-        remove.setEnabled(e != null);
-        name.setText(e == null ? "" : e.name);
-        host.setText(e == null ? "" : e.host);
-        user.setText(e == null ? "" : e.user);
-        port.setText(e == null ? "444" : e.port);
-        selectKey(e == null ? DEVICE : e.key);
-        scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, name.getTop() - dp(48))));
-    }
-    private boolean available(String id) {
+    boolean available(String id) {
         return DEVICE.equals(id)
             ? publicKey != null
             : id.matches("identity-[a-f0-9-]{36}") && prefs.contains(id) && new File(home, id).isFile();
     }
-    private void selectKey(String id) {
-        selected = id;
-        identity.setText(DEVICE.equals(id) ? "Device key ▾"
-                : available(id)            ? prefs.getString(id, "").substring(0, 16) + "… ▾"
-                                           : "Choose key ▾");
+    List<String> importedKeys() {
+        List<String> ids = new ArrayList<>();
+        for (String id : new TreeSet<>(prefs.getAll().keySet()))
+            if (id.startsWith("identity-") && available(id))
+                ids.add(id);
+        return ids;
     }
-    private void submit(boolean save) {
+    String keyName(String id) {
+        return DEVICE.equals(id) ? "Device key" : available(id) ? prefs.getString(id, "") : "Choose a key";
+    }
+    int sessions(Entry e) {
+        int n = 0;
+        for (Tab t : tabs)
+            if (t.process.isRunning() && t.entry.host.equals(e.host) && t.entry.user.equals(e.user)
+                && t.entry.port.equals(e.port))
+                n++;
+        return n;
+    }
+    /** The last connection made from the form, unless a profile already covers it. */
+    Entry last() {
         try {
-            Entry e = new Entry(name.getText().toString().trim(), host.getText().toString().trim(),
-                user.getText().toString().trim(), port.getText().toString().trim(), selected);
-            if (!available(selected)) {
-                chooseKey();
-                return;
-            }
-            if (save) {
-                if (e.name.isEmpty()) {
-                    name.setError("Name this profile");
-                    return;
-                }
-                if (editing == null) {
-                    if (profiles.entries.size() >= LIMIT) {
-                        message("Profile limit reached");
-                        return;
-                    }
-                    profiles.entries.add(e);
-                } else
-                    profiles.entries.set(profiles.entries.indexOf(editing), e);
-                editing = e;
-                remove.setEnabled(true);
-                profiles.save();
-                refresh();
-                scroll.smoothScrollTo(0, 0);
-                message("Saved " + e.name);
-            } else {
-                prefs.edit()
-                    .putString("Host", e.host)
-                    .putString("User", e.user)
-                    .putString("Port", e.port)
-                    .putString("lastIdentity", selected)
-                    .apply();
-                open(e);
-            }
-        } catch (IllegalArgumentException ex) {
-            message(ex.getMessage());
+            Entry last = new Entry("", prefs.getString("Host", ""), prefs.getString("User", ""),
+                prefs.getString("Port", "444"), prefs.getString("lastIdentity", DEVICE));
+            for (Entry e : profiles.entries)
+                if (e.host.equals(last.host) && e.user.equals(last.user) && e.port.equals(last.port))
+                    return null;
+            return last;
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
-    private void deleteProfile() {
-        if (editing == null)
-            return;
-        new AlertDialog.Builder(this)
-            .setTitle("Delete " + editing.name + "?")
-            .setMessage("Keys and running tabs are kept.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete",
-                (d, w) -> {
-                    profiles.entries.remove(editing);
-                    profiles.save();
-                    refresh();
-                    edit(null);
-                })
-            .show();
+    void connect(Entry e, boolean saved) {
+        if (available(e.key))
+            open(e);
+        else if (DEVICE.equals(e.key))
+            message(keyText());
+        else {
+            Screens.Editor editor = new Screens.Editor(this, e, saved);
+            visit(editor);
+            editor.chooseKey();
+        }
     }
-    private void chooseKey() {
-        ArrayList<String> ids = new ArrayList<>(), labels = new ArrayList<>();
-        ids.add(DEVICE);
-        labels.add("Device key");
-        for (String id : prefs.getAll().keySet())
-            if (id.startsWith("identity-") && available(id)) {
-                ids.add(id);
-                labels.add(prefs.getString(id, ""));
+    void quick(Entry e) {
+        prefs.edit()
+            .putString("Host", e.host)
+            .putString("User", e.user)
+            .putString("Port", e.port)
+            .putString("lastIdentity", e.key)
+            .apply();
+        open(e);
+    }
+    void save(Entry old, Entry e) {
+        if (old == null) {
+            if (profiles.entries.size() >= LIMIT) {
+                message("Profile limit reached");
+                return;
             }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                                    .setTitle("Sign in with")
-                                    .setItems(labels.toArray(new String[0]), (d, i) -> selectKey(ids.get(i)));
-        if (ids.size() > 1)
-            b.setNeutralButton("Remove key", (d, w) -> {
-                labels.remove(0);
-                new AlertDialog.Builder(this)
-                    .setTitle("Remove imported key")
-                    .setItems(labels.toArray(new String[0]),
-                        (dialog, i) -> {
-                            String id = ids.get(i + 1);
-                            for (Tab t : tabs)
-                                if (t.key.equals(id)) {
-                                    message("Close tabs using this key first");
-                                    return;
-                                }
-                            new AlertDialog.Builder(this)
-                                .setTitle("Remove this copy?")
-                                .setMessage(labels.get(i) + "\nProfiles using it will need a new key.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Remove",
-                                    (a, j) -> {
-                                        if (!new File(home, id).delete()) {
-                                            message("Could not remove key");
-                                            return;
-                                        }
-                                        prefs.edit().remove(id).apply();
-                                        if (selected.equals(id))
-                                            selectKey("");
-                                    })
-                                .show();
-                        })
-                    .show();
-            });
-        b.show();
+            profiles.entries.add(e);
+        } else
+            profiles.entries.set(profiles.entries.indexOf(old), e);
+        profiles.save();
+        select(null);
+        message("Saved " + e.name);
     }
-    private void pick(int request) {
+    private void deleteProfile(Entry e) {
+        confirm(this, "Delete " + e.name + "?", "Keys and running tabs are kept.", "Delete", true, () -> {
+            profiles.entries.remove(e);
+            profiles.save();
+            select(null);
+        });
+    }
+    void askKey() {
+        confirm(this, "Import OpenSSH Ed25519 key?",
+            "yon keeps a private copy on this phone. A key without a passphrase remains "
+                + "unencrypted. Use only a trusted file.",
+            "Choose file", false, () -> pick(KEY));
+    }
+    void removeKey(String id) {
+        for (Tab t : tabs)
+            if (t.entry.key.equals(id)) {
+                message("Close tabs using this key first");
+                return;
+            }
+        confirm(this, "Remove this copy?", keyName(id) + "\nProfiles using it will need a new key.", "Remove",
+            true, () -> {
+                if (!new File(home, id).delete()) {
+                    message("Could not remove key");
+                    return;
+                }
+                prefs.edit().remove(id).apply();
+                refresh();
+            });
+    }
+    void export() {
+        if (profiles.entries.isEmpty())
+            message("No profiles to export");
+        else
+            pick(EXPORT);
+    }
+    void pick(int request) {
         Intent i =
             new Intent(request == EXPORT ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -499,8 +335,13 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             if (!saved)
                 throw new IOException();
             runOnUiThread(() -> {
-                selectKey(id);
-                message("Key imported. Save to remember it for this profile.");
+                if (page instanceof Screens.Editor) {
+                    ((Screens.Editor) page).selectKey(id);
+                    message("Key imported. Save to remember it for this profile.");
+                } else {
+                    refresh();
+                    message("Key imported. Choose it in a profile to use it.");
+                }
             });
         } finally {
             if (!saved)
@@ -522,67 +363,136 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 .append(e.host)
                 .append(" · ")
                 .append(e.port);
-        new AlertDialog.Builder(this)
-            .setTitle("Add " + items.size() + " profiles?")
-            .setMessage(text)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Add",
-                (d, w) -> {
-                    profiles.entries.addAll(items);
-                    profiles.save();
-                    refresh();
-                    scroll.smoothScrollTo(0, 0);
-                })
-            .show();
-    }
-    private void button(LinearLayout row, String text, String hint, View.OnClickListener click) {
-        TextView t = action(row, text, click);
-        t.setContentDescription(hint);
-        t.setTextSize(20);
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
+        confirm(this, items.size() == 1 ? "Add 1 profile?" : "Add " + items.size() + " profiles?",
+            text.toString(), "Add", false, () -> {
+                profiles.entries.addAll(items);
+                profiles.save();
+                refresh();
+                message("Profiles added");
+            });
     }
     private void bar() {
+        HorizontalScrollView old = header.findViewById(android.R.id.tabs);
+        if (old != null)
+            stripScroll = old.getScrollX();
         header.removeAllViews();
-        if (tabs.isEmpty())
+        if (page != null && page.title != null) {
+            icon(header, R.drawable.ic_back, "Back", this::back);
+            gap(header, 4);
+            TextView title = fill(strong(header, page.title, 20));
+            oneLine(title, TextUtils.TruncateAt.END);
+            if (page instanceof Screens.Editor && ((Screens.Editor) page).saved != null)
+                icon(header, R.drawable.ic_delete, "Delete profile",
+                    () -> deleteProfile(((Screens.Editor) page).saved))
+                    .setImageTintList(ColorStateList.valueOf(DANGER));
             return;
+        }
+        if (tabs.isEmpty()) {
+            gap(header, 20);
+            image(header, R.drawable.ic_prompt, ACCENT, 26);
+            gap(header, 10);
+            fill(strong(header, "yon", 21)).setTextColor(ACCENT);
+        } else {
+            // Home is the first tab. Leaving a terminal for it keeps the session running.
+            ImageView home = icon(header, R.drawable.ic_home,
+                active == null ? "Profiles" : "Minimize session to profiles", () -> select(null));
+            home.setSelected(active == null);
+            if (active == null) {
+                iconBack(home, TINT);
+                home.setImageTintList(ColorStateList.valueOf(ACCENT));
+            }
+            strip();
+            gap(header, 4);
+        }
+        icon(header, R.drawable.ic_add, "New connection", () -> visit(new Screens.Editor(this, null, false)));
+        icon(header, R.drawable.ic_settings, "Settings", () -> visit(new Screens.Settings(this)));
+    }
+    private void strip() {
         HorizontalScrollView strip = new HorizontalScrollView(this);
-        header.addView(strip, new LinearLayout.LayoutParams(0, dp(44), 1));
+        strip.setId(android.R.id.tabs);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setHorizontalFadingEdgeEnabled(true);
+        strip.setFadingEdgeLength(dp(strip, 20));
+        header.addView(strip, new LinearLayout.LayoutParams(0, dp(root, 48), 1));
         LinearLayout items = new LinearLayout(this);
         strip.addView(items);
+        View front = null;
         for (Tab tab : tabs) {
+            boolean on = tab == active, live = tab.process.isRunning();
             LinearLayout chip = row(items);
-            chip.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(42)));
-            panel(chip, tab == active ? 0xff393149 : BG, 12);
-            TextView title = label(chip, (tab.process.isRunning() ? "" : "Ended · ") + tab.title, 13,
-                tab == active ? LIGHT : MUTED);
-            title.setSingleLine();
-            title.setMaxWidth(dp(156));
-            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            title.setPadding(dp(10), 0, dp(6), 0);
-            title.setMinHeight(dp(42));
-            title.setGravity(Gravity.CENTER_VERTICAL);
-            title.setOnClickListener(v -> select(tab));
-            button(chip, "×", "Close " + tab.title, v -> closeTab(tab));
-            if (tab == active)
-                strip.post(() -> strip.scrollTo(Math.max(0, chip.getRight() - strip.getWidth()), 0));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, dp(root, 48));
+            size.setMarginEnd(dp(root, 2));
+            chip.setLayoutParams(size);
+            panel(chip, on ? RAISED : 0, 12, on ? LINE : 0);
+            // The whole bar height takes touches. The visible tab is slimmer.
+            chip.setBackground(new InsetDrawable(chip.getBackground(), 0, dp(root, 5), 0, dp(root, 5)));
+            chip.setPadding(dp(root, 12), 0, 0, 0);
+            View dot = new View(this);
+            dot.setBackground(shape(dot, live ? LIVE : MUTED, 4, 0));
+            dot.setAlpha(on || !live ? 1 : .6f);
+            chip.addView(dot, dp(root, 7), dp(root, 7));
+            gap(chip, 8);
+            TextView title = text(chip, (live ? "" : "Ended · ") + tab.title, 14, on ? LIGHT : MUTED);
+            title.setTypeface(MEDIUM);
+            oneLine(title, TextUtils.TruncateAt.END);
+            title.setMaxWidth(dp(root, 150));
+            chip.setSelected(on);
+            chip.setFocusable(true);
+            chip.setContentDescription(tab.title + (live ? " session" : " session, ended"));
+            chip.setOnClickListener(v -> select(tab));
+            ImageView close = icon(chip, R.drawable.ic_close, "Close " + tab.title, () -> closeTab(tab));
+            close.setImageTintList(ColorStateList.valueOf(on ? LIGHT : MUTED));
+            int in = dp(root, 15);
+            close.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            close.setPadding(in, in, in, in);
+            if (on)
+                front = chip;
         }
-        if (active != null)
-            button(header, "−", "Minimize session", v -> select(null));
-        button(header, "+", "New connection", v -> {
-            select(null);
-            edit(null);
+        View show = front;
+        strip.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(
+                View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                v.removeOnLayoutChangeListener(this);
+                int at = stripScroll;
+                if (show != null)
+                    at = Math.min(show.getLeft(), Math.max(at, show.getRight() - v.getWidth()));
+                strip.scrollTo(at, 0);
+            }
         });
     }
+    /** Put a tab in front, or the profiles when tab is null. */
     private void select(Tab tab) {
+        origin = null;
+        front(tab, tab == null ? new Screens.Home(this) : null);
+    }
+    void visit(Page next) {
+        if (active != null)
+            origin = active;
+        front(null, next);
+    }
+    private void front(Tab tab, Page next) {
         if (cursor != null)
             cursor.stop();
+        if (page != null) {
+            if (page instanceof Screens.Home)
+                homeScroll = page.getScrollY();
+            content.removeView(page);
+        }
+        page = next;
         active = tab;
         session = tab == null ? null : tab.process;
         terminal = tab == null ? null : tab.view;
         cursor = tab == null ? null : tab.pad;
         deck = tab == null ? null : tab.tools;
         for (Tab t : tabs) t.page.setVisibility(t == tab ? View.VISIBLE : View.GONE);
-        scroll.setVisibility(tab == null ? View.VISIBLE : View.GONE);
+        if (next != null) {
+            content.addView(next, -1, -1);
+            if (next instanceof Screens.Home)
+                next.post(() -> next.scrollTo(0, homeScroll));
+            next.setAlpha(0);
+            next.animate().alpha(1).setDuration(130);
+        } else
+            deck.applyLook();
         bar();
         if (tab != null && session.isRunning()) {
             terminal.requestFocus();
@@ -597,12 +507,21 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         if (active != null && active.process.isRunning())
             askTunnel(active.entry);
     }
-    private void askTunnel(Entry entry) {
+    void askTunnel(Entry entry) {
         if (!available(entry.key)) {
             message("Choose a key first");
             return;
         }
         Tunnel.ask(this, entry, tunnel -> open(entry, tunnel));
+    }
+    /** Leave a form or the settings. */
+    private void back() {
+        Tab to = tabs.contains(origin) ? origin : null;
+        if (page instanceof Screens.Editor && ((Screens.Editor) page).changed())
+            confirm(this, "Discard changes?", "This connection is not saved.", "Discard", true,
+                () -> select(tabs.contains(to) ? to : null));
+        else
+            select(to);
     }
     private void open(Entry e) {
         open(e, null);
@@ -625,11 +544,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         TerminalView terminal = tab.view;
         String host = e.host, user = e.user, port = e.port;
         terminal.setTerminalViewClient(this);
-        terminal.setTextSize(dp(prefs.getInt("size", 11)));
-        terminal.setTypeface(Typeface.MONOSPACE);
         terminal.setFocusableInTouchMode(true);
         if (tunnel != null) {
-            tab.browser = action(page, "Open " + tunnel.url(), v -> {
+            tab.browser = button(page, "Open " + tunnel.url(), false, () -> {
                 if (tab.process.isRunning())
                     tunnel.browse(this);
             });
@@ -642,8 +559,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         page.addView(deck, -1, -2);
         CursorPad cursor = tab.pad = new CursorPad(this, deck::sendKey);
         FrameLayout.LayoutParams indicator =
-            new FrameLayout.LayoutParams(dp(76), dp(76), Gravity.RIGHT | Gravity.TOP);
-        indicator.setMargins(0, dp(14), dp(22), 0);
+            new FrameLayout.LayoutParams(dp(root, 76), dp(root, 76), Gravity.RIGHT | Gravity.TOP);
+        indicator.setMargins(0, dp(root, 14), dp(root, 22), 0);
         screen.addView(cursor, indicator);
         terminal.setOnTouchListener(cursor);
         String[] args = tunnel == null
@@ -673,7 +590,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
     @Override
     public void onBackPressed() {
-        if (tabs.isEmpty())
+        if (page != null && page.title != null)
+            back();
+        else if (tabs.isEmpty())
             super.onBackPressed();
         else if (active == null)
             moveTaskToBack(true);
@@ -687,23 +606,23 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             discard(tab);
             return;
         }
-        new AlertDialog.Builder(this)
-            .setTitle("Disconnect " + tab.title + "?")
-            .setMessage(tab.tunnel == null
-                    ? "This closes the remote shell and can stop running commands."
-                    : "Stop forwarding phone port " + tab.tunnel.local + "? Your shell stays open.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Disconnect",
-                (d, w) -> {
-                    if (!tab.process.isRunning()) {
-                        discard(tab);
-                        return;
-                    }
-                    tab.closing = true;
-                    if (tab.process.getPid() > 0)
-                        android.os.Process.sendSignal(tab.process.getPid(), 15);
-                })
-            .show();
+        confirm(this, "Disconnect " + tab.title + "?",
+            tab.tunnel == null ? "This closes the remote shell and can stop running commands."
+                : "Stop forwarding phone port " + tab.tunnel.local + "? Your shell stays open.", "Disconnect", true, () -> {
+                if (!tab.process.isRunning()) {
+                    discard(tab);
+                    return;
+                }
+                tab.closing = true;
+                if (tab.process.getPid() > 0)
+                    android.os.Process.sendSignal(tab.process.getPid(), 15);
+            });
+    }
+    /** Show a session that ended or closed behind the visible screen. */
+    private void changed() {
+        bar();
+        if (page instanceof Screens.Home)
+            refresh();
     }
     private void discard(Tab tab) {
         tabs.remove(tab);
@@ -711,7 +630,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         if (active == tab)
             select(tabs.isEmpty() ? null : tabs.get(tabs.size() - 1));
         else
-            bar();
+            changed();
     }
     @Override
     public void onDestroy() {
@@ -734,7 +653,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 if (t == active)
                     getSystemService(InputMethodManager.class)
                         .hideSoftInputFromWindow(root.getWindowToken(), 0);
-                bar();
+                changed();
                 return;
             }
     }
@@ -758,10 +677,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
     public float onScale(float factor) {
         if (factor > 1.1f || factor < 0.9f) {
-            int size = prefs.getInt("size", 11);
-            size = Math.max(8, Math.min(24, size + (factor > 1 ? 1 : -1)));
-            prefs.edit().putInt("size", size).apply();
-            terminal.setTextSize(dp(size));
+            Appearance.resize(prefs, factor > 1 ? 1 : -1);
+            deck.applyLook();
             return 1f;
         }
         return factor;
@@ -832,16 +749,11 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             Toast.makeText(this, "Paste up to 8192 characters at once", Toast.LENGTH_SHORT).show();
             return;
         }
-        new AlertDialog.Builder(this)
-            .setTitle("Paste into this session?")
-            .setMessage("Pasting can run commands on the remote host.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Paste",
-                (d, w) -> {
-                    if (s == session && s.isRunning())
-                        s.getEmulator().paste(text.toString());
-                })
-            .show();
+        confirm(this, "Paste into this session?", "Pasting can run commands on the remote host.", "Paste", false,
+            () -> {
+                if (s == session && s.isRunning())
+                    s.getEmulator().paste(text.toString());
+            });
     }
     public boolean hasLogLevelDebug() {
         return false;
