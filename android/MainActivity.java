@@ -2,8 +2,10 @@ package sh.yon.terminal;
 
 import android.app.*;
 import android.content.*;
+import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.*;
 import android.text.InputType;
 import android.view.*;
@@ -92,7 +94,14 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(radius));
         shape.setColor(color);
-        v.setBackground(shape);
+        if (v instanceof EditText) {
+            shape.setStroke(dp(1),
+                new ColorStateList(
+                    new int[][] {{android.R.attr.state_focused}, {}}, new int[] {ACCENT, CARD}));
+            v.setBackground(shape);
+        } else {
+            v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape, null));
+        }
     }
     private TextView label(LinearLayout parent, String value, int size, int color) {
         TextView t = new TextView(this);
@@ -213,22 +222,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         terminal.setTypeface(Typeface.MONOSPACE);
         terminal.setFocusableInTouchMode(true);
         root.addView(terminal, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout keys = row(root);
-        control = false;
-        ctrl = action(keys, "Ctrl", v -> toggleControl());
-        String[] names = {"Esc", "Tab", "←", "↑", "↓", "→", "⌨"};
-        int[] codes = {KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0};
-        for (int i = 0; i < names.length; i++) {
-            int code = codes[i];
-            gap(keys, 2);
-            action(keys, names[i], v -> {
-                if (code == 0)
-                    keyboard();
-                else if (session != null && session.isRunning())
-                    terminal.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
-            });
-        }
+        toolbar();
         String[] args = {"yon", "-t", "-p", port, "-i", home + "/device_key", "-l", user, "--", host};
         String[] env = {"HOME=" + home, "USER=" + user, "TERM=xterm-256color", "LANG=C.UTF-8",
             "PATH=/system/bin", "XDG_RUNTIME_DIR=" + home};
@@ -237,6 +231,88 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         terminal.requestFocus();
         terminal.post(this::keyboard);
     }
+    private void sendKey(int code) {
+        if (session == null || !session.isRunning() || session.getEmulator() == null)
+            return;
+        terminal.handleKeyCode(code, control ? KeyHandler.KEYMOD_CTRL : 0);
+        if (control)
+            toggleControl();
+    }
+
+    private void navigationKey(LinearLayout row, String name, int code) {
+        if (row.getChildCount() > 0)
+            gap(row, 2);
+        TextView key = action(row, name, v -> sendKey(code));
+        key.setPadding(0, 0, 0, 0);
+        key.setTextSize(name.length() > 1 ? 12 : 20);
+        key.setOnTouchListener(new View.OnTouchListener() {
+            private final Runnable repeat = new Runnable() {
+                public void run() {
+                    if (!key.isPressed() || !key.isShown() || !key.hasWindowFocus())
+                        return;
+                    sendKey(code);
+                    key.postDelayed(this, 75);
+                }
+            };
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        key.setPressed(true);
+
+                        key.performClick();
+                        key.postDelayed(repeat, 380);
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        if (event.getX() >= 0 && event.getX() < key.getWidth() && event.getY() >= 0
+                            && event.getY() < key.getHeight())
+                            break;
+                        // Moving off the key cancels repeat.
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        key.removeCallbacks(repeat);
+                        key.setPressed(false);
+
+                        break;
+                }
+                return true;
+            }
+        });
+    }
+
+    private void toolbar() {
+        LinearLayout navigation = row(root);
+        navigation.setVisibility(prefs.getBoolean("navigation", true) ? View.VISIBLE : View.GONE);
+        String[] names = {"Home", "End", "PgUp", "PgDn", "←", "↑", "↓", "→"};
+        int[] codes = {KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END, KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT};
+        for (int i = 0; i < codes.length; i++) navigationKey(navigation, names[i], codes[i]);
+        gap(root, 3);
+        LinearLayout keys = row(root);
+        control = false;
+        action(keys, "Esc", v -> sendKey(KeyEvent.KEYCODE_ESCAPE));
+        gap(keys, 2);
+        ctrl = action(keys, "Ctrl", v -> toggleControl());
+        gap(keys, 2);
+        action(keys, "Tab", v -> sendKey(KeyEvent.KEYCODE_TAB));
+        gap(keys, 3);
+        CursorPad pad = new CursorPad(this, this::sendKey);
+        keys.addView(pad, new LinearLayout.LayoutParams(0, dp(48), 2.6f));
+        pad.setOnClickListener(v -> {
+            boolean show = navigation.getVisibility() != View.VISIBLE;
+            navigation.setVisibility(show ? View.VISIBLE : View.GONE);
+            prefs.edit().putBoolean("navigation", show).apply();
+        });
+        gap(keys, 3);
+        action(keys, "⌨", v -> {
+            if (Build.VERSION.SDK_INT >= 30 && root.getRootWindowInsets().isVisible(WindowInsets.Type.ime()))
+                getSystemService(InputMethodManager.class)
+                    .hideSoftInputFromWindow(terminal.getWindowToken(), 0);
+            else
+                keyboard();
+        }).setContentDescription("Keyboard");
+    }
+
     private void keyboard() {
         if (terminal == null)
             return;

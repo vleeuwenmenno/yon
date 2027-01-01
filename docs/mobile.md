@@ -7,7 +7,9 @@ The [Android app](../android/) runs the actual Rust client inside a private pseu
 1. Connect the phone to the server's VPN. Install the ARM64 APK on Android 8 or later.
 2. Open yon and tap **Copy public key**. Append that one line to the intended account's `~/.ssh/authorized_keys` on the server. Keep the existing lines.
 3. Enter the VPN address or DNS name, user and port (444 by default). Tap **Connect**. Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the Linux server before answering yes. A changed key stops login.
-4. Tap the terminal to type, pinch to resize text, and tap Ctrl before a letter for a control character. Use **Disconnect** to end the shell.
+4. Tap the terminal to type. Pinch to resize text. Use **Disconnect** to end the shell.
+
+Drag the **Cursor** pad sideways to edit a line or vertically to move through history. Each gesture stays on its first axis. The count shows arrow presses sent, even if the remote program ignores them. Tap the pad to hide or restore the extra row. Hold an arrow to repeat it and slide off to stop. Tap Ctrl before a letter or arrow to modify the next key. Home, End, PgUp and PgDn go to the remote program. Swipe the terminal itself to scroll.
 
 The app remembers one address, username and port. Its Ed25519 private key is a file in app-private storage excluded from backup. It has no passphrase or hardware protection. Anyone with access to the unlocked app can use it. Remove the public key from the server to revoke new logins. Uninstalling or clearing app data loses the key and remembered host fingerprints. Android may kill background apps, which loses the in-memory session return key.
 
@@ -18,7 +20,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview1-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview2-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
