@@ -249,10 +249,9 @@ fn host_key(dir: &Path) -> Result<Vec<u8>> {
 fn write_new(path: &Path, contents: &[u8], is_private: bool) -> std::io::Result<()> {
     let new = path.with_extension(format!("new-{}", std::process::id()));
     let mut file = system::file_options(is_private).write(true).create_new(true).open(&new)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    // Unlike a rename, this fails if another process was first.
-    let made = std::fs::hard_link(&new, path);
+    // Linking publishes the complete file only if another process didn't get there first.
+    let made = file.write_all(contents).and_then(|()| file.sync_all()).and_then(|()| std::fs::hard_link(&new, path));
+    drop(file);
     std::fs::remove_file(&new)?;
     made
 }

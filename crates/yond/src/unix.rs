@@ -158,8 +158,7 @@ pub fn user() -> Option<String> {
 
 /// Whether a file is ours, and others have no access.
 pub fn is_private(path: &Path) -> std::io::Result<bool> {
-    // The kernel puts our user on sockets that we make.
-    let us = sockopt::socket_peercred(UnixDatagram::pair()?.0)?.uid.as_raw();
+    let us = rustix::process::geteuid().as_raw();
     Ok(is_private_to(us, &std::fs::metadata(path)?))
 }
 fn is_private_to(user: u32, file: &std::fs::Metadata) -> bool {

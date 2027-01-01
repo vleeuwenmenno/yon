@@ -44,13 +44,18 @@ pub fn check_access(_: &Metadata, _: bool) -> Result<()> {
 
 /// Whoever can write to the file of known hosts, or put another in its place, can pose as a server.
 fn check_hosts_file(file: &Path) -> Result<()> {
-    for path in [file.parent().unwrap_or(file), file] {
-        match std::fs::metadata(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            metadata => metadata.map_err(Into::into).and_then(|m| check_access(&m, false)).with_context(|| path.display().to_string())?,
-        }
+    let dir = file.parent().unwrap_or(file);
+    match std::fs::metadata(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        result => check_access(&result?, false).with_context(|| dir.display().to_string())?,
     }
-    Ok(())
+    let metadata = match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        result => result.with_context(|| file.display().to_string())?,
+    };
+    #[cfg(unix)]
+    anyhow::ensure!(metadata.is_file(), "{} must be a regular file", file.display());
+    check_access(&metadata, false).with_context(|| file.display().to_string())
 }
 
 /// Compares a server's key with the one in the file: lines of a name and a key.
@@ -164,6 +169,9 @@ mod tests {
         if metadata.uid() != 0 {
             assert!(check_access_for(metadata.uid() + 1, &metadata, false).is_err(), "the file of another user");
         }
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(check_host(&link, "x", &key).is_err() && remember_host(&link, "x", &key).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -82,8 +82,9 @@ def client(sh):
 
 server = serve()
 yon = [*enter, BIN + "yon", "-p", "4440", "-i", tmp + "/k"]
-os.makedirs(tmp + "/.config/yon")
+os.makedirs(tmp + "/.config/yon", mode=0o700)
 with open(tmp + "/.config/yon/known_hosts", "w") as f:
+    os.fchmod(f.fileno(), 0o600)
     f.write("[10.9.0.1]:4440 " + open(tmp + "/.local/state/yon/host_key.pub").read())
 tunnel = subprocess.Popen([*yon, "-N", "-L", "8080:127.0.0.1:9000", "-L", "8081:127.0.0.1:1", "x"], env=env, stderr=subprocess.PIPE)
 time.sleep(2)

@@ -56,8 +56,9 @@ for user in alice bob root; do
 done
 inside sh -c "echo 'listen = [\"$ip\", \"10.77.0.1:4440\"]' >> /etc/yon/yond.toml"   # the second address does not exist
 inside systemctl enable --now yond || { inside journalctl --no-pager -n 40; [ -n "${KEEP:-}" ] && trap - EXIT; exit 1; }
-mkdir -p "$work/c/yon"
+mkdir -p -m 700 "$work/c/yon"
 echo "[$ip]:444 $(inside cat /etc/yon/host_key.pub)" >"$work/c/yon/known_hosts"
+chmod 600 "$work/c/yon/known_hosts"
 
 go() { local who=$1 key=$2; shift 2; timeout 40 target/release/yon -i "$work/$key" -l "$who" "$ip" "$@" 2>&1; }
 check() { # name, expected pattern, text

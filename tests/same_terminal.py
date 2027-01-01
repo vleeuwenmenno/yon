@@ -13,7 +13,7 @@ for name in ("SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
 
 
 def write(name, text, mode=0o600):
-    os.makedirs(os.path.dirname(f"{tmp}/{name}"), exist_ok=True)
+    os.makedirs(os.path.dirname(f"{tmp}/{name}"), mode=0o700, exist_ok=True)
     with open(f"{tmp}/{name}", "w") as f:
         f.write(text)
     os.chmod(f"{tmp}/{name}", mode)

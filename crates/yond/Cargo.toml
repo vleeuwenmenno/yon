@@ -19,7 +19,7 @@ quinn = { version = "0.11.12", default-features = false, features = ["runtime-to
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["net"] }
+rustix = { version = "1", features = ["net", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8.1"

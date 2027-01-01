@@ -102,6 +102,10 @@ Order: Arch (`PKGBUILD`), Debian (`.deb`), Fedora (`.rpm`).
 
 **Trusting the server.** Each server gets its own key at first start. The client shows the fingerprint of an unknown server and asks before continuing, then remembers it in `~/.config/yon/known_hosts`. If the key later changes, the connection stops. The key is separate from the SSH host key, so a flaw in yon does not expose the server's SSH identity.
 
+On Unix, the client accepts a regular `known_hosts` file owned by the user or root. The same owners are allowed for its directory. Neither may be writable by group or others. Private key files must also deny group and others all access. Public keys can still select keys held by the agent.
+
+On each Linux service start, the private host key must belong to root and allow no access to group or others. Restore a matching pair if the keys disagree or the private key is missing. A missing public key is rebuilt from the private key. Replace any private key that others could have copied.
+
 **Trusting the user.** Existing SSH keys work, directly or through `ssh-agent`, and the server reads `~/.ssh/authorized_keys`. The client signs the login process's challenge together with a value unique to this connection, so a proof cannot be reused elsewhere. The signature uses OpenSSH's `SSHSIG` format with yon's own namespace, so it can never pass as an SSH login.
 
 **A locked password does not block keys,** as with OpenSSH and PAM: many cloud images lock it on purpose. To block an account, let it expire (`usermod -e 1`). Existing sessions continue, as with SSH.
