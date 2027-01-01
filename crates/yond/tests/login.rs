@@ -277,6 +277,45 @@ async fn sessions_survive_the_server() {
     until(|| server.sessions().is_empty()).await;
 }
 
+/// The login process that started a session is killed, so nobody cleans up after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_outlives_its_login_process_and_leaves_nothing_behind() {
+    let server = Server::start("orphan", &[1]);
+    let mut client = server.connect().await;
+    let login = client.login(&server.user, [7; 16], (1, Purpose::Login), start(2));
+    assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    let dir = server.sessions().pop().unwrap();
+    let helper = std::fs::read_to_string(dir.join("pid")).unwrap();
+    let children = Command::new("pgrep").args(["-P", &helper]).output().unwrap().stdout;
+    let session = String::from_utf8(children).unwrap().trim().to_owned();
+    let is_alive = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    let kill = |pid: &str| assert!(Command::new("kill").args(["-KILL", pid]).status().unwrap().success());
+    kill(&helper);
+    until(|| !is_alive(&helper)).await;
+
+    // Others that start do not touch it, and its client can come back.
+    for number in [8, 9] {
+        let mut other = server.connect().await;
+        let login = other.login(&server.user, [number; 16], (1, Purpose::Login), run(3, "true"));
+        assert!(matches!(other.log_in(login).await, ToClient::Accepted { .. }));
+        assert_eq!(other.output().await.1, 0);
+        other.connection.close(Close::Done.into(), b"");
+        until(|| server.sessions() == [dir.clone()]).await;
+        client.connection.close(Close::Replaced.into(), b"");
+        client = server.connect().await;
+        let login = client.login(&server.user, [7; 16], (2, Purpose::Return), RETURN);
+        assert!(matches!(client.log_in(login).await, ToClient::Accepted { .. }));
+    }
+
+    kill(&session);
+    until(|| !is_alive(&session)).await;
+    assert!(dir.exists());
+    let mut other = server.connect().await;
+    let login = other.login(&server.user, [10; 16], (1, Purpose::Login), run(3, "true"));
+    assert!(matches!(other.log_in(login).await, ToClient::Accepted { .. }));
+    assert!(!dir.exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restricted_key_does_what_it_may_and_no_more() {
     let keys =

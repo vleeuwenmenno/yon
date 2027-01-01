@@ -22,13 +22,21 @@ pub struct Sessions(PathBuf);
 /// How long an ended session is remembered, so that a client that never heard of its start does
 /// not start it again.
 pub const REMEMBERED: Duration = Duration::from_secs(600);
-/// Most ended sessions remembered. With more, a client that asks again gets no new session.
+/// Most ended sessions remembered with a mark. With more, they keep their directories.
 const MOST_REMEMBERED: usize = 4096;
 /// Added to the name of a session that has ended.
 const ENDED: &str = ".ended";
+/// Where a session's directory is made. It is not a session yet.
+const NEW: &str = "new";
 
-/// A session's directory, removed when dropped.
-pub struct Place(PathBuf);
+/// A session's directory, removed when dropped. On Linux the file is locked for as long as this
+/// process lives, however it ends.
+pub struct Place(
+    PathBuf,
+    #[cfg(unix)]
+    #[allow(dead_code)] // only held
+    File,
+);
 
 impl Drop for Place {
     fn drop(&mut self) {
@@ -41,12 +49,21 @@ fn ended(all: &Path) -> impl Iterator<Item = fs::DirEntry> {
     fs::read_dir(all).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(ENDED))
 }
 
-/// Removes a session, but remembers that it was there.
-fn forget(dir: &Path) {
+/// The mark of this session, if it has ended.
+fn mark(dir: &Path) -> PathBuf {
+    dir.with_extension(&ENDED[1..])
+}
+
+/// Removes a session, but remembers that it was there. Returns false if there is no room for
+/// that, or it fails. Then the directory stays, and is what remembers it, until a later claim.
+fn forget(dir: &Path) -> bool {
     // A user can start and end many sessions, and these files belong to root.
     let is_room = dir.parent().is_some_and(|all| ended(all).count() < MOST_REMEMBERED);
-    let _ = is_room.then(|| fs::write(dir.with_extension(&ENDED[1..]), ""));
+    if !is_room || fs::write(mark(dir), "").is_err() {
+        return false;
+    }
     let _ = fs::remove_dir_all(dir);
+    true
 }
 
 /// What is there before the session itself starts.
@@ -66,8 +83,12 @@ pub enum Claim {
     Made(Place, Begun),
     /// It is there already, and may be someone else's.
     Exists,
+    /// It was there and has ended, or may have.
+    Ended,
     /// This user has too many.
     Full,
+    /// All users together have too many.
+    FullForAll,
 }
 
 impl Sessions {
@@ -128,7 +149,7 @@ impl Sessions {
         match UnixStream::connect(dir.join("socket")) {
             Ok(stream) => Ok(Some(stream)),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => {
-                if dir.exists() {
+                if dir.exists() && is_dead(&dir) {
                     forget(&dir); // left behind when a process was killed
                 }
                 Ok(None)
@@ -137,25 +158,29 @@ impl Sessions {
         }
     }
 
-    /// The directories of this user's sessions.
-    fn of(&self, user: &str) -> impl Iterator<Item = PathBuf> {
-        let entries = fs::read_dir(&self.0).into_iter().flatten().flatten();
-        let sessions = entries.filter(|e| !e.file_name().to_string_lossy().ends_with(ENDED)).map(|e| e.path());
-        sessions.filter(move |dir| fs::read_to_string(dir.join("owner")).is_ok_and(|text| text.split_once(' ').is_some_and(|(_, u)| u == user)))
+    /// The directories of all sessions.
+    fn all(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut all = Vec::new();
+        for entry in fs::read_dir(&self.0)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && entry.file_name() != NEW {
+                all.push(entry.path());
+            }
+        }
+        Ok(all)
     }
 
-    /// How many sessions this user has.
-    pub fn count(&self, user: &str) -> usize {
-        let sessions = self.of(user);
-        // On Windows, one that ended without anyone to clean up is still there until the next claim.
-        #[cfg(any(windows, test))]
-        let sessions = sessions.filter(|dir| !is_dead(dir));
-        sessions.count()
+    /// How many sessions this user has. Those that ended without anyone to clean up are still
+    /// there until the next claim, and do not count.
+    pub fn count(&self, user: &str) -> Result<usize> {
+        Ok(self.all()?.iter().filter(|dir| is_of(dir, user) && !is_dead(dir)).count())
     }
 
-    /// Whether this session was there and has ended not too long ago, or may have.
-    pub fn may_have_ended(&self, session: &SessionId) -> bool {
-        self.dir(session).with_extension(&ENDED[1..]).exists() || ended(&self.0).count() >= MOST_REMEMBERED
+    /// Whether this session was there and has ended, or may have. It cannot have started before
+    /// `since`, in time since the machine started. `None` if it may have been before that.
+    pub fn may_have_ended(&self, session: &SessionId, since: Option<Duration>) -> bool {
+        let is_too_long = since.is_none_or(|since| crate::system::uptime().saturating_sub(since) >= REMEMBERED);
+        is_too_long || mark(&self.dir(session)).exists()
     }
 
     fn clean_up(&self) {
@@ -167,23 +192,42 @@ impl Sessions {
         }
     }
 
-    /// Makes room for a session, if its owner has fewer than `most`.
-    pub fn claim(&self, session: &SessionId, owner: &Owner, most: usize) -> Result<Claim> {
+    /// Makes room for a session, if its owner has fewer than `most`, and everyone together fewer
+    /// than `most_in_all`. About `since`, see `may_have_ended`.
+    pub fn claim(&self, session: &SessionId, owner: &Owner, since: Option<Duration>, most: usize, most_in_all: usize) -> Result<Claim> {
         // One at a time, or two logins could both take the last place. Closing the file unlocks it.
         let lock = File::options().write(true).create(true).truncate(false).open(self.0.join("lock"))?;
         lock.lock()?;
         self.clean_up();
-        // Only this user's, and without waiting for any of them: others wait for the lock.
-        #[cfg(any(windows, test))]
-        self.of(&owner.user).filter(|dir| is_dead(dir)).for_each(|dir| forget(&dir));
+        // Without waiting for any of them: others wait for the lock.
+        let (mut own, mut all) = (0, 0);
+        for dir in self.all()? {
+            let is_own = is_of(&dir, &owner.user);
+            if cfg!(windows) && !is_own {
+                continue; // left for its owner's next claim
+            }
+            let is_dead = is_dead(&dir);
+            all += usize::from(!is_dead);
+            // If the end of a session cannot be remembered otherwise, it keeps its owner's place.
+            // So nothing starts twice, and one user cannot fill the directory.
+            let is_forgotten = is_dead && forget(&dir);
+            own += usize::from(is_own && !is_forgotten);
+        }
         if self.dir(session).exists() {
             return Ok(Claim::Exists);
         }
-        if self.count(&owner.user) >= most {
+        // Since the caller looked, the same client may have asked again, and that one has ended.
+        if self.may_have_ended(session, since) {
+            return Ok(Claim::Ended);
+        }
+        if own >= most {
             return Ok(Claim::Full);
         }
+        if all >= most_in_all {
+            return Ok(Claim::FullForAll);
+        }
         // It appears complete, with our own connection first in line, or not at all.
-        let dir = self.0.join("new");
+        let dir = self.0.join(NEW);
         let _ = fs::remove_dir_all(&dir);
         private_dir().create(&dir)?;
         let made = || -> std::io::Result<Begun> {
@@ -196,9 +240,17 @@ impl Sessions {
             Ok(begun)
         };
         let begun = made().context("making a session's socket")?;
+        #[cfg(unix)]
+        let alive = File::open(dir.join("pid"))?;
+        #[cfg(unix)]
+        alive.lock()?;
         let place = self.dir(session);
         fs::rename(&dir, &place).context("making a session's directory")?;
-        Ok(Claim::Made(Place(place), begun))
+        #[cfg(unix)]
+        let place = Place(place, alive);
+        #[cfg(windows)]
+        let place = Place(place);
+        Ok(Claim::Made(place, begun))
     }
 }
 
@@ -211,12 +263,28 @@ fn private_dir() -> DirBuilder {
     builder
 }
 
+/// Whether a session belongs to this user.
+fn is_of(dir: &Path, user: &str) -> bool {
+    fs::read_to_string(dir.join("owner")).is_ok_and(|text| text.split_once(' ').is_some_and(|(_, u)| u == user))
+}
+
+/// Whether a session is certainly gone: the process that started it, and the one that listens.
+/// Looking costs no waiting, and the session does not notice.
+#[cfg(unix)]
+fn is_dead(dir: &Path) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    // Shared, so that two that look at the same moment do not take each other for the owner.
+    let starter_lives = File::open(dir.join("pid")).map(|pid| pid.try_lock_shared().is_err()).unwrap_or_else(|e| e.kind() != NotFound);
+    // The wrong kind of socket cannot connect, and the error tells whether anyone listens.
+    let look = || std::os::unix::net::UnixDatagram::unbound()?.connect(dir.join("socket"));
+    !starter_lives && look().is_err_and(|e| matches!(e.kind(), NotFound | ConnectionRefused))
+}
+
 /// Whether a session on Windows is certainly gone: nothing holds its port any more. Looking costs
 /// no waiting. A session that is slow to answer still holds it.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn is_dead(dir: &Path) -> bool {
     let way = fs::read_to_string(dir.join("way")).ok();
-    #[cfg(windows)]
     if way.is_none() {
         let pid = fs::read_to_string(dir.join("pid")).ok().and_then(|s| s.parse().ok());
         return pid.is_some_and(crate::system::starter_exited) && !dir.join("way").try_exists().unwrap_or(true);
@@ -261,22 +329,29 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
 
+    const ANY: usize = usize::MAX;
+
+    fn now() -> Option<Duration> {
+        Some(crate::system::uptime())
+    }
+
     #[cfg(windows)]
     #[test]
     fn only_a_dead_starter_releases_its_place() {
         let dir = std::env::temp_dir().join(format!("yond-starting-{}", std::process::id()));
         let sessions = Sessions::open(dir.clone()).unwrap();
         let owner = Owner { user: "me".into(), return_key: [1; 32] };
-        let Claim::Made(place, _) = sessions.claim(&[1; 16], &owner, 1).unwrap() else { panic!() };
-        assert_eq!(sessions.count("me"), 1);
+        let Claim::Made(place, _) = sessions.claim(&[1; 16], &owner, now(), 1, ANY).unwrap() else { panic!() };
+        assert_eq!(sessions.count("me").unwrap(), 1);
         let mut child = std::process::Command::new("cmd.exe").args(["/d", "/c", "exit"]).spawn().unwrap();
         fs::write(place.0.join("pid"), child.id().to_string()).unwrap();
         child.wait().unwrap();
-        assert_eq!(sessions.count("me"), 0);
+        assert_eq!(sessions.count("me").unwrap(), 0);
         drop(place);
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_session_whose_port_is_free_takes_no_place() {
         let dir = std::env::temp_dir().join(format!("yond-stale-{}", std::process::id()));
@@ -287,47 +362,183 @@ mod tests {
         let way = format!("{} {}", listener.local_addr().unwrap().port(), hex(&[3; 32]));
         let mut places = Vec::new();
         for (id, owner) in [(1, &owner), (2, &other)] {
-            let Claim::Made(place, _) = sessions.claim(&[id; 16], owner, 1).unwrap() else { panic!() };
+            let Claim::Made(place, _) = sessions.claim(&[id; 16], owner, now(), 1, ANY).unwrap() else { panic!() };
             fs::write(place.0.join("way"), &way).unwrap();
             places.push(place);
         }
         // It does not answer, but it is there.
-        assert_eq!(sessions.count("me"), 1);
-        assert!(matches!(sessions.claim(&[4; 16], &owner, 1).unwrap(), Claim::Full));
+        assert_eq!(sessions.count("me").unwrap(), 1);
+        assert!(matches!(sessions.claim(&[4; 16], &owner, now(), 1, ANY).unwrap(), Claim::Full));
         drop(listener);
-        assert_eq!(sessions.count("me"), 0);
-        let Claim::Made(new, _) = sessions.claim(&[4; 16], &owner, 1).unwrap() else { panic!() };
-        assert!(sessions.may_have_ended(&[1; 16]) && sessions.owner(&[1; 16]).is_none());
+        assert_eq!(sessions.count("me").unwrap(), 0);
+        let Claim::Made(new, _) = sessions.claim(&[4; 16], &owner, now(), 1, ANY).unwrap() else { panic!() };
+        assert!(sessions.may_have_ended(&[1; 16], now()) && sessions.owner(&[1; 16]).is_none());
         assert_eq!(sessions.owner(&[2; 16]), Some(other), "left for its owner's next claim");
         drop((new, places));
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A new directory for sessions.
+    #[cfg(unix)]
+    fn open(name: &str) -> (PathBuf, Sessions) {
+        let dir = std::env::temp_dir().join(format!("yond-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        (dir.clone(), Sessions::open(dir).unwrap())
+    }
+    #[cfg(unix)]
+    fn owner(user: &str) -> Owner {
+        Owner { user: user.into(), return_key: [0xab; 32] }
+    }
+    #[cfg(unix)]
+    fn made(claim: Result<Claim>) -> (Place, Begun) {
+        let Claim::Made(place, begun) = claim.unwrap() else { panic!("no place") };
+        (place, begun)
+    }
+    /// What is left when a login process is killed: nobody cleans up.
+    #[cfg(unix)]
+    fn kill(place: Place) {
+        place.1.unlock().unwrap();
+        std::mem::forget(place);
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_session_is_claimed_once_and_forgotten_when_it_ends() {
-        let dir = std::env::temp_dir().join(format!("yond-sessions-{}", std::process::id()));
-        let sessions = Sessions::open(dir.clone()).unwrap();
-        let owner = Owner { user: "me and more".into(), return_key: [0xab; 32] };
-        let Claim::Made(new, _begun) = sessions.claim(&[7; 16], &owner, 1).unwrap() else { panic!() };
-        assert_eq!(sessions.owner(&[7; 16]), Some(owner.clone()));
-        assert!(matches!(sessions.claim(&[7; 16], &owner, 9).unwrap(), Claim::Exists));
-        assert!(matches!(sessions.claim(&[8; 16], &owner, 1).unwrap(), Claim::Full));
+        let (dir, sessions) = open("sessions");
+        let me = owner("me and more");
+        let (new, _begun) = made(sessions.claim(&[7; 16], &me, now(), 1, ANY));
+        assert_eq!(sessions.owner(&[7; 16]), Some(me.clone()));
+        assert!(matches!(sessions.claim(&[7; 16], &me, now(), 9, ANY).unwrap(), Claim::Exists));
+        assert!(matches!(sessions.claim(&[8; 16], &me, now(), 1, ANY).unwrap(), Claim::Full));
         assert!(sessions.connect(&[7; 16]).unwrap().is_some());
-        assert_eq!((sessions.count("me and more"), sessions.count("me")), (1, 0));
-        assert!(!sessions.may_have_ended(&[7; 16]));
+        assert_eq!((sessions.count("me and more").unwrap(), sessions.count("me").unwrap()), (1, 0));
+        assert!(!sessions.may_have_ended(&[7; 16], now()));
         drop(new);
-        assert!(sessions.may_have_ended(&[7; 16]) && !sessions.may_have_ended(&[8; 16]));
+        assert!(sessions.may_have_ended(&[7; 16], now()) && !sessions.may_have_ended(&[8; 16], now()));
         assert_eq!(sessions.owner(&[7; 16]), None);
         assert!(sessions.connect(&[7; 16]).unwrap().is_none());
-        for n in 0..MOST_REMEMBERED {
-            fs::write(dir.join(format!("{n}{ENDED}")), "").unwrap();
-        }
-        assert!(sessions.may_have_ended(&[8; 16]), "too many to know");
-        drop(sessions.claim(&[9; 16], &owner, 1).unwrap());
-        assert!(!dir.join(hex(&[9; 16])).with_extension("ended").exists(), "no more marks than that");
+        // Someone who looked before it started, and comes to the claim only now.
+        assert!(matches!(sessions.claim(&[7; 16], &me, now(), 9, ANY).unwrap(), Claim::Ended));
         fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         assert!(Sessions::open(dir.clone()).is_err(), "others can enter");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn nothing_starts_if_its_end_may_be_forgotten_by_now() {
+        let (dir, sessions) = open("since");
+        let long_ago = crate::system::uptime().checked_sub(REMEMBERED);
+        for since in [None, long_ago] {
+            assert!(matches!(sessions.claim(&[7; 16], &owner("me"), since, 1, ANY).unwrap(), Claim::Ended), "{since:?}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_session_that_ends_with_too_many_marks_never_starts_again() {
+        let (dir, sessions) = open("marks");
+        let (me, you) = (owner("me"), owner("you"));
+        let (place, begun) = made(sessions.claim(&[7; 16], &me, now(), 1, ANY));
+        let marks: Vec<_> = (0..MOST_REMEMBERED).map(|n| dir.join(format!("{n}{ENDED}"))).collect();
+        marks.iter().for_each(|m| fs::write(m, "").unwrap());
+        drop((place, begun));
+        assert!(!mark(&dir.join(hex(&[7; 16]))).exists(), "no more marks than that");
+        let again = || {
+            assert!(sessions.owner(&[7; 16]).is_some() || sessions.may_have_ended(&[7; 16], now()));
+            assert!(sessions.connect(&[7; 16]).unwrap().is_none());
+            matches!(sessions.claim(&[7; 16], &me, now(), 9, ANY).unwrap(), Claim::Exists | Claim::Ended)
+        };
+        assert!(again());
+        // It takes a place of its user, so these do not pile up. Nobody else notices.
+        assert!(matches!(sessions.claim(&[8; 16], &me, now(), 1, ANY).unwrap(), Claim::Full));
+        drop(made(sessions.claim(&[9; 16], &you, now(), 1, 1)));
+
+        // The marks expire, all but one, and with that there is room for this one.
+        let old = std::time::SystemTime::now() - REMEMBERED - Duration::from_secs(1);
+        marks[1..].iter().for_each(|m| File::options().write(true).open(m).unwrap().set_modified(old).unwrap());
+        assert!(again());
+        assert_eq!(sessions.owner(&[7; 16]), None);
+        assert!(again());
+        drop(made(sessions.claim(&[8; 16], &me, now(), 1, ANY)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_session_whose_mark_cannot_be_written_never_starts_again() {
+        let (dir, sessions) = open("unwritable");
+        let me = owner("me");
+        let (place, begun) = made(sessions.claim(&[7; 16], &me, now(), 1, ANY));
+        let mark = mark(&place.0);
+        std::os::unix::fs::symlink(dir.join("nowhere/at/all"), &mark).unwrap();
+        drop((place, begun));
+        assert!(!sessions.may_have_ended(&[7; 16], now()) && sessions.owner(&[7; 16]).is_some());
+        assert!(matches!(sessions.claim(&[7; 16], &me, now(), 9, ANY).unwrap(), Claim::Exists));
+        assert!(sessions.connect(&[7; 16]).unwrap().is_none());
+        fs::remove_file(&mark).unwrap();
+        assert!(matches!(sessions.claim(&[7; 16], &me, now(), 9, ANY).unwrap(), Claim::Ended));
+        assert_eq!(sessions.owner(&[7; 16]), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_killed_processes_leave_behind_takes_no_place() {
+        let (dir, sessions) = open("killed");
+        let [me, you] = ["me", "you"].map(owner);
+        // Both are gone, only the login process is, only the session is, and neither.
+        let (gone, gone_begun) = made(sessions.claim(&[1; 16], &me, now(), ANY, ANY));
+        let (orphan, orphan_begun) = made(sessions.claim(&[2; 16], &me, now(), ANY, ANY));
+        let (ending, ending_begun) = made(sessions.claim(&[3; 16], &you, now(), ANY, ANY));
+        let (_alive, alive_begun) = made(sessions.claim(&[4; 16], &you, now(), ANY, ANY));
+        drop((gone_begun, ending_begun));
+        kill(gone);
+        kill(orphan);
+        // One that is being made, by someone who was killed too.
+        private_dir().create(dir.join(NEW)).unwrap();
+        fs::write(dir.join(NEW).join("owner"), format!("{} me", hex(&[0; 32]))).unwrap();
+
+        assert_eq!((sessions.count("me").unwrap(), sessions.count("you").unwrap()), (1, 2));
+        assert!(dir.join(hex(&[1; 16])).exists(), "counting changes nothing");
+        // Another user's claim finds what is gone.
+        assert!(matches!(sessions.claim(&[5; 16], &owner("they"), now(), 1, 3).unwrap(), Claim::FullForAll));
+        assert!(sessions.owner(&[1; 16]).is_none() && sessions.may_have_ended(&[1; 16], now()));
+        for alive in 2..=4 {
+            assert!(sessions.owner(&[alive; 16]).is_some(), "{alive}");
+        }
+        assert!(dir.join(NEW).exists());
+        // Its starter still cleans up, so a client that returns only hears that it is over.
+        assert!(sessions.connect(&[3; 16]).unwrap().is_none() && sessions.owner(&[3; 16]).is_some());
+        drop(ending);
+        drop(made(sessions.claim(&[5; 16], &owner("they"), now(), 1, 3)));
+        // Looking at a session did not disturb it: there is only our own first connection.
+        for (listener, _first) in [orphan_begun, alive_begun] {
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_ok() && listener.accept().is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn claims_at_the_same_moment_keep_to_the_limit_for_all() {
+        let (dir, sessions) = open("crowd");
+        let start = std::sync::Barrier::new(16);
+        let claims: Vec<_> = std::thread::scope(|scope| {
+            let claim = |n: u8| {
+                start.wait();
+                sessions.claim(&[n; 16], &owner(&n.to_string()), now(), 1, 5).unwrap()
+            };
+            let claims: Vec<_> = (0..16).map(|n| scope.spawn(move || claim(n))).collect();
+            claims.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert_eq!(claims.iter().filter(|c| matches!(c, Claim::Made(..))).count(), 5);
+        assert_eq!(claims.iter().filter(|c| matches!(c, Claim::FullForAll)).count(), 11);
+        // A place that becomes free can be taken again.
+        drop(claims);
+        drop(made(sessions.claim(&[16; 16], &owner("me"), now(), 1, 1)));
         fs::remove_dir_all(dir).unwrap();
     }
 }

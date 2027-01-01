@@ -23,7 +23,7 @@ mod system;
 use account::Account;
 use anyhow::{Context, Result, ensure};
 use keys::Allowed;
-use sessions::{Claim, Owner, REMEMBERED, Route, Sessions};
+use sessions::{Claim, Owner, Route, Sessions};
 use ssh_key::HashAlg;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
@@ -35,7 +35,7 @@ use std::time::Duration;
 use system::Account;
 use system::{Socket, deadline};
 use yon_local::{Answer, MAX_LOGIN, Ports, Request, Settings, Setup, log, receive, send};
-use yon_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, SessionId, Start};
+use yon_wire::message::{MAX_ATTEMPTS, MAX_PROOFS, Open, Start};
 use yon_wire::proof::{self, HostKey, Purpose, Statement};
 
 /// A little more than the network process gives a client.
@@ -46,6 +46,9 @@ const READING: Duration = Duration::from_secs(10);
 const SIGNING: Duration = PATIENCE;
 #[cfg(unix)]
 const MAX_LANGUAGE: usize = 32;
+/// Sessions of all users together. On Linux each keeps a login process, and systemd limits those:
+/// see yond-login.socket, which has room for more, so that clients can still come back.
+const MAX_SESSIONS: usize = if cfg!(unix) { 512 } else { usize::MAX };
 
 /// What this server serves.
 struct Server {
@@ -54,6 +57,8 @@ struct Server {
     sessions: Sessions,
     /// Set if it serves this account only, without root.
     own: Option<Account>,
+    /// When this process started, in time since the machine did.
+    began: Duration,
 }
 
 /// A client that has proved who it is.
@@ -128,6 +133,7 @@ fn run() -> Result<()> {
 impl Server {
     fn find() -> Result<Self> {
         use lexopt::prelude::*;
+        let began = system::uptime();
         let (mut user, mut settings, mut host) = (false, Settings::default(), Settings::file().with_file_name("host_key.pub"));
         let mut parser = lexopt::Parser::from_env();
         while let Some(arg) = parser.next()? {
@@ -163,7 +169,7 @@ impl Server {
         };
         let text = std::fs::read_to_string(&host).with_context(|| host.display().to_string())?;
         let host = HostKey::from_openssh(&text).with_context(|| format!("{} is not an Ed25519 key", host.display()))?;
-        Ok(Self { settings, host, sessions: Sessions::open(sessions)?, own })
+        Ok(Self { settings, host, sessions: Sessions::open(sessions)?, own, began })
     }
 
     /// Back to a session. False if the proof is no good.
@@ -234,23 +240,24 @@ impl Server {
         format!("{} already has {} sessions", account.name, self.settings.sessions_per_user)
     }
 
-    /// Whether a session that is not there may have been: it ended, or we cannot know, because the
-    /// machine started since the client first asked, or that is too long ago.
-    fn may_have_run(&self, session: &SessionId, ago: u32) -> bool {
-        let ago = Duration::from_secs(ago.into()) + SIGNING;
-        self.sessions.owner(session).is_none() && (self.sessions.may_have_ended(session) || ago > REMEMBERED || system::uptime() < ago)
-    }
-
     /// Starts a session and waits until it ends.
     fn start(&self, socket: &mut Socket, request: &Request, start: &Start, guest: Guest) -> Result<()> {
         let Guest { account, allowed, proof } = guest;
         let session = &request.login.session;
         let owner = Owner { user: account.name.clone(), return_key: start.return_key };
         // Asking twice to start a session is how a client recovers from a connection that died
-        // before our answer arrived. What it typed already ran.
-        if start.asked_before.is_some_and(|ago| self.may_have_run(session, ago)) {
+        // before our answer arrived. What it typed already ran. We cannot know if the machine
+        // started since it first asked, or that is too long ago.
+        let since = match start.asked_before {
+            Some(ago) => system::uptime().checked_sub(Duration::from_secs(ago.into()) + SIGNING),
+            None => Some(self.began),
+        };
+        let may_have_run = |socket: &mut Socket| {
             log(&format!("{}: not starting a session for {} that may have run before", request.client, account.name));
-            return Ok(send(socket, &Answer::Gone)?);
+            Ok(send(socket, &Answer::Gone)?)
+        };
+        if self.sessions.owner(session).is_none() && self.sessions.may_have_ended(session, since) {
+            return may_have_run(socket);
         }
         if let Some(known) = self.sessions.owner(session) {
             return if known == owner { self.connect(socket, request, proof) } else { Ok(send(socket, &Answer::Gone)?) };
@@ -261,7 +268,7 @@ impl Server {
             refusal = Some("this key may not have a terminal; give a command".into());
         } else if start.only_tunnels && ports == Ports::None {
             refusal = Some("tunnels are not allowed for this key, or on this server".into());
-        } else if self.sessions.count(&account.name) >= self.settings.sessions_per_user.into() {
+        } else if self.sessions.count(&account.name)? >= self.settings.sessions_per_user.into() {
             refusal = Some(self.too_many(&account));
         }
         if let Some(why) = refusal {
@@ -294,12 +301,16 @@ impl Server {
                 }
             }
         }
-        let (place, begun) = match self.sessions.claim(session, &owner, self.settings.sessions_per_user.into())? {
+        let most_in_all = if self.own.is_none() { MAX_SESSIONS } else { usize::MAX };
+        let (place, begun) = match self.sessions.claim(session, &owner, since, self.settings.sessions_per_user.into(), most_in_all)? {
             Claim::Made(place, begun) => (place, begun),
             // Someone else was faster. Most likely it is the same client, asking twice.
             Claim::Exists if self.sessions.owner(session) == Some(owner) => return self.connect(socket, request, proof),
             Claim::Exists => return Ok(send(socket, &Answer::Gone)?),
+            // Or even that one has ended, while PAM kept us.
+            Claim::Ended => return may_have_run(socket),
             Claim::Full => return Ok(send(socket, &Answer::Failed(self.too_many(&account)))?),
+            Claim::FullForAll => return Ok(send(socket, &Answer::Failed(format!("the server already has {MAX_SESSIONS} sessions")))?),
         };
 
         let mut start = start.clone();
@@ -412,6 +423,14 @@ fn add_connection(environment: &mut Vec<(String, String)>, client: SocketAddr, s
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// 64 clients may wait to log in, and as many that a stopped network process left behind.
+    #[test]
+    fn systemd_leaves_room_to_come_back_when_all_sessions_are_taken() {
+        let socket = include_str!("../../../packaging/systemd/yond-login.socket");
+        let most: usize = socket.lines().find_map(|l| l.strip_prefix("MaxConnections=")).unwrap().parse().unwrap();
+        assert_eq!(most, MAX_SESSIONS + 2 * 64);
+    }
 
     #[test]
     fn a_language_that_is_not_here_is_left_out() {

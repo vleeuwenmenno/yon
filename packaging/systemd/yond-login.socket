@@ -7,7 +7,9 @@ Accept=yes
 # Only the network process may ask for a login.
 SocketGroup=yon
 SocketMode=0660
-# Each session counts for as long as it lasts.
-MaxConnections=512
+# Each session counts for as long as it lasts, and yond-login allows 512 of those. The rest is for
+# clients that log in or come back: the network process lets 64 wait, and its predecessor may have
+# left as many.
+MaxConnections=640
 # The network process limits how many strangers may wait. Closing the socket would only help them.
 TriggerLimitIntervalSec=0
