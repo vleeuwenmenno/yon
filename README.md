@@ -33,13 +33,23 @@ yon keeps a copy of the screen on both ends and sends only the difference. If th
 
 ## Install
 
-Linux or Windows on the server; Linux, macOS or Windows on your side. Get a package for PC or ARM from the [releases](https://github.com/vleeuwenmenno/yon/releases), or make one with `packaging/build.sh`, which needs only docker and leaves them in `target/packages`:
+Linux or Windows on the server, Linux, macOS or Windows on your side. You can [download a release](https://github.com/vleeuwenmenno/yon/releases) or build Linux packages with `packaging/build.sh`, which needs Docker and writes to `target/packages`.
+
+**Linux** — Download the package for your distribution and processor, plus `provenance.json` from the same release. From 0.5.0 onward, use the [GitHub CLI](https://cli.github.com) to check the package before installing. This example uses Debian or Ubuntu on amd64. Substitute the exact filename and release tag you chose.
 
 ```sh
-sudo apt install ./yon_*.deb          # Debian 12, Ubuntu 24.04 or later
-sudo dnf install ./yon-*.rpm          # Fedora; not tested with SELinux yet
-sudo pacman -U yon-*.pkg.tar.zst      # Arch
+gh attestation verify ./yon_0.5.0-1_amd64.deb --bundle provenance.json --repo vleeuwenmenno/yon --deny-self-hosted-runners --cert-identity "https://github.com/vleeuwenmenno/yon/.github/workflows/release.yml@refs/tags/v0.5.0"
 ```
+
+Only after verification succeeds, install that same file. Choose one command and adjust the filename for your processor.
+
+```sh
+sudo apt install ./yon_0.5.0-1_amd64.deb         # Debian 12, Ubuntu 24.04 or later
+sudo dnf install ./yon-0.5.0-1.x86_64.rpm        # Fedora, SELinux untested
+sudo pacman -U ./yon-0.5.0-1-x86_64.pkg.tar.zst  # Arch
+```
+
+Upgrades preserve sessions. Removing the Linux package ends active system-service sessions. Save your work first.
 
 On a Mac, which gets the client only:
 

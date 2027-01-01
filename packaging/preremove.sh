@@ -4,7 +4,7 @@ case "${1:-remove}" in
   upgrade | failed-upgrade | deconfigure | 1) ;;
   *)
     if [ -d /run/systemd/system ]; then
-      systemctl disable --now yond.service yond-login.socket
+      /usr/lib/yon/stop-sessions
     fi
     ;;
 esac

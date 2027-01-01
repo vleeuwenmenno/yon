@@ -46,7 +46,7 @@ SEEDS=60000 cargo test --release --test bad_link       # the same with many more
 cd crates/screen && cargo fuzz run program_output      # or server_updates, messages; needs cargo-fuzz and nightly Rust
 python3 tests/same_terminal.py                         # leaves the same terminal behind as running directly; needs tmux
 packaging/build.sh                                     # packages for this kind of processor; needed by the next one
-tests/service.sh debian                                # the system service in a container; or ubuntu, arch, fedora
+tests/service.sh debian                                # systemd in Docker, also ubuntu, arch, fedora. Needs cc and PAM headers
 tests/moving.sh poc/out/venv/bin/python                # another network, and a server that restarts or crashes
 tests/moving.sh poc/out/venv/bin/python tunnels.py     # tunnels and a lent SSH agent, through the same
 tests/traffic.sh poc/out/venv/bin/python               # bytes for typing, a progress bar and an animation
@@ -60,7 +60,7 @@ CI runs the workspace tests and tries packages on Debian, Ubuntu, Fedora and Arc
 
 ## Releasing
 
-Change the version in `Cargo.toml` and the Windows instructions in `README.md`, commit, and push a tag such as `v0.1.0`. CI builds everything, tries the client on a Mac, and makes a draft release. Look at it, then publish.
+Change the version in `Cargo.toml` and the Linux and Windows installation examples in `README.md`, commit, and push a tag such as `v0.1.0`. CI builds everything, tries the client on a Mac, and makes a draft release. Look at it, then publish.
 
 ## Decisions
 

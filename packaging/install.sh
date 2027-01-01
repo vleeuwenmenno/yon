@@ -9,6 +9,7 @@ to=${2:-}
 [ -f "$pam" ]
 install -Dm755 -t "$to/usr/bin" "$bin/yon" "$bin/yond"
 install -Dm755 -t "$to/usr/lib/yon" "$bin/yond-login" "$bin/yon-session"
+install -Dm755 "$here/stop-sessions.sh" "$to/usr/lib/yon/stop-sessions"
 install -Dm644 -t "$to/usr/lib/systemd/system" "$here"/systemd/*
 install -Dm644 "$here/yon.sysusers" "$to/usr/lib/sysusers.d/yon.conf"
 install -Dm644 -t "$to/etc/yon" "$here/yond.toml"

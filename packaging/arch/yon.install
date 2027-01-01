@@ -11,5 +11,5 @@ post_upgrade() {
 
 pre_remove() {
   [ -d /run/systemd/system ] || return 0
-  systemctl disable --now yond.service yond-login.socket
+  /usr/lib/yon/stop-sessions
 }

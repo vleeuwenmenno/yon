@@ -1,11 +1,19 @@
 #!/bin/bash
 # Installs the system service in a container that runs systemd, and logs in from this machine.
 # usage: service.sh debian|ubuntu|arch|fedora
-# Needs docker, `cargo build --release` for the client, and the packages of packaging/build.sh
+# Needs docker, a C compiler and PAM headers, `cargo build --release` for the client, and the packages of packaging/build.sh
 set -u
 cd "$(dirname "$0")/.." || exit
-distro=$1 name=yon-test-$1 work=$(mktemp -d) failed=0
-trap 'docker rm -f $name >/dev/null 2>&1; rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1
+distro=$1 failed=0 name=
+image=yon-test-${work##*.}
+image=${image,,}
+cleanup() {
+  if [ -n "$name" ]; then docker rm -f "$name" >/dev/null; fi
+  if [ -f "$work/built" ]; then docker image rm "$image" >/dev/null 2>&1 || :; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 case $distro in
   debian) from=debian:13 kind=deb ;;
   ubuntu) from=ubuntu:26.04 kind=deb ;;
@@ -13,13 +21,14 @@ case $distro in
   fedora) from=fedora:latest kind=rpm ;;
 esac
 case $kind in
-  deb) setup='apt-get -qq update && apt-get -qq install -y systemd dbus libpam-systemd sudo procps /ctx/yon.deb' ;;
-  rpm) setup='dnf -yq install systemd sudo procps-ng util-linux /ctx/yon.rpm' ;;
-  *) setup='pacman -Syu --noconfirm --needed sudo procps-ng && pacman -U --noconfirm /ctx/yon.pkg.tar.zst' ;;
+  deb) setup='apt-get -qq update && apt-get -qq install -y systemd dbus libpam-systemd sudo python3 procps /ctx/yon.deb' ;;
+  rpm) setup='dnf -yq install systemd sudo python3 procps-ng util-linux /ctx/yon.rpm' ;;
+  *) setup='pacman -Syu --noconfirm --needed sudo python procps-ng && pacman -U --noconfirm /ctx/yon.pkg.tar.zst' ;;
 esac
+cc -fPIC -shared tests/pam-credentials.c -o "$work/credentials.so" || exit 1
 mkdir "$work/ctx"
 cp target/packages/yon*."$kind" "$work/ctx/yon.$kind" || exit
-docker build -q -t "$name" -f - "$work/ctx" >/dev/null <<END || exit
+docker build -q -t "$image" -f - "$work/ctx" >/dev/null <<END || exit
 FROM $from
 ENV DEBIAN_FRONTEND=noninteractive
 RUN --mount=type=bind,target=/ctx $setup
@@ -27,9 +36,10 @@ RUN systemd-sysusers; systemctl mask systemd-udevd.service systemd-resolved.serv
 # Credentials reach services through shared mounts, as on a real system.
 CMD ["/bin/sh", "-c", "mount --make-rshared /; exec /sbin/init"]
 END
-docker run -d --name "$name" --cgroupns=private --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+touch "$work/built"
+name=$(docker run -d --cgroupns=private --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add AUDIT_CONTROL --cap-add AUDIT_WRITE --cap-add SYS_PTRACE \
-  --tmpfs /run --tmpfs /tmp "$name" >/dev/null || exit
+  --tmpfs /run --tmpfs /tmp "$image") || exit
 inside() { docker exec "$name" "$@"; }
 for _ in $(seq 100); do inside systemctl is-active -q multi-user.target && break; sleep .2; done
 ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
@@ -56,8 +66,23 @@ check() { # name, expected pattern, text
 echo "$distro: $(inside sh -c '. /etc/os-release; echo $PRETTY_NAME'), $(inside systemctl --version | head -1)"
 check 'network process has no rights' '^yon 0*400$' "$(inside sh -c 'p=$(pidof yond); echo $(ps -o user= -p $p) $(sed -n "s/^CapEff:\t//p" /proc/$p/status)')"
 check 'host key is private' '^600 root$' "$(inside stat -c '%a %U' /etc/yon/host_key)"
-check 'another user cannot ask for a login' 'denied' "$(inside su bob -c 'echo > /run/yon/login; ls /run/yon/sessions' 2>&1)"
+check 'another user cannot ask for a login' '^denied$' "$(inside runuser -u bob -- python3 -c '
+import errno, socket
+with socket.socket(socket.AF_UNIX) as s:
+    try:
+        s.connect("/run/yon/login")
+    except OSError as e:
+        if e.errno == errno.EACCES:
+            print("denied")
+')"
 check 'alice is alice' '^alice alice' "$(go alice alice -n 'id -un; id -Gn' | xargs)"
+check 'session directory is private' '^denied$' "$(inside runuser -u bob -- python3 -c '
+import os
+try:
+    os.listdir("/run/yon/sessions")
+except PermissionError:
+    print("denied")
+')"
 check 'with all her groups' 'users' "$(go alice alice -n id -Gn)"
 check 'bob too' '^bob$' "$(go bob bob -n id -un)"
 check 'in a systemd session' 'session-[^/]*\.scope' "$(go alice alice -n cat /proc/self/cgroup)"
@@ -82,6 +107,12 @@ check 'root' 'none of your keys' "$(go root alice -n id)"
 inside sh -c 'mv ~alice/.ssh/authorized_keys ~alice/.ssh/mine; ln -s ~bob/.ssh/authorized_keys ~alice/.ssh/authorized_keys'
 check "a link to another user's keys" 'none of your keys' "$(go alice bob -n id)"
 inside sh -c 'mv ~alice/.ssh/mine ~alice/.ssh/authorized_keys'
+docker exec -i "$name" sh -c 'cat >/usr/lib/yon/test-credentials.so' <"$work/credentials.so" || exit 1
+inside cp /etc/pam.d/yon /run/pam-original || exit 1
+inside sh -c 'printf "%s\n" "auth required /usr/lib/yon/test-credentials.so" "account required pam_permit.so" "session required pam_deny.so" >/etc/pam.d/yon' || exit 1
+go bob bob -n id >/dev/null && exit 1
+inside cp /run/pam-original /etc/pam.d/yon || exit 1
+check 'PAM rolls back credentials after a denied session' '^establish delete$' "$(inside cat /run/yon-credentials | xargs)"
 inside usermod -e 1 bob; check 'expired account' 'expired' "$(go bob bob -n id)"; inside usermod -e '' bob
 inside sh -c 'echo closed today > /run/nologin'; check 'nologin' 'closed today' "$(go bob bob -n id)"; inside rm /run/nologin
 inside usermod -s /usr/sbin/nologin bob; check 'account without a shell' 'not available|cannot start' "$(go bob bob -n id)"; inside usermod -s /bin/bash bob
@@ -94,12 +125,32 @@ sleep 1.5; inside systemctl restart yond; sleep 1; inside systemctl kill -s KILL
 check 'a command survives a restart and a crash' '^same$' "$( (seq 50; echo input) | cmp - "$work/out" && echo same)"
 sleep 1
 check 'nothing is left behind' '^0 0$' "$(echo "$(inside sh -c 'ls -d /run/yon/sessions/*/ 2>/dev/null | wc -l') $(inside pgrep -c 'yond-login|yon-session')")"
+# Make the helper unavailable during a reconnect, as when its socket is full.
+go alice alice -n 'echo ready; sleep 6; echo resumed' >"$work/reconnect" & job=$!
+for _ in $(seq 50); do grep -q '^ready$' "$work/reconnect" && break; sleep .1; done
+grep -q '^ready$' "$work/reconnect" || exit 1
+inside mv /usr/lib/yon/yond-login /usr/lib/yon/away || exit 1
+inside systemctl restart yond || exit 1
+sleep 3
+inside mv /usr/lib/yon/away /usr/lib/yon/yond-login || exit 1
+wait "$job"
+check 'a temporarily unavailable login helper preserves the return key' '^resumed$' "$(cat "$work/reconnect")"
 inside sed -i '$a sessions_per_user = 2' /etc/yon/yond.toml
-for _ in 1 2 3 4 5 6; do go alice alice -n 'sleep 7' >/dev/null & done; sleep 1.5
+for _ in 1 2 3 4 5 6; do go alice alice -n 'sleep 60' >/dev/null & done; sleep 1.5
 check 'six at the same moment get two places' '^2$' "$(inside sh -c 'ls -d /run/yon/sessions/*/ | wc -l')"
 check 'one user cannot take all places' 'already has 2 sessions' "$(go alice alice -n id)"
-inside loginctl terminate-user alice; wait
-check 'an ended systemd session cleans up' '^0$' "$(sleep 1; inside sh -c 'ls -d /run/yon/sessions/*/ 2>/dev/null | wc -l')"
+sessions_gone() {
+  for _ in $(seq 50); do
+    if inside sh -c 'test -z "$(ls -d /run/yon/sessions/*/ 2>/dev/null)" && ! pgrep -x "yond-login|yon-session" >/dev/null'; then
+      echo gone
+      return
+    fi
+    sleep .1
+  done
+}
+inside loginctl terminate-user alice || exit 1
+check 'termination ends active sessions before their commands finish' '^gone$' "$(sessions_gone)"
+wait
 silent=0
 for try in $(seq "${STOPS:-3}"); do # a race between what gets killed first
   go alice alice -n 'sleep 60' >"$work/stop" & job=$!; sleep 1.5; inside systemctl poweroff 2>/dev/null; wait $job
@@ -113,6 +164,29 @@ inside sh -c 'mv ~alice/.ssh/authorized_keys ~alice/.ssh/mine; mkfifo ~alice/.ss
 check 'a pipe instead of keys does not hang' 'none of your keys' "$(go alice alice -n id)"
 inside sed -i '$a alow_users = []' /etc/yon/yond.toml
 check 'a typo in the settings lets nobody in' 'ended the login' "$(go alice alice -n id)"
-check 'removing the package stops it' 'inactive|failed|unknown' "$(inside sh -c '(apt-get -qq remove -y yon || dnf -yq remove yon || pacman -R --noconfirm yon) >/dev/null 2>&1; systemctl is-active yond')"
+inside sed -i '$d' /etc/yon/yond.toml
+inside sh -c 'mv -f ~alice/.ssh/mine ~alice/.ssh/authorized_keys'
+inside chmod 0644 /etc/yon/host_key || exit 1
+if inside systemctl restart yond; then
+  echo '  WRONG server accepted exposed host key'
+  failed=1
+else
+  echo '  ok    server rejected exposed host key'
+fi
+inside chmod 0600 /etc/yon/host_key || exit 1
+inside systemctl restart yond || exit 1
+timeout 20 target/release/yon -i "$work/alice" -l alice "$ip" -n 'echo $$ > /tmp/yon-job; echo running; exec sleep 120' >"$work/removal" & job=$!
+for _ in $(seq 50); do grep -q '^running$' "$work/removal" && break; sleep .1; done
+check 'active command before removal' '^running$' "$(cat "$work/removal")"
+case $kind in
+  deb) inside apt-get -qq remove -y yon || exit 1 ;;
+  rpm) inside dnf -yq remove yon || exit 1 ;;
+  *) inside pacman -R --noconfirm yon || exit 1 ;;
+esac
+check 'removal ends active sessions' '^gone$' "$(sessions_gone)"
+check 'removal ends the running command' '^ended$' "$(inside sh -c 'pid=$(cat /tmp/yon-job) && test ! -d "/proc/$pid" && echo ended')"
+check 'removal stops the server and socket' '^stopped$' "$(inside sh -c 'test ! -e /usr/bin/yond && ! systemctl is-active --quiet yond.service yond-login.socket && echo stopped')"
+kill -INT "$job" 2>/dev/null || :
+wait "$job" || :
 [ $failed = 0 ] || inside journalctl --no-pager -n 60 -o cat
 exit $failed

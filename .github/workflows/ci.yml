@@ -53,6 +53,7 @@ jobs:
       - run: packaging/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "linux-${{ matrix.arch }}", path: target/packages, if-no-files-found: error, retention-days: 14 }
+      - run: sudo apt-get -qq update && sudo apt-get -qq install -y libpam0g-dev
       - name: Try them
         run: |
           mkdir -p target/release && dpkg-deb --fsys-tarfile target/packages/*.deb | tar -xO ./usr/bin/yon > target/release/yon
