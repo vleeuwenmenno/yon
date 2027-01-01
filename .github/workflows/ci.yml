@@ -100,6 +100,10 @@ jobs:
         with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check Android profile exchange and upgrade from the first iPhone preview
+        run: |
+          swiftc -parse-as-library ios/Profiles.swift tests/mobile_profiles.swift -o "$RUNNER_TEMP/profiles"
+          "$RUNNER_TEMP/profiles" > /dev/null
       - run: ios/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ios-unsigned, path: "target/packages/*.ipa", if-no-files-found: error, retention-days: 14 }
