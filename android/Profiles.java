@@ -10,6 +10,19 @@ final class Profiles {
     static final String DEVICE = "device_key";
     static final class Entry {
         final String name, host, user, port, key;
+        boolean archived;
+        final List<Tunnel> tunnels = new ArrayList<>();
+        void putTunnel(Tunnel old, Tunnel tunnel) {
+            if (old == null && tunnels.size() >= Tunnel.LIMIT)
+                throw new IllegalArgumentException("Up to 16 tunnels per profile");
+            for (Tunnel t : tunnels)
+                if (t != old && t.rule().equals(tunnel.rule()))
+                    throw new IllegalArgumentException("This tunnel is already saved");
+            if (old == null)
+                tunnels.add(tunnel);
+            else
+                tunnels.set(tunnels.indexOf(old), tunnel);
+        }
         Entry(String name, String host, String user, String port, String key) {
             if (!host.matches("[a-zA-Z0-9:][a-zA-Z0-9.:%_-]{0,252}"))
                 throw new IllegalArgumentException("Enter a host without a port");
@@ -48,8 +61,15 @@ final class Profiles {
             String name = o.getString("name").trim();
             if (name.isEmpty())
                 throw new JSONException("Missing name");
-            result.add(new Entry(name, o.getString("host"), o.getString("user"), o.getString("port"),
-                local ? o.getString("key") : ""));
+            Entry e = new Entry(name, o.getString("host"), o.getString("user"), o.getString("port"),
+                local ? o.getString("key") : "");
+            e.archived = o.optBoolean("archived", false);
+            if (o.has("tunnels")) {
+                JSONArray tunnels = o.getJSONArray("tunnels");
+                for (int j = 0; j < tunnels.length(); j++)
+                    e.putTunnel(null, new Tunnel(tunnels.getJSONObject(j)));
+            }
+            result.add(e);
         }
         return result;
     }
@@ -62,6 +82,13 @@ final class Profiles {
                                    .put("host", e.host)
                                    .put("user", e.user)
                                    .put("port", e.port);
+                if (!e.tunnels.isEmpty()) {
+                    JSONArray tunnels = new JSONArray();
+                    for (Tunnel t : e.tunnels) tunnels.put(t.json());
+                    o.put("tunnels", tunnels);
+                }
+                if (e.archived)
+                    o.put("archived", true);
                 if (local)
                     o.put("key", e.key);
                 a.put(o);
@@ -70,6 +97,22 @@ final class Profiles {
             throw new IllegalStateException(e);
         }
         return a.toString();
+    }
+    Entry duplicate(Entry source) {
+        Set<String> names = new HashSet<>();
+        for (Entry e : entries) names.add(e.name);
+        for (int n = 1;; n++) {
+            String suffix = n == 1 ? " (copy)" : " (copy " + n + ")";
+            int end = Math.min(source.name.length(), 80 - suffix.length());
+            if (Character.isHighSurrogate(source.name.charAt(end - 1)))
+                end--;
+            String name = source.name.substring(0, end) + suffix;
+            if (!names.contains(name)) {
+                Entry copy = new Entry(name, source.host, source.user, source.port, source.key);
+                copy.tunnels.addAll(source.tunnels);
+                return copy;
+            }
+        }
     }
     void save() {
         prefs.edit().putString("profiles", json(true)).apply();

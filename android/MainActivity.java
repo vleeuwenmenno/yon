@@ -140,7 +140,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
 
     static final int IMPORT = 1;
     private static final int EXPORT = 2, KEY = 3;
-    private void message(String text) {
+    void message(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
     /** Update the visible list after a change. A form keeps what was typed. */
@@ -213,13 +213,15 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 return;
             }
             profiles.entries.add(e);
-        } else
+        } else {
+            e.tunnels.addAll(old.tunnels);
             profiles.entries.set(profiles.entries.indexOf(old), e);
+        }
         profiles.save();
         select(null);
         message("Saved " + e.name);
     }
-    private void deleteProfile(Entry e) {
+    void deleteProfile(Entry e) {
         confirm(this, "Delete " + e.name + "?", "Keys and running tabs are kept.", "Delete", true, () -> {
             profiles.entries.remove(e);
             profiles.save();
@@ -287,7 +289,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                         return;
                     }
                     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                    transfer(in, bytes, 256 * 1024);
+                    transfer(in, bytes, 2 * 1024 * 1024);
                     List<Entry> items = Profiles.parse(bytes.toString("UTF-8"), false);
                     runOnUiThread(() -> confirmImport(items));
                 }
@@ -357,12 +359,14 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         for (Entry e : items)
             text.append("\n")
                 .append(e.name)
+                .append(e.archived ? " (archived)" : "")
                 .append(" · ")
                 .append(e.user)
                 .append("@")
                 .append(e.host)
                 .append(" · ")
-                .append(e.port);
+                .append(e.port)
+                .append(e.tunnels.isEmpty() ? "" : " · " + e.tunnels.size() + " tunnels");
         confirm(this, items.size() == 1 ? "Add 1 profile?" : "Add " + items.size() + " profiles?",
             text.toString(), "Add", false, () -> {
                 profiles.entries.addAll(items);
@@ -507,6 +511,14 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         if (active != null && active.process.isRunning())
             askTunnel(active.entry);
     }
+    void startSaved(Entry entry, Tunnel tunnel) {
+        if (!available(entry.key)) {
+            message("Choose and save a key in this profile first");
+            visit(new Screens.Editor(this, entry, true));
+            return;
+        }
+        open(entry, tunnel);
+    }
     void askTunnel(Entry entry) {
         if (!available(entry.key)) {
             message("Choose a key first");
@@ -527,17 +539,19 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         open(e, null);
     }
     private void open(Entry e, Tunnel tunnel) {
+        if (tunnel != null)
+            for (Tab t : tabs)
+                if (t.tunnel != null && t.tunnel.local == tunnel.local && t.process.isRunning()) {
+                    if (t.entry == e && t.tunnel.rule().equals(tunnel.rule()))
+                        select(t);
+                    else
+                        message("Phone port " + tunnel.local + " is in use by " + t.title);
+                    return;
+                }
         if (tabs.size() >= 8) {
             message("Close a tab first (8 maximum)");
             return;
         }
-        if (tunnel != null)
-            for (Tab t : tabs)
-                if (t.tunnel != null && t.tunnel.local == tunnel.local && t.process.isRunning()) {
-                    message("Phone port " + tunnel.local + " already has a tunnel");
-                    select(t);
-                    return;
-                }
         Tab tab = new Tab(e, tunnel);
         LinearLayout page = tab.page;
         content.addView(page, -1, -1);

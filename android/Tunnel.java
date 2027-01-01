@@ -6,13 +6,18 @@ import android.net.Uri;
 import android.text.InputType;
 import android.widget.*;
 import java.util.function.Consumer;
+import org.json.*;
 
 /** A single TCP forward. The bind address is never taken from the form. */
 final class Tunnel {
     final int local, remote;
-    final String host;
+    final String host, name;
+    static final int LIMIT = 16;
 
-    Tunnel(String phone, String host, String server) {
+    Tunnel(String name, String phone, String host, String server) {
+        if (name.length() > 48 || name.matches("(?s).*[\\p{Cc}\\p{Cf}].*"))
+            throw new IllegalArgumentException("Use a name up to 48 characters");
+        this.name = name;
         remote = port(server);
         local = phone.isEmpty() ? remote : port(phone);
         if (!host.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}"))
@@ -26,6 +31,18 @@ final class Tunnel {
         return Integer.parseInt(value);
     }
 
+    Tunnel(JSONObject o) throws JSONException {
+        this(o.optString("name", ""), o.getString("phone"), o.getString("host"), o.getString("server"));
+    }
+    JSONObject json() throws JSONException {
+        return new JSONObject().put("name", name).put("phone", local).put("host", host).put("server", remote);
+    }
+    String title() {
+        return name.isEmpty() ? "Port " + local : name;
+    }
+    String route() {
+        return "Phone " + local + " → " + host + ":" + remote;
+    }
     String rule() {
         return "127.0.0.1:" + local + ":" + host + ":" + remote;
     }
@@ -57,6 +74,11 @@ final class Tunnel {
     }
 
     static void ask(Activity app, Profiles.Entry entry, Consumer<Tunnel> start) {
+        editor(app, entry, null, null, start);
+    }
+
+    static void editor(
+        Activity app, Profiles.Entry entry, Tunnel old, Consumer<Tunnel> save, Consumer<Tunnel> start) {
         ScrollView scroll = new ScrollView(app);
         LinearLayout body = new LinearLayout(app);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -66,27 +88,44 @@ final class Tunnel {
         EditText remote = field(body, "Server port", "5173", true);
         EditText phone = field(body, "Phone port", "Same as server", true);
         EditText host = field(body, "Destination from server", "127.0.0.1", false);
+        EditText name = save == null ? null : field(body, "Name (optional)", "Development server", false);
+        if (old != null) {
+            remote.setText(String.valueOf(old.remote));
+            if (old.local != old.remote)
+                phone.setText(String.valueOf(old.local));
+            host.setText(old.host);
+            name.setText(old.name);
+        }
         TextView note = new TextView(app);
         note.setText(
             "Only apps on this phone can reach the forwarded port. Close the tunnel tab to stop sharing.");
         body.addView(note);
         AlertDialog dialog = new AlertDialog.Builder(app)
-                                 .setTitle("Tunnel via " + entry.host)
+                                 .setTitle(save == null ? "Tunnel via " + entry.host
+                                                        : (old == null ? "Add tunnel" : "Edit tunnel"))
                                  .setView(scroll)
                                  .setNegativeButton("Cancel", null)
-                                 .setPositiveButton("Start tunnel", null)
+                                 .setPositiveButton(save == null ? "Start tunnel" : "Save", null)
+                                 .setNeutralButton(save == null ? null : "Save & start", null)
                                  .create();
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        android.view.View.OnClickListener submit = v -> {
             String destination = host.getText().toString().trim();
             try {
-                Tunnel tunnel = new Tunnel(phone.getText().toString().trim(),
-                    destination.isEmpty() ? "127.0.0.1" : destination, remote.getText().toString().trim());
-                start.accept(tunnel);
+                Tunnel tunnel = new Tunnel(name == null ? "" : name.getText().toString().trim(),
+                    phone.getText().toString().trim(), destination.isEmpty() ? "127.0.0.1" : destination,
+                    remote.getText().toString().trim());
+                if (save != null)
+                    save.accept(tunnel);
+                if (save == null || v == dialog.getButton(AlertDialog.BUTTON_NEUTRAL))
+                    start.accept(tunnel);
                 dialog.dismiss();
             } catch (IllegalArgumentException ex) {
                 Toast.makeText(app, ex.getMessage(), Toast.LENGTH_LONG).show();
             }
-        });
+        };
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(submit);
+        if (save != null)
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(submit);
     }
 }

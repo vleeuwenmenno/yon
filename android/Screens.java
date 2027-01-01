@@ -41,6 +41,8 @@ final class Screens {
     /** Saved connections. Tap to connect. */
     static final class Home extends Page {
         private final MainActivity app;
+        private boolean expanded;
+        private final Set<Entry> showing = new HashSet<>();
         Home(MainActivity app) {
             super(app, null);
             this.app = app;
@@ -55,28 +57,78 @@ final class Screens {
             }
             TextView title = strong(body, "Profiles", 26);
             title.setPadding(dp(title, 4), dp(title, 8), 0, 0);
-            if (!app.profiles.entries.isEmpty())
-                text(body, "Tap to connect", 14, MUTED).setPadding(dp(title, 4), dp(title, 2), 0, 0);
+            int archived = 0;
+            for (Entry e : app.profiles.entries)
+                if (e.archived)
+                    archived++;
+            if (app.profiles.entries.size() > archived)
+                text(body, "Tap to connect · Hold for options", 14, MUTED)
+                    .setPadding(dp(title, 4), dp(title, 2), 0, 0);
             else
                 text(body, "Save a connection to keep it here", 14, MUTED)
                     .setPadding(dp(title, 4), dp(title, 2), 0, 0);
             gap(body, 6);
-            for (Entry e : app.profiles.entries) connection(e, true);
+            for (Entry e : app.profiles.entries)
+                if (!e.archived)
+                    connection(e, true);
             gap(body, 12);
             button(body, "New connection", false, () -> app.visit(new Editor(app, null, false)));
             if (last != null) {
                 heading(body, "Last connection");
                 connection(last, false);
             }
+            if (archived > 0) {
+                gap(body, 14);
+                TextView toggle = button(
+                    body, (expanded ? "Hide archive" : "Archive") + " (" + archived + ")", false, () -> {
+                        expanded = !expanded;
+                        refresh();
+                    });
+                toggle.setSelected(expanded);
+                if (expanded)
+                    for (Entry e : app.profiles.entries)
+                        if (e.archived)
+                            connection(e, true);
+            } else
+                expanded = false;
+        }
+        private void options(Entry e) {
+            String[] options = e.archived ? new String[] {"Restore", "Duplicate", "Delete"}
+                                          : new String[] {"Edit", "Duplicate", "Archive", "Delete"};
+            new AlertDialog.Builder(app)
+                .setTitle(e.name)
+                .setItems(options,
+                    (dialog, index) -> {
+                        switch (options[index]) {
+                            case "Edit":
+                                app.visit(new Editor(app, e, true));
+                                break;
+                            case "Duplicate":
+                                app.save(null, app.profiles.duplicate(e));
+                                break;
+                            case "Archive":
+                            case "Restore":
+                                e.archived = !e.archived;
+                                app.profiles.save();
+                                refresh();
+                                app.message(e.archived ? "Profile archived" : "Profile restored");
+                                break;
+                            case "Delete":
+                                app.deleteProfile(e);
+                                break;
+                        }
+                    })
+                .show();
         }
         private void connection(Entry e, boolean saved) {
             gap(body, 10);
-            LinearLayout card = row(body);
+            LinearLayout group = saved && !e.archived ? card(body) : body;
+            LinearLayout card = row(group);
             card.setMinimumHeight(dp(this, 76));
             card.setPadding(dp(this, 14), dp(this, 10), dp(this, 4), dp(this, 10));
             panel(card, CARD, 18, 0);
-            TextView mark = text(card, e.title().substring(0, e.title().offsetByCodePoints(0, 1)).toUpperCase(),
-                18, ACCENT);
+            TextView mark = text(
+                card, e.title().substring(0, e.title().offsetByCodePoints(0, 1)).toUpperCase(), 18, ACCENT);
             mark.setTypeface(MEDIUM);
             mark.setGravity(Gravity.CENTER);
             mark.setBackground(shape(mark, TINT, 13, 0));
@@ -94,23 +146,96 @@ final class Screens {
             boolean locked = !DEVICE.equals(e.key) && !app.available(e.key);
             if (open > 0 || locked) {
                 TextView state = text(words,
-                    locked ? "Choose a key first" : open == 1 ? "● 1 open session" : "● " + open + " open sessions",
+                    locked          ? "Choose a key first"
+                        : open == 1 ? "● 1 open session"
+                                    : "● " + open + " open sessions",
                     12, locked ? WARN : LIVE);
                 state.setPadding(0, dp(this, 3), 0, 0);
             }
             card.setContentDescription("Connect to " + e.title() + ", " + where(e)
-                + (locked     ? ", choose a key first"
+                + (locked          ? ", choose a key first"
                         : open > 0 ? ", " + open + " open"
                                    : ""));
             card.setFocusable(true);
+            if (e.archived) {
+                card.setContentDescription("Archived profile " + e.name + ", show options");
+                card.setOnClickListener(v -> options(e));
+                card.setOnLongClickListener(v -> {
+                    options(e);
+                    return true;
+                });
+                icon(card, R.drawable.ic_chevron, "Options for " + e.name, () -> options(e));
+                return;
+            }
             card.setOnClickListener(v -> app.connect(e, saved));
             Runnable edit = () -> app.visit(new Editor(app, e, saved));
             card.setOnLongClickListener(v -> {
-                edit.run();
+                if (saved)
+                    options(e);
+                else
+                    edit.run();
                 return true;
             });
             icon(card, R.drawable.ic_edit, (saved ? "Edit " : "Change or save ") + e.title(), edit)
                 .setImageTintList(ColorStateList.valueOf(MUTED));
+            if (saved)
+                tunnels(group, e);
+        }
+
+        private void tunnels(LinearLayout group, Entry e) {
+            boolean visible = showing.contains(e);
+            View divider = new View(app);
+            divider.setBackgroundColor(LINE);
+            group.addView(divider, -1, dp(this, 1));
+            LinearLayout toggle = row(group);
+            panel(toggle, 0, 14, 0);
+            toggle.setMinimumHeight(dp(this, 48));
+            toggle.setPadding(dp(this, 16), 0, dp(this, 16), 0);
+            fill(text(toggle, "Tunnels  ·  " + e.tunnels.size(), 14, ACCENT));
+            image(toggle, R.drawable.ic_chevron, ACCENT, 20).setRotation(visible ? 90 : 0);
+            toggle.setContentDescription((visible ? "Collapse" : "Expand") + " tunnels for " + e.name);
+            toggle.setFocusable(true);
+            toggle.setOnClickListener(v -> {
+                if (visible)
+                    showing.remove(e);
+                else
+                    showing.add(e);
+                refresh();
+            });
+            if (!visible)
+                return;
+            for (Tunnel t : e.tunnels) {
+                LinearLayout line = row(group);
+                LinearLayout start = fill(column(app));
+                line.addView(start);
+                start.setPadding(dp(this, 16), dp(this, 10), 0, dp(this, 10));
+                oneLine(strong(start, t.title(), 15), TextUtils.TruncateAt.END);
+                text(start, t.route(), 13, MUTED);
+                panel(start, 0, 14, 0);
+                start.setFocusable(true);
+                start.setContentDescription("Start " + t.title() + ", " + t.route());
+                start.setOnClickListener(v -> app.startSaved(e, t));
+                icon(line, R.drawable.ic_edit, "Edit " + t.title(), () -> editTunnel(e, t));
+                icon(line, R.drawable.ic_delete, "Delete " + t.title(),
+                    ()
+                        -> confirm(app, "Delete " + t.title() + "?", "Running tunnels stay open.", "Delete",
+                            true,
+                            () -> {
+                                e.tunnels.remove(t);
+                                app.profiles.save();
+                                refresh();
+                            }))
+                    .setImageTintList(ColorStateList.valueOf(MUTED));
+            }
+            item(group, R.drawable.ic_add, "Add tunnel", null, () -> editTunnel(e, null));
+        }
+
+        private void editTunnel(Entry e, Tunnel old) {
+            Tunnel.editor(app, e, old, tunnel -> {
+                e.putTunnel(old, tunnel);
+                app.profiles.save();
+                refresh();
+            }, tunnel -> app.startSaved(e, tunnel));
         }
         private void welcome() {
             gap(body, 36);
@@ -120,8 +245,8 @@ final class Screens {
             gap(body, 22);
             strong(body, "Connect to your first server", 26);
             gap(body, 8);
-            text(body, "Add this phone's public key to ~/.ssh/authorized_keys on the server. Then connect.", 15,
-                MUTED);
+            text(body, "Add this phone's public key to ~/.ssh/authorized_keys on the server. Then connect.",
+                15, MUTED);
             gap(body, 20);
             LinearLayout card = card(body);
             card.setPadding(dp(this, 16), dp(this, 16), dp(this, 16), dp(this, 16));
@@ -277,10 +402,7 @@ final class Screens {
                 e = new Entry(value(name), value(host), value(user), value(port), selected);
             } catch (IllegalArgumentException ex) {
                 String text = ex.getMessage();
-                fail(text.startsWith("Port")           ? port
-                        : text.startsWith("Enter a host") ? host
-                                                          : user,
-                    text);
+                fail(text.startsWith("Port") ? port : text.startsWith("Enter a host") ? host : user, text);
                 return;
             }
             if (save && e.name.isEmpty()) {
@@ -330,7 +452,9 @@ final class Screens {
                 for (Entry e : app.profiles.entries)
                     if (id.equals(e.key))
                         uses++;
-                String detail = uses == 0 ? "Not used by a profile" : uses == 1 ? "1 profile" : uses + " profiles";
+                String detail = uses == 0 ? "Not used by a profile"
+                    : uses == 1           ? "1 profile"
+                                          : uses + " profiles";
                 LinearLayout line = item(keys, R.drawable.ic_key, app.keyName(id), detail, null);
                 TextView title = (TextView) ((LinearLayout) line.getChildAt(2)).getChildAt(0);
                 oneLine(title, TextUtils.TruncateAt.END);

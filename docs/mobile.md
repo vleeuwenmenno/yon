@@ -27,11 +27,17 @@ The top bar holds the open sessions. A green dot marks a running session and the
 
 ### Profiles and keys
 
-Tap a profile to connect. Each tap opens another session. Tap its pencil, or hold the profile, to edit or delete it. Deleting a profile leaves keys and open tabs alone. In **New connection**, the profile name is only needed to save. The last connection made from the form stays below the profiles until a profile covers it.
+Tap a profile to connect. Each tap opens another session. Tap its pencil to edit. Hold a saved profile for **Edit**, **Duplicate**, **Archive** or **Delete**. Duplicates share the same key and get a new name. Expand **Archive** below the list and tap a profile to restore, duplicate or delete it. Deletion asks for confirmation. Deleting a profile leaves keys and open tabs alone. In **New connection**, the profile name is only needed to save. The last connection made from the form stays below the profiles until a profile covers it.
 
-**Export** saves all profile names, hosts, usernames and ports to a plain JSON file. Treat it as private. **Import** adds profiles after review, including duplicates. Check each destination. An imported profile asks for a key before its first connection. Save to remember that choice. Neither private keys nor trusted host fingerprints travel with profiles.
+**Export** saves all profile names, hosts, usernames, ports, saved tunnels and archive status to a plain JSON file. Treat it as private. **Import** adds profiles after review, including duplicates. Check each destination. An imported profile asks for a key before its first connection. Save to remember that choice. Neither private keys nor trusted host fingerprints travel with profiles.
 
 **Import key** accepts OpenSSH Ed25519 private key files. Start it from the settings or from **Sign in with** in the form, where you also switch keys. Remove an imported copy in the settings. An encrypted file keeps its passphrase protection. The client asks for the passphrase when needed. The original file stays where you selected it. Importing makes a local copy independent of the password manager. The [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/) lists desktop platforms only.
+
+### Saved tunnels
+
+Expand **Tunnels** on a profile and tap **Add tunnel**. Enter the server port and optionally a name, phone port and destination. Choose **Save** or **Save & start**. Tap a saved row to open its tunnel tab. The pencil edits the saved settings and the bin removes them. Changes apply to the next start. Close the tab to stop a running tunnel.
+
+Each profile can store up to 16 tunnels. Duplicating a profile copies its tunnels. Imported tunnels stay closed until you choose a key and start one.
 
 ### Preview a development server on Android
 
@@ -62,7 +68,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview5-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview7-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
