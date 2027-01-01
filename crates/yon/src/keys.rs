@@ -155,6 +155,11 @@ impl Keys {
             problems.push(format!("keys in the SSH agent that the settings leave out: {count}"));
         }
         keys.retain(|key| {
+            // RUSTSEC-2026-0387. P-256 signatures must come from an external agent.
+            if matches!(key.public.algorithm(), Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 }) && !matches!(key.source, Source::Agent(_)) {
+                problems.push(format!("{}: use an SSH agent for P-256 keys, or an Ed25519 key", key.fingerprint()));
+                return false;
+            }
             // `sk-ecdsa` keys wait for a fix in the ssh-key library, which writes their signatures
             // down wrongly.
             let supported = matches!(key.public.algorithm(), Algorithm::Ed25519 | Algorithm::SkEd25519 | Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 });
@@ -300,6 +305,22 @@ mod tests {
             agent: None,
             forward_agent: false,
         }
+    }
+
+    #[test]
+    fn p256_files_are_never_offered_for_signing() {
+        let dir = std::env::temp_dir().join(format!("yon-p256-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let algorithm = Algorithm::Ecdsa { curve: EcdsaCurve::NistP256 };
+        let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, algorithm).unwrap();
+        let locked = key.encrypt(&mut ssh_key::rand_core::OsRng, "secret").unwrap();
+        for key in [key, locked] {
+            std::fs::write(dir.join("key"), key.to_openssh(ssh_key::LineEnding::LF).unwrap().as_bytes()).unwrap();
+            let mut keys = Keys::find(&target(&dir, &["key"]), None);
+            assert!(keys.next_batch().is_empty());
+            assert!(keys.problems.iter().any(|message| message.contains("SSH agent for P-256")));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
