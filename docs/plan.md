@@ -21,7 +21,7 @@ Each step ends in something that runs and is tested. The demo stays in `poc/` as
 **1. Screen core.** Done, in [crates/screen](../crates/screen): 13 million fuzzing runs in an hour without a crash.
 Done when: every recording replays to the same screen on both sides with random loss, and fuzzing for an hour finds no crash.
 
-**2. A usable session, without root.** Done, in [yon](../crates/yon), [yond](../crates/yond), [wire](../crates/wire) and [session](../crates/session): [results](research.md#the-real-thing). Left: a phone hotspot.
+**2. A usable session, without root.** Done, in [yon](../crates/yon), [yond](../crates/yond), [wire](../crates/wire) and [session](../crates/session): [results](research.md#the-real-thing). A Linux laptop connected to the Windows service over NetBird kept its session when moving from Wi-Fi to a 5G hotspot (about 10 s to reconnect) and back to Wi-Fi (within 2 s).
 `yond --user` serves only the account that starts it. Includes the host key question, existing SSH keys and agent, `~/.ssh/config` names, reconnecting, scrollback and prediction.
 Done when: it replaces the demo, the first screen from Japan arrives in 0.8 s, and no keystroke is lost or repeated on the satellite profile.
 
@@ -56,9 +56,3 @@ Tests that must fail to get in, from step 3 on:
 - a network process that is fully controlled by the attacker, asking the login process for a session
 - another local user reaching a session's socket
 - thousands of connections that never log in, while a real user connects
-
-## Still to find out
-
-| Question | When |
-|---|---|
-| Moving between two networks works in simulation. Does it on a real phone? | First trip outside |

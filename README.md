@@ -10,6 +10,14 @@ SSH forwards every byte a program prints. A full-screen program that repaints 60
 
 yon keeps a copy of the screen on both ends and sends only the difference. If the link is slow, it skips straight to the newest screen instead of working through a backlog.
 
+## How it compares with SSH
+
+On a Europe–Japan VPN link with a 266 ms round trip and a hardware security key, yon showed the [first shell screen](docs/research.md#the-real-thing) in **0.68–0.70 s** across three tries. SSH took **3.4 s**. Running [`true` over a new connection](docs/research.md#single-commands) took **0.71 s** with yon and **3.1 s** with SSH.
+
+On a simulated 266 ms link, predicted letters appeared locally in **0 ms at the 95th percentile** in our typing test. Results still have to travel back. Tab completion took 275 ms and Enter to output took 278 ms.
+
+One [package update and install](docs/research.md#fewer-bytes) used **60 KB** with yon, **253 KB** with SSH and **262 KB** with `ssh -C`. Savings depend on the program. Light output already costs little over SSH, and SSH sends extra packets to obscure typing rhythm. Yon does not.
+
 ## Goals
 
 - Usable on one bar of mobile signal, and on links as slow and distant as an old satellite connection.

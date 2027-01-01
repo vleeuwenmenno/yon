@@ -196,7 +196,7 @@ Satellite profile, with 600 ms, 5% loss, 64 kbit/s and a 30 s outage: 400 keys t
 - **A mistake worth remembering.** At first, endless output kept the server so busy that Ctrl-C never arrived. The session has to give way on purpose after every read.
 - **Padding is cheap.** Rounding screen updates up to 32 bytes adds 6–22% to the updates and about 3% to all traffic while typing. To 64 bytes it is 26–35%, to 128 bytes 71–103%. The median update is 30 to 42 bytes.
 
-Limits: one server, one evening, no real mobile network yet.
+These simulations used one server over one evening. In a later field test, a Linux laptop running yon over NetBird kept its Windows PowerShell session through a change from Wi-Fi to a 5G hotspot (about 10 s to reconnect) and back to Wi-Fi (within 2 s). These are two observations, not typical reconnect times.
 
 ## The system service
 
