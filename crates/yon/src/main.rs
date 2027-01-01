@@ -82,7 +82,35 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The Android app enrolls its own key. Only the public half leaves the app.
+#[cfg(target_os = "android")]
+fn device_key() -> Result<()> {
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+    use std::io::Write;
+    let path = system::home().join("device_key");
+    let key = if path.try_exists()? {
+        PrivateKey::read_openssh_file(&path)?
+    } else {
+        let mut seed = [0; 32];
+        aws_lc_rs::rand::fill(&mut seed).expect("the system has random numbers");
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "yon-android")?;
+        let temp = path.with_extension("tmp");
+        let mut file = system::private_file().write(true).create(true).truncate(true).open(&temp)?;
+        file.write_all(key.to_openssh(LineEnding::LF)?.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(temp, path)?;
+        key
+    };
+    println!("{}", key.public_key().to_openssh()?);
+    Ok(())
+}
+
 fn run() -> Result<i32> {
+    #[cfg(target_os = "android")]
+    if std::env::args().nth(1).as_deref() == Some("--device-key") {
+        device_key()?;
+        return Ok(0);
+    }
     match task()? {
         Task::Print(text) => println!("{text}"),
         Task::Stat(format) => stats::show(format)?,
