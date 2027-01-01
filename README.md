@@ -92,7 +92,16 @@ yond --install --listen 10.0.0.7
 
 This makes a service that starts with Windows, for all accounts that have signed in there before, and opens UDP port 444 for that address only. Keys go where Windows' own SSH server has them, `.ssh\authorized_keys` in the user's folder, one per line. Sessions get PowerShell.
 
-If you are an administrator, those keys give you ordinary rights, as in a window that you open normally. For all rights, run `yond --allow-administrator "ssh-ed25519 AAAA…"` as administrator. This is not possible from your own folder, because then any program you run could add a key and make itself administrator.
+**Administrator access on Windows.** Keys in your own file give ordinary rights even if you are an administrator. A remote shell cannot display a desktop UAC prompt. For an elevated session, use a separate key. On the Windows machine, open PowerShell as administrator and run `yond --allow-administrator "ssh-ed25519 AAAA…"` with that key's full public line.
+
+This grants full access to **any local administrator account allowed by the server**. Keep the key out of your everyday SSH agent. If the client offers both keys together, the administrator key wins. Select exactly one key on the client for each login.
+
+```sh
+yon -i ~/.ssh/id_ed25519 user@host
+yon -i ~/.ssh/yon_admin user@host
+```
+
+To stop new administrator logins with that key, remove its line from `C:\ProgramData\yon\administrators_authorized_keys` as administrator. Existing sessions keep their rights. Programs that need a desktop may still require a local login.
 
 `yond --install` again updates it, and `yond --uninstall` removes it. Updates reject a different `--listen` address. To change it, edit the settings and run `yond --install` again. Settings are in `C:\ProgramData\yon\yond.toml`, and logs in `log` next to it.
 
