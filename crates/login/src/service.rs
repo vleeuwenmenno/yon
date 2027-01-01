@@ -211,7 +211,7 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
         }
     }
     own(&programs)?;
-    let service = |name: &str, shown: &str, account: Option<&str>, arguments: &[&str], needs: &[&str]| -> Result<()> {
+    let service = |name: &str, shown: &str, description: &str, account: Option<&str>, arguments: &[&str], needs: &[&str]| -> Result<()> {
         let info = ServiceInfo {
             name: name.into(),
             display_name: shown.into(),
@@ -225,14 +225,25 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
             account_password: None,
         };
         let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::START;
-        match manager.open_service(name, access) {
-            Ok(service) => service.change_config(&info)?,
-            Err(_) => drop(manager.create_service(&info, access).with_context(|| format!("cannot make the service {name}"))?),
-        }
+        let service = match manager.open_service(name, access) {
+            Ok(service) => {
+                service.change_config(&info)?;
+                service
+            }
+            Err(_) => manager.create_service(&info, access).with_context(|| format!("cannot make the service {name}"))?,
+        };
+        service.set_description(description)?;
         tool("sc.exe", &["failure", name, "reset=", "60", "actions=", "restart/1000/restart/5000/restart/10000"])
     };
-    service(LOGIN, "yon login", None, &["--service"], &[])?;
-    service(NETWORK, "yon server", Some(NETWORK_ACCOUNT), &["--service"], &[LOGIN])?;
+    service(LOGIN, "yon login", "Checks SSH keys and starts yon terminal sessions under the requested Windows account.", None, &["--service"], &[])?;
+    service(
+        NETWORK,
+        "yon server",
+        "Accepts encrypted remote terminal connections and reconnects yon clients to running sessions.",
+        Some(NETWORK_ACCOUNT),
+        &["--service"],
+        &[LOGIN],
+    )?;
 
     // First nobody but the system and the administrators, and then what the network service needs.
     std::fs::create_dir_all(&dir)?;

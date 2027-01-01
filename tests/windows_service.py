@@ -108,6 +108,15 @@ for name in ["yond", "yond-login"]:
     check(f"{name} runs", "RUNNING" in tool("sc.exe", "query", name).stdout, tool("sc.exe", "query", name).stdout)
 
 
+def check_descriptions():
+    for name, phrase in [("yond", "remote terminal"), ("yond-login", "SSH keys")]:
+        result = tool("sc.exe", "qdescription", name)
+        check(f"{name} has a description", result.returncode == 0 and phrase in result.stdout, str(result))
+
+
+check_descriptions()
+
+
 def logs():
     for name in ["yond.log", "login.log"]:
         path = os.path.join(data, "log", name)
@@ -249,7 +258,11 @@ time.sleep(1)
 tool("sc.exe", "start", "yond-login")
 time.sleep(1)
 check("and a restart of the login service", said(ALICE, "whoami").endswith("\\" + ALICE) and w.process.isalive())
+for name in ["yond", "yond-login"]:
+    changed = tool("sc.exe", "description", name, "old")
+    check(f"set old description for {name}", changed.returncode == 0, str(changed))
 done = tool(yond, "--install")
+check_descriptions()
 print(tool("sc.exe", "query", "yond").stdout)
 check("updating while a session runs", done.returncode == 0, str(done))
 w.type("echo after-update\r")
