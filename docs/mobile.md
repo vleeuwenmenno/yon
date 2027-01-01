@@ -12,17 +12,26 @@ Open a CI run in GitHub Actions and download the artifact from its summary. The 
 The [Android app](../android/) runs the actual Rust client inside a private pseudoterminal. The terminal view and emulator come from [Termux](https://github.com/termux/termux-app/tree/e61a5bec9cb0a4b69476c35d08381a3ab94c6c4d). The APK contains the client, the terminal and their licenses. No separate Termux installation or desktop relay is needed. This is a local preview for 0.5.0 servers.
 
 1. Connect the phone to the server's VPN. Install the ARM64 APK on Android 8 or later.
-2. Open yon and tap **Copy public key**. Append that one line to the intended account's `~/.ssh/authorized_keys` on the server. Keep the existing lines.
-3. Enter the VPN address or DNS name, user and port (444 by default). Tap **Connect**. Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the Linux server before answering yes. A changed key stops login.
-4. Tap the terminal to type. Pinch to resize text. Tap **−** to return to profiles or **+** for a blank form. Tap a tab to resume it. Use **×** and confirm to disconnect. Up to eight tabs can stay open while the app runs.
+2. Open yon and tap **Copy public key**. Later it is in the settings. Append that one line to the intended account's `~/.ssh/authorized_keys` on the server. Keep the existing lines.
+3. Tap **New connection**. Enter the VPN address or DNS name, user and port (444 by default). Tap **Connect**. Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the Linux server before answering yes. A changed key stops login.
+4. Tap the terminal to type. Pinch to resize text.
+
+### Tabs and screens
+
+The top bar holds the open sessions. A green dot marks a running session and the filled tab is the one in front. Swipe the tabs sideways when they do not fit. Up to eight can stay open while the app runs.
+
+- The house minimizes the session and shows the profiles. The session keeps running. Tap its tab to resume.
+- **×** closes a tab. It asks first when the session is still running, because that disconnects it. An ended session closes at once.
+- **+** opens the form for a new connection.
+- The gear opens the settings for appearance, keys, and importing and exporting profiles. Back returns to the session you came from.
 
 ### Profiles and keys
 
-Enter a name and connection details, select a key and tap **Save**. Tap a saved row to edit it or its right arrow to connect. **New** clears the form. Deleting a profile leaves keys and open tabs alone.
+Tap a profile to connect. Each tap opens another session. Tap its pencil, or hold the profile, to edit or delete it. Deleting a profile leaves keys and open tabs alone. In **New connection**, the profile name is only needed to save. The last connection made from the form stays below the profiles until a profile covers it.
 
-**Export** saves all profile names, hosts, usernames and ports to a plain JSON file. Treat it as private. **Import** adds profiles after review, including duplicates. Check each destination and choose a key before connecting. Save to remember that choice. Neither private keys nor trusted host fingerprints travel with profiles.
+**Export** saves all profile names, hosts, usernames and ports to a plain JSON file. Treat it as private. **Import** adds profiles after review, including duplicates. Check each destination. An imported profile asks for a key before its first connection. Save to remember that choice. Neither private keys nor trusted host fingerprints travel with profiles.
 
-**Import key** accepts OpenSSH Ed25519 private key files. Use the key selector to switch keys or remove an imported copy. An encrypted file keeps its passphrase protection. The client asks for the passphrase when needed. The original file stays where you selected it. Importing makes a local copy independent of the password manager. The [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/) lists desktop platforms only.
+**Import key** accepts OpenSSH Ed25519 private key files. Start it from the settings or from **Sign in with** in the form, where you also switch keys. Remove an imported copy in the settings. An encrypted file keeps its passphrase protection. The client asks for the passphrase when needed. The original file stays where you selected it. Importing makes a local copy independent of the password manager. The [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/) lists desktop platforms only.
 
 ### Terminal controls
 
@@ -33,9 +42,9 @@ Tap the grid at the end of the shortcut strip to open the tools. Tap the keyboar
 - **Keypad** has navigation, function keys and symbols. Customize changes the shortcut strip. Ctrl and Alt modify the next key. Password masks entry on the phone only. Check that the remote program expects hidden input before sending it.
 - **Snippets** saves single lines locally in plain text. Tap to insert without pressing Enter. Hold to edit or delete. Keep secrets out of snippets.
 - **History** searches the current screen and scrollback, including output. It shows up to 50 matching lines. Previous, Next and Ctrl R ask the remote shell for history. The app keeps no separate log of keystrokes.
-- **Themes** changes the palette, text size and font weight.
+- **Themes** changes the palette, text size and font weight for every tab. The settings have the same controls.
 
-The app remembers saved profiles and the last connection details. Its Ed25519 private key is a file in app-private storage excluded from backup. It has no passphrase or hardware protection. Anyone with access to the unlocked app can use it. Remove the public key from the server to revoke new logins. Uninstalling or clearing app data loses the key and remembered host fingerprints. Android may kill background apps, which loses the in-memory session return key.
+The app remembers saved profiles and the last connection details. Its Ed25519 private key is a file in app-private storage excluded from backup. It has no passphrase or hardware protection. Anyone with access to the unlocked app can use it. Remove the public key from the server to revoke new logins. Uninstalling or clearing app data loses the key and remembered host fingerprints. Android may kill background apps, which loses the in-memory session return key. Changing the system font or display size restarts the app screen and ends open sessions.
 
 ### Build on x86-64 Linux
 
@@ -44,7 +53,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview4-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview5-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
