@@ -87,7 +87,7 @@ pub fn step(values: &mut Vec<f64>) -> Result<String> {
 }
 
 pub fn summary(values: &[f64]) -> String {
-    let varies = values[5..11].chunks_exact(3).any(|rates| {
+    let varies = values[5..11].as_chunks::<3>().0.iter().any(|rates| {
         let low = rates.iter().copied().fold(f64::INFINITY, f64::min);
         rates.iter().any(|r| *r > 2. * low)
     });
