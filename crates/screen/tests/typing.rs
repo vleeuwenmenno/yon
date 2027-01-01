@@ -13,30 +13,42 @@ trait Fake {
     fn key(&mut self, key: u8, session: &mut Session) -> String;
 }
 
-/// A shell that echoes, completes names and suggests an earlier command.
+/// A shell that echoes, completes names and suggests an earlier command. Like a real one it reads
+/// key by key. So do some of the questions: what they show for each letter is in `mask`.
 #[derive(Default)]
 struct Shell {
     line: String,
     asking: bool,
+    mask: &'static str,
+    dir: &'static str,
 }
 impl Fake for Shell {
     fn start(&self) -> String {
-        format!("\r\n{PROMPT}")
+        format!("\r\n{}", PROMPT.replace('~', if self.dir.is_empty() { "~" } else { self.dir }))
     }
     fn key(&mut self, key: u8, session: &mut Session) -> String {
         match key {
             b'\r' if self.asking => {
                 self.asking = false;
-                (session.program.echo, session.program.shell) = (true, true);
+                (session.program.echo, session.program.keys, session.program.shell) = (true, true, true);
                 format!("\r\n{}", self.start())
             }
-            _ if self.asking => String::new(),
+            _ if self.asking => self.mask.into(),
             b'\r' => {
                 let line = std::mem::take(&mut self.line);
                 if line.starts_with("sudo") || line.starts_with("./ask") {
                     self.asking = true;
                     (session.program.echo, session.program.shell) = (false, false);
                     return "\r\nPassword: ".into();
+                }
+                // By a program, or by a script in the shell itself.
+                if line.starts_with("./raw") {
+                    self.asking = true;
+                    session.program.shell = line.ends_with("shell");
+                    return "\r\nPassword: ".into();
+                }
+                if line.starts_with("cd") {
+                    self.dir = "/somewhere/else";
                 }
                 let output = if line.starts_with("print") { "\r\nsome\r\noutput" } else { "" };
                 format!("\x1b[K{output}\r\n{}", self.start())
@@ -73,6 +85,27 @@ impl Fake for Editor {
     }
 }
 
+/// A form that asks for a name, and then for a password that it shows as asterisks.
+struct Form {
+    alt: bool,
+    on_password: bool,
+}
+impl Fake for Form {
+    fn start(&self) -> String {
+        format!("{}\x1b[2J\x1b[HName: ", if self.alt { "\x1b[?1049h" } else { "" })
+    }
+    fn key(&mut self, key: u8, _: &mut Session) -> String {
+        match key {
+            b'\r' | b'\t' => {
+                self.on_password = true;
+                "\r\nPassword: ".into()
+            }
+            _ if self.on_password => "*".into(),
+            _ => (key as char).into(),
+        }
+    }
+}
+
 /// Types into a fake program over the simulated link.
 struct Typist<F> {
     session: Session,
@@ -85,7 +118,7 @@ struct Typist<F> {
 impl<F: Fake> Typist<F> {
     fn new(fake: F, loss: usize) -> Self {
         let mut session = Session::new(80, 24, 3, loss, 42);
-        session.program.shell = true;
+        (session.program.shell, session.program.keys) = (true, true);
         session.server.write(fake.start().as_bytes());
         session.settle();
         Self { session, fake, keys: VecDeque::new(), secret: None }
@@ -120,12 +153,32 @@ impl<F: Fake> Typist<F> {
         screen.rows.iter().any(|row| show(row).contains(text))
     }
 
+    /// The first letter is not guessed, because its program may hide it.
+    fn types_first(&mut self, letter: &str) {
+        self.press(letter.as_bytes());
+        assert!(!self.sees(letter), "`{letter}` was guessed");
+        self.wait(Duration::from_secs(1));
+        assert!(self.sees(letter));
+    }
+
     /// The prompt is learned from the first command, once its letters are confirmed.
     fn see_prompt(&mut self) {
-        self.types_instantly("ls");
+        self.types_first("q");
+        self.types_instantly("quit");
         self.wait(Duration::from_secs(1));
         self.press(b"\r");
         self.wait(Duration::from_secs(1));
+    }
+
+    /// Types a password that must not show up.
+    fn types_secret(&mut self) {
+        self.secret = Some("xq");
+        for key in ["x", "q", "z", "\r"] {
+            self.press(key.as_bytes());
+            self.wait(Duration::from_millis(30));
+        }
+        self.wait(Duration::from_secs(1));
+        self.secret = None;
     }
 
     /// Types at 20 ms per key and expects each letter at once.
@@ -173,6 +226,7 @@ fn past_commands_that_print() {
 #[test]
 fn enter_moves_the_cursor_at_once() {
     let mut t = Typist::new(Shell::default(), 0);
+    t.see_prompt();
     t.types_instantly("abc");
     let program = t.session.program;
     let before = t.session.local.screen(program).meta.cy;
@@ -185,6 +239,7 @@ fn enter_moves_the_cursor_at_once() {
 #[test]
 fn after_tab() {
     let mut t = Typist::new(Shell::default(), 0);
+    t.see_prompt();
     t.types_instantly("com");
     t.press(b"\t");
     t.wait(Duration::from_millis(150));
@@ -198,6 +253,7 @@ fn after_tab() {
 #[test]
 fn suggestion_is_accepted_at_once() {
     let mut t = Typist::new(Shell::default(), 0);
+    t.see_prompt();
     t.types_instantly("sugg");
     t.wait(Duration::from_millis(200));
     assert!(t.sees("suggested"));
@@ -231,20 +287,11 @@ fn passwords_are_never_shown() {
     for wait in [500, 0] {
         for command in ["sudo ls", "sudo -k; ls"] {
             let mut t = Typist::new(Shell::default(), 10);
-            t.types_instantly("ls");
-            t.press(b"\r");
-            t.wait(Duration::from_secs(1));
+            t.see_prompt();
             t.types_instantly(command);
             t.press(b"\r");
             t.wait(Duration::from_millis(wait));
-            t.secret = Some("xq");
-            for key in ["x", "q", "z"] {
-                t.press(key.as_bytes());
-                t.wait(Duration::from_millis(30));
-            }
-            t.press(b"\r");
-            t.wait(Duration::from_secs(1));
-            t.secret = None;
+            t.types_secret();
             t.types_instantly("visible again");
             t.finish();
         }
@@ -253,15 +300,58 @@ fn passwords_are_never_shown() {
 
 #[test]
 fn hidden_input_of_an_unknown_command_is_not_shown() {
+    for command in ["./ask", "./raw", "./raw in the shell"] {
+        // Masks that could pass for the letter that was typed are in the next test.
+        for mask in ["", "*"] {
+            let mut t = Typist::new(Shell { mask, ..Shell::default() }, 0);
+            t.see_prompt();
+            t.types_instantly(command);
+            t.press(b"\r");
+            t.wait(Duration::from_millis(300));
+            t.types_secret();
+            t.types_instantly("visible again");
+            t.finish();
+        }
+    }
+}
+
+#[test]
+fn a_space_or_an_asterisk_does_not_prove_that_letters_are_shown() {
+    for (mask, first) in [("", " "), (" ", " "), ("*", "*")] {
+        let mut t = Typist::new(Shell { mask, ..Shell::default() }, 0);
+        t.see_prompt();
+        t.types_instantly("./raw");
+        t.press(b"\r");
+        t.wait(Duration::from_millis(300));
+        t.press(first.as_bytes());
+        t.wait(Duration::from_millis(300));
+        t.types_secret();
+        t.finish();
+    }
+}
+
+#[test]
+fn the_next_field_may_hide_what_the_first_one_shows() {
+    for (alt, key) in [(true, b"\t"), (true, b"\r"), (false, b"\t"), (false, b"\r")] {
+        let mut t = Typist::new(Form { alt, on_password: false }, 0);
+        t.session.program.shell = false;
+        t.types_first("b");
+        t.types_instantly("bob");
+        t.press(key);
+        t.wait(Duration::from_millis(300));
+        t.types_secret();
+        t.finish();
+    }
+}
+
+#[test]
+fn after_cd_the_prompt_is_recognised() {
     let mut t = Typist::new(Shell::default(), 0);
-    t.types_instantly("./ask");
+    t.see_prompt();
+    t.types_instantly("cd");
     t.press(b"\r");
     t.wait(Duration::from_millis(300));
-    t.secret = Some("xq");
-    for key in ["x", "q", "z", "\r"] {
-        t.press(key.as_bytes());
-        t.wait(Duration::from_millis(30));
-    }
+    t.types_instantly("instant");
     t.finish();
 }
 

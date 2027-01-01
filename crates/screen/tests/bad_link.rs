@@ -148,7 +148,7 @@ fn recorded_programs() {
             }
             session.settle();
             session.assert_same(&format!("{}, {loss}% loss", file.display()));
-            let program = Program { seen: 0, echo: true, shell: true };
+            let program = Program { seen: 0, echo: true, keys: false, shell: true };
             assert_eq!(plain.screen(program).rows, session.received.rows);
             println!("{}, {loss}% loss: {} updates", file.file_name().unwrap_or_default().display(), session.updates);
         }

@@ -69,20 +69,24 @@ impl Keyboard {
 pub struct Prompt {
     terminal: File,
     old: Termios,
+    answered: bool,
 }
 
 impl Prompt {
     pub fn start(question: &str, hidden: bool) -> Result<Self> {
-        let mut terminal = File::options().read(true).write(true).open("/dev/tty").context("no terminal")?;
-        terminal.write_all(question.replace("\r\n", "\n").as_bytes())?;
+        let terminal = File::options().read(true).write(true).open("/dev/tty").context("no terminal")?;
         let old = tcgetattr(&terminal)?;
+        let mut modes = old.clone();
         if hidden {
-            let mut quiet = old.clone();
-            quiet.local_modes.remove(LocalModes::ECHO);
-            quiet.local_modes.insert(LocalModes::ECHONL);
-            tcsetattr(&terminal, OptionalActions::Flush, &quiet)?;
+            modes.local_modes.remove(LocalModes::ECHO);
+            modes.local_modes.insert(LocalModes::ECHONL);
         }
-        Ok(Self { terminal, old })
+        let mut prompt = Self { terminal, old, answered: false };
+        // Before the question is there, so that what was typed earlier does not answer it, and what
+        // is typed from then on is neither shown nor lost.
+        tcsetattr(&prompt.terminal, OptionalActions::Flush, &modes)?;
+        prompt.terminal.write_all(question.replace("\r\n", "\n").as_bytes())?;
+        Ok(prompt)
     }
 
     /// Waits for a line. On a thread of its own, so that waiting can be given up.
@@ -94,12 +98,15 @@ impl Prompt {
         });
         let (count, answer) = read.await??;
         anyhow::ensure!(count > 0, "no answer");
+        self.answered = true;
         Ok(answer.trim_end_matches(['\r', '\n']).to_owned())
     }
 }
 impl Drop for Prompt {
     fn drop(&mut self) {
-        let _ = tcsetattr(&self.terminal, OptionalActions::Now, &self.old);
+        // Half an answer is not for whoever reads the terminal next, who might show it.
+        let action = if self.answered { OptionalActions::Now } else { OptionalActions::Flush };
+        let _ = tcsetattr(&self.terminal, action, &self.old);
     }
 }
 
@@ -251,5 +258,94 @@ impl NetworkNews {
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    /// Runs [`asks`] in a terminal of its own.
+    struct Terminal {
+        child: Child,
+        seen: String,
+    }
+
+    impl Terminal {
+        fn start(hidden: bool) -> Self {
+            let me = std::env::current_exe().unwrap();
+            let command = format!("'{}' --exact system::unix::tests::asks --ignored --nocapture", me.display());
+            let child = Command::new("script")
+                .args(["-qec", &command, "/dev/null"])
+                .env("SHELL", "/bin/sh")
+                .env("YON_TEST_HIDDEN", if hidden { "1" } else { "" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Self { child, seen: String::new() }
+        }
+        fn types(&mut self, text: &str) {
+            self.child.stdin.as_mut().unwrap().write_all(text.as_bytes()).unwrap();
+        }
+        /// Waits for output that ends like this.
+        fn sees(&mut self, end: &str) {
+            while !self.seen.ends_with(end) {
+                let mut byte = [0];
+                let count = self.child.stdout.as_mut().unwrap().read(&mut byte).unwrap();
+                assert!(count > 0, "`{end}` did not come: {}", self.seen);
+                self.seen.push(byte[0].into());
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_is_answered_by_what_is_typed_after_it() {
+        for hidden in [false, true] {
+            let mut terminal = Terminal::start(hidden);
+            terminal.sees("type ahead\r\n");
+            terminal.types("stale\nalso stale");
+            terminal.sees("Question? ");
+            terminal.types("fresh\n");
+            terminal.sees("right: true");
+            let after = terminal.seen.split("Question? ").nth(1).unwrap();
+            assert_eq!(after.contains("fresh"), !hidden, "{after}");
+            // Given up halfway.
+            terminal.sees("Again? ");
+            terminal.types("half");
+            terminal.sees("left: 0");
+            let after = terminal.seen.split("Again? ").nth(1).unwrap();
+            assert_eq!(after.contains("half"), !hidden, "{after}");
+            terminal.child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "the test above runs it, in a terminal"]
+    fn asks() {
+        let Ok(hidden) = std::env::var("YON_TEST_HIDDEN") else { return };
+        let hidden = !hidden.is_empty();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(20));
+            std::process::exit(1);
+        });
+        println!("type ahead");
+        while rustix::io::ioctl_fionread(stdin()).unwrap() == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut prompt = Prompt::start("Question? ", hidden).unwrap();
+        let answer = tokio::runtime::Runtime::new().unwrap().block_on(prompt.answer()).unwrap();
+        drop(prompt);
+        println!("right: {}", answer == "fresh");
+
+        let prompt = Prompt::start("Again? ", hidden).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        drop(prompt);
+        // Without waiting for whole lines, half a line would count.
+        let mut keys = tcgetattr(stdin()).unwrap();
+        keys.local_modes.remove(LocalModes::ICANON);
+        tcsetattr(stdin(), OptionalActions::Now, &keys).unwrap();
+        println!("left: {}", rustix::io::ioctl_fionread(stdin()).unwrap());
     }
 }

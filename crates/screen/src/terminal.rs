@@ -40,8 +40,10 @@ pub enum Event {
 pub struct Program {
     /// Bytes of input the program has answered.
     pub seen: u64,
-    /// It shows what is typed.
+    /// It may show what is typed.
     pub echo: bool,
+    /// It reads key by key, so we cannot know whether it shows them.
+    pub keys: bool,
     /// It is a shell.
     pub shell: bool,
 }
@@ -166,7 +168,7 @@ impl Terminal {
             cy: cursor.line.0.clamp(0, i32::from(rows) - 1) as u16,
             cx: cursor.column.0.min(usize::from(cols) - 1) as u16,
             shape: shape - u8::from(style.blinking),
-            modes: modes(mode),
+            modes: if program.keys { modes(mode).with(Modes::READS_KEYS) } else { modes(mode) },
             alt: mode.contains(TermMode::ALT_SCREEN),
             echo: program.echo,
             shell: program.shell,

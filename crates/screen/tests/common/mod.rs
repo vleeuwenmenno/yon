@@ -66,7 +66,7 @@ impl Session {
         for i in 0..before {
             local.write(format!("mine {i}\r\n").as_bytes());
         }
-        let program = Program { seen: 0, echo: true, shell: true };
+        let program = Program { seen: 0, echo: true, keys: false, shell: true };
         let cursor = local.screen(program).meta.cy;
         Self {
             server: Terminal::new(cols, rows, cursor),

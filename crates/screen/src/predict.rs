@@ -4,9 +4,10 @@
 //! top. Each new screen starts from the truth again, so a wrong guess never lasts.
 //!
 //! Safety first: nothing is guessed when the program hides what is typed, and nothing typed after
-//! a command that may ask for a password is guessed until the prompt is back.
+//! a command that may ask for a password is guessed until the prompt is back. A program that reads
+//! key by key does not tell which it does, so it has to show a letter before we guess any.
 
-use crate::screen::{Cell, Flags, Row, Screen, Style, blank_row, used};
+use crate::screen::{Cell, Flags, Modes, Row, Screen, Style, blank_row, used};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -102,6 +103,17 @@ struct Guess {
     c: char,
 }
 
+/// What unanswered keys would do to a screen.
+struct Replay {
+    view: View,
+    /// The letters placed.
+    guesses: Vec<Guess>,
+    /// Went past Enter in a shell.
+    past_enter: bool,
+    /// Every key did something we understand.
+    followed: bool,
+}
+
 /// The screen to show.
 pub struct View {
     /// Its rows.
@@ -148,7 +160,8 @@ pub struct Predictor {
     /// Keys the server has not answered.
     keys: VecDeque<Pressed>,
     known: Known,
-    /// The last guess that was checked was right, so this program shows what is typed.
+    /// What is typed here is shown: by the kernel, by a shell at its prompt, or by a program that
+    /// did so for the last letter.
     trusted: bool,
     /// A password question may be coming.
     guarded: bool,
@@ -235,12 +248,13 @@ impl Predictor {
     /// The server sent `new`, where we had `old`. Checks our guesses and learns from it.
     pub fn confirmed(&mut self, old: &Screen, new: &Screen) {
         if old.meta.alt != new.meta.alt {
-            self.trusted = !new.meta.alt;
             self.line_break = None;
             self.known = Known::Typed(Edit::default());
         }
-        if self.enabled && new.meta.seen > old.meta.seen {
-            self.learn_line_break(old, new);
+        if self.enabled {
+            if new.meta.seen > old.meta.seen {
+                self.learn_line_break(old, new);
+            }
             self.judge(old, new);
         }
         self.take_answered(old, new);
@@ -250,19 +264,48 @@ impl Predictor {
 
     /// Would we have guessed this screen? Then the program shows what is typed.
     fn judge(&mut self, old: &Screen, new: &Screen) {
-        let (_, guesses, past_enter) = self.replay(old, new.meta.seen);
+        let Replay { view, guesses, past_enter, followed } = self.replay(old, new.meta.seen);
         let is_right = |g: &Guess| {
             let y = g.line.checked_sub(new.meta.scrolled).and_then(|y| usize::try_from(y).ok());
             y.and_then(|y| new.rows.get(y)).and_then(|r| r.get(g.x)).is_some_and(|cell| cell.c == g.c)
         };
-        // Past Enter, output may have pushed the text elsewhere. That proves nothing.
-        if let Some(last) = guesses.last().filter(|_| !past_enter) {
-            self.trusted = is_right(last);
-        }
+        let program = |s: &Screen| (s.meta.alt, s.meta.shell, s.meta.echo, s.meta.modes.has(Modes::READS_KEYS));
+        let line = new.meta.scrolled + u64::from(new.meta.cy);
+        let went_on = !followed || guesses.last().is_some_and(|g| g.line != line) || program(old) != program(new);
+        self.trusted = match guesses.last() {
+            // Another question may be open now, one that hides the answer.
+            _ if went_on => self.is_shown_at_first(new),
+            Some(last) if !is_right(last) => false,
+            _ if view.cx != usize::from(new.meta.cx) => self.is_shown_at_first(new),
+            // A space or an asterisk may stand for a hidden letter.
+            Some(last) if last.c.is_alphanumeric() => true,
+            _ => self.trusted,
+        };
         for guess in guesses.iter().filter(|g| self.shown.contains_key(&g.end)) {
             self.counters.guessed += 1;
             self.counters.wrong += u64::from(!past_enter && !is_right(guess));
         }
+    }
+
+    /// Whether what is typed will be shown, before this program has shown any.
+    fn is_shown_at_first(&self, screen: &Screen) -> bool {
+        !screen.meta.alt && (!screen.meta.modes.has(Modes::READS_KEYS) || self.at_prompt(screen))
+    }
+
+    /// Whether a shell waits at the prompt we know, or at one that starts and ends the same, as
+    /// after `cd`.
+    fn at_prompt(&self, screen: &Screen) -> bool {
+        if !screen.meta.shell || screen.meta.alt {
+            return false;
+        }
+        if self.prompt_on(screen).is_some_and(|x| x > 0) {
+            return true;
+        }
+        let known = self.prompt.as_ref().and_then(|p| p.rows.last()?.get(..p.x));
+        let now = screen.rows.get(usize::from(screen.meta.cy)).and_then(|row| row.get(..usize::from(screen.meta.cx)));
+        let (Some(known), Some(now)) = (known, now) else { return false };
+        let same = |a: &[Cell], b: &[Cell]| a.iter().map(|c| c.c).eq(b.iter().map(|c| c.c));
+        known.len().min(now.len()) >= 6 && same(&known[..4], &now[..4]) && same(&known[known.len() - 2..], &now[now.len() - 2..])
     }
 
     /// Removes answered keys, following the line they typed.
@@ -279,8 +322,6 @@ impl Predictor {
                     self.guarded = may_ask_password(&self.typed) || on_screen;
                     self.typed.clear();
                 }
-                // Escape in vim, for example, ends typing.
-                Key::Unknown if new.meta.alt => self.trusted = false,
                 _ => {}
             }
             self.known = match (self.known, key) {
@@ -319,7 +360,15 @@ impl Predictor {
     fn learn_prompt(&mut self, new: &Screen) {
         let (y, x) = (usize::from(new.meta.cy), usize::from(new.meta.cx));
         let Known::Typed(edit) = self.known else { return };
-        if !new.meta.shell || new.meta.alt || !self.trusted || self.learned_at == Some(self.enters) || !edit.at_end() || edit.len == 0 || x < edit.len {
+        if !new.meta.shell
+            || new.meta.alt
+            || !new.meta.echo
+            || !self.trusted
+            || self.learned_at == Some(self.enters)
+            || !edit.at_end()
+            || edit.len == 0
+            || x < edit.len
+        {
             return;
         }
         let line = new.meta.scrolled + y as u64;
@@ -361,6 +410,9 @@ impl Predictor {
         }
         let y = usize::from(old.meta.cy);
         self.line_break = usize::from(new.meta.cx).checked_sub(after).filter(|_| usize::from(new.meta.cy) == y + 1).and_then(|left| {
+            // A label before the cursor makes it a question, not a new line. Line numbers are fine.
+            let is_margin = |cell: &Cell| cell.c.is_ascii_digit() || " |│".contains(cell.c);
+            new.rows[y + 1].iter().take(left).all(is_margin).then_some(())?;
             let bottom = (y + 2..new.rows.len()).take_while(|&y| new.rows[y] == old.rows[y - 1]).last()?;
             Some(LineBreak { indents: left > 0 && left == indent(&old.rows[y]), left, bottom })
         });
@@ -380,24 +432,25 @@ impl Predictor {
         Edit { pos, len: if at_end { pos } else { pos + text_end(row, x) - x } }
     }
 
-    /// Replays unanswered keys up to input position `until` on `screen`. Also returns the letters
-    /// it placed, and whether it went past Enter in a shell.
-    fn replay(&self, screen: &Screen, until: u64) -> (View, Vec<Guess>, bool) {
+    /// Replays unanswered keys up to input position `until` on `screen`.
+    fn replay(&self, screen: &Screen, until: u64) -> Replay {
         let (m, mut view, mut guesses) = (&screen.meta, View::exact(screen), Vec::new());
         let width = usize::from(m.cols);
         if !m.echo || view.cy >= view.rows.len() || view.cx >= width {
-            return (view, guesses, false);
+            return Replay { view, guesses, past_enter: false, followed: false };
         }
         let (mut edit, mut scrolled, mut past_enter) = (self.edit(screen), m.scrolled, false);
         let keys: Vec<&Pressed> = self.keys.iter().filter(|k| k.end > m.seen && k.end <= until).collect();
-        for (i, pressed) in keys.iter().enumerate() {
+        let mut next = keys.iter().enumerate();
+        let followed = loop {
+            let Some((i, pressed)) = next.next() else { break !past_enter };
             let at_end = edit.at_end();
             match pressed.key {
                 Key::Char(c) => {
                     let (x, size) = (view.cx, c.width().unwrap_or(1));
                     // Wrapping is up to the program.
                     if x + size >= width {
-                        break;
+                        break false;
                     }
                     place(&mut Arc::make_mut(&mut view.rows[view.cy])[..], x, c, size, edit);
                     guesses.push(Guess { end: pressed.end, line: scrolled + view.cy as u64, x, c });
@@ -423,7 +476,7 @@ impl Predictor {
                 Key::Right if !at_end => {
                     let step = if view.rows[view.cy][view.cx].is_wide() { 2 } else { 1 };
                     if view.cx + step >= width {
-                        break;
+                        break false;
                     }
                     view.cx += step;
                 }
@@ -431,7 +484,7 @@ impl Predictor {
                 Key::Right if m.shell && !m.alt && !view.rows[view.cy][view.cx].is_blank() => {
                     let end = text_end(&view.rows[view.cy], view.cx);
                     if end + 1 >= width {
-                        break;
+                        break false;
                     }
                     let added = end - view.cx;
                     edit = Edit { len: edit.len + added, pos: edit.pos + added };
@@ -443,7 +496,7 @@ impl Predictor {
                         edit = after;
                         continue;
                     }
-                    None => break,
+                    None => break false,
                 },
                 Key::Enter if m.shell => {
                     past_enter = true;
@@ -453,18 +506,18 @@ impl Predictor {
                         Some(prompt) => scrolled += self.next_prompt(&mut view, prompt),
                         None => {
                             show_enter(&mut view, at_end);
-                            break;
+                            break false;
                         }
                     }
                 }
                 Key::Nothing => {}
-                _ => break,
+                _ => break false,
             }
             if !edit.follow(pressed.key) {
-                break;
+                break false;
             }
-        }
-        (view, guesses, past_enter)
+        };
+        Replay { view, guesses, past_enter, followed }
     }
 
     /// Draws the next prompt, faint until confirmed. Returns how many lines scrolled off.
@@ -508,7 +561,7 @@ impl Predictor {
     pub fn view(&mut self, screen: &Screen, now: Instant) -> View {
         let guess = self.enabled && self.trusted && !self.guarded;
         let (view, guesses) = if guess {
-            let (view, guesses, _) = self.replay(screen, u64::MAX);
+            let Replay { view, guesses, .. } = self.replay(screen, u64::MAX);
             (view, guesses)
         } else {
             (View::exact(screen), Vec::new())

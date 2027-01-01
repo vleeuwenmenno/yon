@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
             terminal.resize((*cols).into(), (*rows / 4).into());
         }
         terminal.write(part);
-        let screen = terminal.screen(Program { seen: 0, echo: true, shell: true });
+        let screen = terminal.screen(Program { seen: 0, echo: true, keys: false, shell: true });
         let Some(update) = sender.next(&screen, Duration::ZERO, now) else { continue };
         let received = receiver.receive(&update).expect("we refuse our own update").expect("it is new");
         assert_eq!(*received, *screen);

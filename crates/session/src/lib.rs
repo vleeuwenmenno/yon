@@ -208,6 +208,7 @@ pub struct InTerminal {
     input: Input,
     started: Instant,
     echo: bool,
+    keys: bool,
     shell: bool,
     screen: Arc<Screen>,
     /// `screen` differs from the last one sent, since this moment.
@@ -243,7 +244,7 @@ impl InTerminal {
         #[cfg(windows)]
         terminal.write(pty::before_start(size.rows).as_bytes());
         terminal.write(greeting.replace('\n', "\r\n").as_bytes());
-        let screen = terminal.screen(Program { seen: 0, echo: true, shell: true });
+        let screen = terminal.screen(Program { seen: 0, echo: true, keys: false, shell: true });
         let (pty, child) = Pty::start(account, command, screen.meta.cols, screen.meta.rows)?;
         let now = Instant::now();
         Ok(Self {
@@ -255,6 +256,7 @@ impl InTerminal {
             input: Input::default(),
             started: now,
             echo: true,
+            keys: false,
             shell: true,
             screen,
             changed: None,
@@ -388,7 +390,7 @@ impl InTerminal {
     }
 
     fn screen_now(&mut self) -> Arc<Screen> {
-        self.terminal.screen(Program { seen: self.input.answered, echo: self.echo, shell: self.shell })
+        self.terminal.screen(Program { seen: self.input.answered, echo: self.echo, keys: self.keys, shell: self.shell })
     }
 
     /// Does everything there is to do at this moment. Returns when to look again if nothing
@@ -410,9 +412,9 @@ impl InTerminal {
             self.silent |= wake.passed(at.max(self.last_output) + LAST_OUTPUT) || wake.passed(at + 20 * LAST_OUTPUT);
         }
         if !self.silent {
-            let (echo, reads_keys) = self.pty.echo_and_keys();
-            (self.echo, self.shell) = (echo, self.pty.shell_in_front());
-            self.input.may_give |= reads_keys || !self.input.waiting.is_empty() && wake.passed(self.started + PROMPT);
+            (self.echo, self.keys) = self.pty.echo_and_keys();
+            self.shell = self.pty.shell_in_front();
+            self.input.may_give |= self.keys || !self.input.waiting.is_empty() && wake.passed(self.started + PROMPT);
         }
         if let Some(until) = self.terminal.drawing_until()
             && (self.silent || wake.passed(until))
@@ -547,4 +549,108 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     #[cfg(windows)]
     let killed = || 255;
     status.code().unwrap_or_else(killed)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use yon_screen::{Predictor, Receiver};
+
+    /// A client without a network, and a bash whose prompt is `here> `.
+    struct Typist {
+        commands: mpsc::Sender<Command>,
+        updates: mpsc::Receiver<Vec<u8>>,
+        _others: (mpsc::Receiver<ToClient>, mpsc::Receiver<Vec<u8>>),
+        receiver: Receiver,
+        predictor: Predictor,
+        screen: Arc<Screen>,
+        sent: u64,
+    }
+
+    impl Typist {
+        async fn start() -> Self {
+            let environment = vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into())];
+            let account = Account { shell: "/bin/bash".into(), home: "/".into(), environment };
+            // Not a login shell, which would read the settings of this machine.
+            let start = Start {
+                terminal: Some(Size { cols: 80, rows: 24, cursor_row: 0 }),
+                command: Some("PS1='here> ' exec bash --norc --noprofile".into()),
+                return_key: [0; 32],
+                asked_before: None,
+                forward_agent: false,
+                only_tunnels: false,
+                language: Vec::new(),
+            };
+            let session = Session::start(&account, &start, "", Duration::from_secs(60)).unwrap();
+            let (commands, orders) = mpsc::channel(100);
+            tokio::spawn(session.run(orders));
+            let ((messages, a), (send_updates, updates), (scrollback, b)) = (mpsc::channel(100), mpsc::channel(100), mpsc::channel(100));
+            let link = Link { number: 1, lines: 0, output: Positions::default(), round_trip: Duration::ZERO, messages, updates: send_updates, scrollback };
+            assert!(commands.send(Command::Attach(link)).await.is_ok());
+            let (receiver, predictor, screen) = (Receiver::new(), Predictor::new(true), Arc::new(Screen::blank(80, 24)));
+            Self { commands, updates, _others: (a, b), receiver, predictor, screen, sent: 0 }
+        }
+
+        /// What the user sees on the cursor's row.
+        fn row(&mut self) -> String {
+            let view = self.predictor.view(&self.screen, Instant::now());
+            view.rows[view.cy].iter().map(|cell| cell.c).collect::<String>().trim_end().to_owned()
+        }
+
+        /// Types, and returns the cursor's row as it is before the server knows.
+        async fn types(&mut self, text: &str) -> String {
+            self.predictor.typed(text.as_bytes(), Instant::now());
+            let row = self.row();
+            let input = ToServer::Input { at: self.sent, bytes: text.into() };
+            self.sent += text.len() as u64;
+            assert!(self.commands.send(Command::Message(1, input)).await.is_ok());
+            row
+        }
+
+        /// Waits until the program has answered everything, reads keys, and the cursor's row is this.
+        async fn sees(&mut self, row: &str) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !(self.screen.meta.seen == self.sent && self.screen.meta.modes.has(yon_screen::Modes::READS_KEYS) && self.row() == row) {
+                let update = tokio::time::timeout_at(end.into(), self.updates.recv()).await;
+                let update = update.unwrap_or_else(|_| panic!("`{row}` did not come; there is `{}`", self.row())).unwrap();
+                if let Some(new) = self.receiver.receive(&update).unwrap() {
+                    self.predictor.confirmed(&self.screen, &new);
+                    self.screen = new;
+                }
+                let confirm = Command::Confirm(1, self.receiver.confirmation(), Duration::ZERO);
+                assert!(self.commands.send(confirm).await.is_ok());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn typing_is_instant_except_where_a_program_hides_it() {
+        let mut t = Typist::start().await;
+        t.sees("here>").await;
+        assert_eq!(t.types("e").await, "here>", "this could be a hidden question too");
+        t.sees("here> e").await;
+        assert_eq!(t.types("cho").await, "here> echo");
+        t.sees("here> echo").await;
+        t.types("\r").await;
+        t.sees("here>").await;
+
+        // Asked by another program, and by the shell itself.
+        for (ask, shell) in [
+            ("timeout --foreground 20 sh -c 'stty -icanon -echo; printf PIN:; head -c3 >/dev/null; stty sane; echo'", false),
+            ("read -rsn3 -p PIN:; echo", true),
+        ] {
+            assert_eq!(t.types(ask).await, format!("here> {ask}").chars().take(79).collect::<String>().trim_end());
+            t.types("\r").await;
+            t.sees("PIN:").await;
+            assert!(t.screen.meta.echo && t.screen.meta.shell == shell);
+            assert_eq!(t.types("x").await, "PIN:");
+            assert_eq!(t.types("q").await, "PIN:");
+            t.sees("PIN:").await;
+            assert_eq!(t.types("z").await, "PIN:");
+            t.sees("here>").await;
+            assert_eq!(t.types("true").await, "here> true", "the prompt is back");
+            t.types("\r").await;
+            t.sees("here>").await;
+        }
+    }
 }

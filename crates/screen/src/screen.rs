@@ -24,7 +24,7 @@ pub enum Colour {
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub struct Flags(pub u16);
 
-/// A set of bits describing terminal modes that the user's terminal has to follow.
+/// A set of bits describing modes of the terminal. The user's terminal follows all but the last.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub struct Modes(pub u16);
 
@@ -70,6 +70,8 @@ bits! { Modes:
     MOUSE_SGR = 7;
     FOCUS = 8;
     BRACKETED_PASTE = 9;
+    /// The program reads key by key, so only the program knows whether it shows them.
+    READS_KEYS = 10;
 }
 
 /// How a cell looks.
@@ -157,11 +159,11 @@ pub struct Meta {
     pub cx: u16,
     /// Cursor shape, as in the `DECSCUSR` sequence.
     pub shape: u8,
-    /// Modes the user's terminal follows.
+    /// Its modes.
     pub modes: Modes,
     /// The program uses the separate full screen.
     pub alt: bool,
-    /// Typed text is shown; false at password prompts.
+    /// Typed text may be shown; false if it is certainly hidden. See also [`Modes::READS_KEYS`].
     pub echo: bool,
     /// A shell is in the foreground, not a program it started.
     pub shell: bool,

@@ -121,11 +121,12 @@ impl Pty {
         let _ = tcsetwinsize(self.master.get_ref(), size(cols, rows));
     }
 
-    /// Whether typed text is shown, and whether the program reads key by key instead of by line.
+    /// Whether typed text may be shown, and whether the program reads key by key instead of by
+    /// line. Then only the program knows whether it shows them.
     pub fn echo_and_keys(&self) -> (bool, bool) {
-        let Ok(modes) = tcgetattr(self.master.get_ref()) else { return (true, false) };
+        // If we cannot know, assume that what is typed is not shown: it could be a password.
+        let Ok(modes) = tcgetattr(self.master.get_ref()) else { return (false, false) };
         let by_line = modes.local_modes.contains(LocalModes::ICANON);
-        // A program that reads key by key does its own echo.
         (!by_line || modes.local_modes.contains(LocalModes::ECHO), !by_line)
     }
 
