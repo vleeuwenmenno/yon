@@ -69,7 +69,7 @@ pub fn speedtest(args: &[String]) -> Result<()> {
     if args.is_empty() {
         let mut values = Vec::new();
         for _ in 0..speed::STEPS {
-            println!("{}", speed::step(&mut values)?);
+            println!("{}", speed::step(&mut values, &|| false)?);
         }
         println!("{}", speed::summary(&values));
     }

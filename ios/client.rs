@@ -40,12 +40,22 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use target::Target;
 use tokio::sync::{mpsc, oneshot, watch};
 use yon_screen::{Receiver, Screen};
 use yon_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient};
+
+static SPEED: AtomicU64 = AtomicU64::new(0);
+
+/// Invalidate outstanding transfers when starting or stopping an iPhone speed test.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn yon_reset_speed() -> u64 {
+    SPEED.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
 
 fn key() -> Result<String> {
     use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
@@ -75,7 +85,7 @@ enum Request {
     Import { id: String, text: String },
     Remove { id: String },
     Unlock { passphrase: String },
-    Speed { values: Vec<f64> },
+    Speed { generation: u64, values: Vec<f64> },
     Probe { host: String, port: Option<u16> },
     Connect { host: String, user: String, port: u16, cols: u16, rows: u16, identity: Option<String>, tunnel: Option<Tunnel> },
     Poll,
@@ -135,8 +145,8 @@ fn probe(host: String, port: Option<u16>) -> Result<Value> {
 fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
     match request {
         Request::Key => return Ok(json!({"key":key()?})),
-        Request::Speed { mut values } => {
-            let line = speed::step(&mut values)?;
+        Request::Speed { generation, mut values } => {
+            let line = speed::step(&mut values, &|| SPEED.load(Ordering::Relaxed) != generation)?;
             let done = values.len() == speed::STEPS;
             let summary = done.then(|| speed::summary(&values));
             return Ok(json!({"line":line,"values":values,"summary":summary}));

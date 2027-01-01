@@ -85,7 +85,7 @@ final class Console: ObservableObject {
     private static let help = """
     yon --profiles      yon "My laptop"
     dig HOST            ping HOST [TCP port]
-    speedtest           Connection speed
+    speedtest           Cloudflare · 30 MB + overhead
     clear               exit
     """
 
@@ -124,7 +124,7 @@ final class Console: ObservableObject {
         job += 1
         work?.cancel()
         work = nil
-        if busy { busy = false }
+        if busy { _ = yon_reset_speed(); busy = false }
     }
 
     func edit(_ edit: LineEditor.Edit) {

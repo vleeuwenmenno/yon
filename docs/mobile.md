@@ -116,7 +116,7 @@ Open **Settings** with the gear in Profiles. **Import profiles** accepts the sam
 
 Expand **Tunnels** in the profile editor to create or edit a rule. Save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. Open the page inside yon to keep forwarding active. Other apps can reach the port, but iOS can suspend yon in the background. If forwarding stops, reconnect from the profile. Closing the shell stops forwarding.
 
-**Local console** runs built-in commands. Use `yon --profiles`, `yon "My laptop"`, `yon user@host`, `dig HOST` for resolved IP addresses, `ping HOST [PORT]` for a TCP connection time including DNS (default port 443), or `speedtest` for the same Cloudflare transfer sizes as Android. There is no system shell, package manager or external program execution.
+**Local console** has an inline prompt, scrollback and in-memory history. Use Up and Down to recall commands, Home and End to move, and Ctrl-C to stop. Network cancellation takes effect between reads and writes. The house minimizes either tab without stopping it. The gear opens Settings. Use `yon --profiles`, `yon "My laptop"`, `yon user@host`, `dig HOST` for resolved IP addresses, `ping HOST [PORT]` for a TCP connection time including DNS (default port 443), or `speedtest` for the same Cloudflare transfer sizes as Android. There is no system shell, package manager or external program execution.
 
 The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The key bar includes Esc, Tab, Ctrl, Alt and arrows.
 
@@ -126,7 +126,7 @@ The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) dir
 
 The generated Ed25519 key is an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
 
-This preview displays one current screen. Android also supports concurrent tabs, independent tunnel tabs, scrollback and a customizable keypad. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
+This preview supports one local console and one remote session at a time. Android also supports multiple remote tabs, independent tunnel tabs, remote scrollback and a customizable keypad. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
 
 ### Keeping the apps compatible
 
