@@ -2,6 +2,8 @@ package sh.yon.terminal;
 
 import android.content.SharedPreferences;
 import java.util.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
 import org.json.*;
 
 /** Only locally saved records may refer to a key. Imported records require a fresh selection. */
@@ -43,7 +45,9 @@ final class Profiles {
     }
     final ArrayList<Entry> entries = new ArrayList<>();
     private final SharedPreferences prefs;
-    Profiles(SharedPreferences prefs) {
+    private final File aliases;
+    Profiles(SharedPreferences prefs, String home) {
+        aliases = new File(home, "profiles.json");
         this.prefs = prefs;
         try {
             entries.addAll(parse(prefs.getString("profiles", "[]"), true));
@@ -116,5 +120,22 @@ final class Profiles {
     }
     void save() {
         prefs.edit().putString("profiles", json(true)).apply();
+        syncShell();
+    }
+
+    // Already open tabs read a complete snapshot on every invocation of yon.
+    boolean syncShell() {
+        File temp = new File(aliases.getParentFile(), "profiles.new");
+        try {
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(json(true).getBytes(StandardCharsets.UTF_8));
+            }
+            if (temp.renameTo(aliases))
+                return true;
+        } catch (IOException ignored) {
+            // Do not continue using stale destinations after an edit.
+        }
+        aliases.delete();
+        return false;
     }
 }

@@ -16,6 +16,15 @@ The [Android app](../android/) runs the actual Rust client inside a private pseu
 3. Tap **New connection**. Enter the VPN address or DNS name, user and port (444 by default). Tap **Connect**. Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the Linux server before answering yes. A changed key stops login.
 4. Tap the terminal to type. Pinch to resize text.
 
+### Local shell
+
+Tap **Local shell** to run Android’s `/system/bin/sh` in a tab. Its home folder persists inside yon. Commands run as the app and can read its keys, profiles and settings. Only run code you trust. The shell uses the programs supplied by the phone, without a package manager or root access.
+
+- `yon --profiles` lists active profiles. `yon "My laptop"` uses the address, user, port and identity saved in the app. Changes apply on the next invocation. Rename duplicate profiles to disambiguate them. For names like `stat` use `yon --profile stat`.
+- `yon user@host` uses the device key by default. The usual options, single commands and forwarding work here too.
+- `ping -c 3 example.com` uses Android’s ping when available. `dig example.com MX` queries Android’s configured DNS resolver. Without a type it requests A records.
+- `speedtest` downloads 10 MB and uploads 2 MB over HTTPS to speed.cloudflare.com. The reported Mbps include connection setup. Allow for protocol overhead on metered links. Press Ctrl-C to stop.
+
 ### Tabs and screens
 
 The top bar holds the open sessions. A green dot marks a running session and the filled tab is the one in front. Swipe the tabs sideways when they do not fit. Up to eight can stay open while the app runs.
@@ -68,7 +77,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview7-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview8-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
@@ -77,15 +86,25 @@ For an x86-64 emulator add the `x86_64-linux-android` target and run `android/bu
 
 ## iPhone preview
 
+Open **Settings** with the gear in Profiles. **Import profiles** accepts the same JSON that Android exports. Review destinations before adding them. Choose a key in the profile editor and save it before connecting. **Export profiles** includes archived destinations and tunnel definitions, never private keys or host trust. Hold a profile to duplicate, archive, restore or delete it. Settings also has six terminal themes, text size, bold text, the public device key and OpenSSH Ed25519 key import. Encrypted files keep their passphrase.
+
+Expand **Tunnels** in the profile editor to create or edit a rule. Save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. The terminal includes a link for opening the local port. Other apps can reach that port. Closing the shell stops forwarding.
+
+**Local console** runs built-in commands. Use `yon --profiles`, `yon "My laptop"`, `yon user@host`, `dig HOST` for resolved IP addresses, `ping HOST [PORT]` for a TCP connection time including DNS (default port 443), or `speedtest` for the same Cloudflare transfer sizes as Android. There is no system shell, package manager or external program execution.
+
 The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The key bar includes Esc, Tab, Ctrl, Alt and arrows.
 
 1. Copy the device public key to the server account’s `~/.ssh/authorized_keys`.
 2. Connect with the host, user and port (444 by default). Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the server before accepting. A changed host key blocks login.
 3. To test reconnects, run `tty`, change networks and check the same shell and terminal are still there. Also try locking and unlocking the phone during a command.
 
-The Ed25519 key is an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
+The generated Ed25519 key is an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
 
-This preview displays the current screen only. Scrollback, mouse reporting, composing keyboards, imported keys, tunnels and multiple sessions are still to come. The Linux bridge test covers login, resize and reconnect. Device testing is pending.
+This preview displays one current screen. Android also supports concurrent tabs, independent tunnel tabs, scrollback and a customizable keypad. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
+
+### Keeping the apps compatible
+
+For mobile changes, check both clients and note platform differences here. The iPhone CI job runs [profile transfer tests](../tests/mobile_profiles.swift). Also try importing an Android export on iPhone and back again. Check names with spaces, archived profiles, nondefault ports and saved tunnels. Neither direction should carry identities or start a connection.
 
 ### Sideload from Linux
 

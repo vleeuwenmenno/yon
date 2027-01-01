@@ -9,6 +9,8 @@ mod keys;
 mod log;
 mod network;
 mod outbound;
+#[cfg(any(test, target_os = "android"))]
+mod phone;
 mod stats;
 mod style;
 mod system;
@@ -120,6 +122,11 @@ fn run() -> Result<i32> {
         device_key()?;
         return Ok(0);
     }
+    #[cfg(target_os = "android")]
+    if std::env::args().nth(1).as_deref() == Some("--speedtest") {
+        phone::speedtest(&std::env::args().skip(2).collect::<Vec<_>>())?;
+        return Ok(0);
+    }
     match task()? {
         Task::Print(text) => println!("{text}"),
         Task::Stat(format) => stats::show(format)?,
@@ -146,9 +153,21 @@ fn task() -> Result<Task> {
     let (mut terminal, mut input, mut keys) = (false, true, false);
     let (mut tunnels, mut only_tunnels) = (Vec::new(), false);
     let (mut host, mut words) = (None::<String>, Vec::new());
+    #[cfg(target_os = "android")]
+    let mut explicit = false;
     let mut parser = lexopt::Parser::from_env();
     while let Some(arg) = parser.next()? {
         match arg {
+            #[cfg(target_os = "android")]
+            Long("profiles") => {
+                phone::profiles(None, &mut options, false)?;
+                return Ok(Task::Print("Use yon --profile 'Name' to connect.".into()));
+            }
+            #[cfg(target_os = "android")]
+            Long("profile") if host.is_none() => {
+                explicit = true;
+                host = Some(parser.value()?.string()?);
+            }
             Short('p') | Long("port") => options.port = Some(parser.value()?.parse()?),
             Short('l') | Long("login") => options.user = Some(parser.value()?.string()?),
             Short('i') | Long("key") => options.key = Some(parser.value()?.into()),
@@ -175,15 +194,25 @@ fn task() -> Result<Task> {
             _ => return Err(arg.unexpected().into()),
         }
     }
+    #[cfg(target_os = "android")]
+    let resolved = match host.as_deref() {
+        Some("stat") if !explicit => false,
+        Some(name) => phone::profiles(Some(name), &mut options, explicit)?,
+        None => false,
+    };
+    #[cfg(not(target_os = "android"))]
+    let resolved = false;
     match host.as_deref() {
         None if keys => Ok(Task::Keys(options)),
         None => Ok(Task::Print(Pen::out().help(&HELP.replace("SETTINGS", &target::config_path().display().to_string())))),
-        Some("stat") => Ok(Task::Stat(format)),
+        Some("stat") if !resolved => Ok(Task::Stat(format)),
         Some(host) => {
             // The last @, because user names can contain one.
-            match host.rsplit_once('@') {
-                Some((user, host)) => (options.user, options.host) = (Some(user.into()), host.into()),
-                None => options.host = host.into(),
+            if !resolved {
+                match host.rsplit_once('@') {
+                    Some((user, host)) => (options.user, options.host) = (Some(user.into()), host.into()),
+                    None => options.host = host.into(),
+                }
             }
             if keys {
                 return Ok(Task::Keys(options));

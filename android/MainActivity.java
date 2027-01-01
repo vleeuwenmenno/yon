@@ -49,7 +49,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         Tab(Entry e, Tunnel tunnel) {
             this.tunnel = tunnel;
             entry = e;
-            String base = tunnel == null ? e.title() : ":" + tunnel.local + " · " + e.title();
+            String base = e == null ? "Local" : tunnel == null ? e.title() : ":" + tunnel.local + " · " + e.title();
             String name = base;
             for (int n = 2; taken(name); n++) name = base + " " + n;
             title = name;
@@ -90,7 +90,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         header.setPadding(dp(root, 4), 0, dp(root, 4), 0);
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        profiles = new Profiles(prefs);
+        profiles = new Profiles(prefs, home);
         select(null);
         new Thread(this::loadKey).start();
     }
@@ -168,7 +168,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     int sessions(Entry e) {
         int n = 0;
         for (Tab t : tabs)
-            if (t.process.isRunning() && t.entry.host.equals(e.host) && t.entry.user.equals(e.user)
+            if (t.entry != null && t.process.isRunning() && t.entry.host.equals(e.host) && t.entry.user.equals(e.user)
                 && t.entry.port.equals(e.port))
                 n++;
         return n;
@@ -236,7 +236,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
     void removeKey(String id) {
         for (Tab t : tabs)
-            if (t.entry.key.equals(id)) {
+            if (t.entry != null && t.entry.key.equals(id)) {
                 message("Close tabs using this key first");
                 return;
             }
@@ -366,7 +366,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 .append(e.host)
                 .append(" · ")
                 .append(e.port)
-                .append(e.tunnels.isEmpty() ? "" : " · " + e.tunnels.size() + " tunnels");
+                .append(e.tunnels.isEmpty() ? "" : " · " + e.tunnels.size() + (e.tunnels.size() == 1 ? " tunnel" : " tunnels"));
         confirm(this, items.size() == 1 ? "Add 1 profile?" : "Add " + items.size() + " profiles?",
             text.toString(), "Add", false, () -> {
                 profiles.entries.addAll(items);
@@ -508,7 +508,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
     void startTunnel() {
-        if (active != null && active.process.isRunning())
+        if (active != null && active.entry != null && active.process.isRunning())
             askTunnel(active.entry);
     }
     void startSaved(Entry entry, Tunnel tunnel) {
@@ -535,6 +535,19 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         else
             select(to);
     }
+    boolean localActive() {
+        return active != null && active.entry == null;
+    }
+    void localShell() {
+        if (prefs.getBoolean("localNotice", false))
+            open(null, null);
+        else
+            confirm(this, "Open local shell?", "Commands run on this phone with access to yon’s private keys and settings. Only run commands you trust.",
+                "Open shell", false, () -> {
+                    prefs.edit().putBoolean("localNotice", true).apply();
+                    open(null, null);
+                });
+    }
     private void open(Entry e) {
         open(e, null);
     }
@@ -552,11 +565,29 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             message("Close a tab first (8 maximum)");
             return;
         }
+        String[] env, args;
+        if (e == null) {
+            try {
+                if (!profiles.syncShell())
+                    throw new IOException();
+                env = LocalShell.prepare(this, home);
+            } catch (IOException error) {
+                message("Cannot prepare the local shell. Check free space.");
+                return;
+            }
+            args = new String[] {"sh", "-i"};
+        } else {
+            args = tunnel == null
+                ? new String[] {"yon", "-t", "-p", e.port, "-i", home + "/" + e.key, "-l", e.user, "--", e.host}
+                : new String[] {"yon", "-N", "-L", tunnel.rule(), "-p", e.port, "-i", home + "/" + e.key, "-l",
+                      e.user, "--", e.host};
+            env = new String[] {"HOME=" + home, "USER=" + e.user, "TERM=xterm-256color", "LANG=C.UTF-8",
+                "PATH=/system/bin", "XDG_RUNTIME_DIR=" + home};
+        }
         Tab tab = new Tab(e, tunnel);
         LinearLayout page = tab.page;
         content.addView(page, -1, -1);
         TerminalView terminal = tab.view;
-        String host = e.host, user = e.user, port = e.port;
         terminal.setTerminalViewClient(this);
         terminal.setFocusableInTouchMode(true);
         if (tunnel != null) {
@@ -577,13 +608,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         indicator.setMargins(0, dp(root, 14), dp(root, 22), 0);
         screen.addView(cursor, indicator);
         terminal.setOnTouchListener(cursor);
-        String[] args = tunnel == null
-            ? new String[] {"yon", "-t", "-p", port, "-i", home + "/" + e.key, "-l", user, "--", host}
-            : new String[] {"yon", "-N", "-L", tunnel.rule(), "-p", port, "-i", home + "/" + e.key, "-l",
-                  user, "--", host};
-        String[] env = {"HOME=" + home, "USER=" + user, "TERM=xterm-256color", "LANG=C.UTF-8",
-            "PATH=/system/bin", "XDG_RUNTIME_DIR=" + home};
-        TerminalSession session = tab.process = new TerminalSession(executable, home, args, env, 4000, this);
+        TerminalSession session = tab.process = new TerminalSession(e == null ? "/system/bin/sh" : executable,
+            e == null ? home + "/work" : home, args, env, 4000, this);
         terminal.attachSession(session);
         tabs.add(tab);
         select(tab);
@@ -620,16 +646,16 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             discard(tab);
             return;
         }
-        confirm(this, "Disconnect " + tab.title + "?",
+        confirm(this, tab.entry == null ? "Close local shell?" : "Disconnect " + tab.title + "?",
+            tab.entry == null ? "This can stop commands running on the phone." :
             tab.tunnel == null ? "This closes the remote shell and can stop running commands."
-                : "Stop forwarding phone port " + tab.tunnel.local + "? Your shell stays open.", "Disconnect", true, () -> {
+                : "Stop forwarding phone port " + tab.tunnel.local + "? Your shell stays open.", tab.entry == null ? "Close" : "Disconnect", true, () -> {
                 if (!tab.process.isRunning()) {
                     discard(tab);
                     return;
                 }
                 tab.closing = true;
-                if (tab.process.getPid() > 0)
-                    android.os.Process.sendSignal(tab.process.getPid(), 15);
+                stopTab(tab);
             });
     }
     /** Show a session that ended or closed behind the visible screen. */
@@ -646,11 +672,21 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         else
             changed();
     }
+    private void stopTab(Tab tab) {
+        if (tab.process.getPid() <= 0)
+            return;
+        // Android's interactive shell can ignore HUP and TERM. The remote client needs TERM
+        // so it can notify its server before exiting.
+        if (tab.entry == null)
+            tab.process.finishIfRunning();
+        else
+            android.os.Process.sendSignal(tab.process.getPid(), 15);
+    }
     @Override
     public void onDestroy() {
         for (Tab t : tabs)
-            if (t.process.isRunning() && t.process.getPid() > 0)
-                android.os.Process.sendSignal(t.process.getPid(), 15);
+            if (t.process.isRunning())
+                stopTab(t);
         super.onDestroy();
     }
     public void onSessionFinished(TerminalSession s) {
@@ -763,7 +799,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             Toast.makeText(this, "Paste up to 8192 characters at once", Toast.LENGTH_SHORT).show();
             return;
         }
-        confirm(this, "Paste into this session?", "Pasting can run commands on the remote host.", "Paste", false,
+        confirm(this, "Paste into this session?", localActive() ? "Pasting can run commands on this phone." : "Pasting can run commands on the remote host.", "Paste", false,
             () -> {
                 if (s == session && s.isRunning())
                     s.getEmulator().paste(text.toString());

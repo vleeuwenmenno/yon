@@ -1,0 +1,5 @@
+# Loaded by Android's interactive shell. Profile names never become shell code.
+speedtest() { yon --speedtest "$@"; }
+printf '\033[1;35mLocal shell\033[0m  ·  Android\n'
+printf 'yon --profiles     yon "My laptop"\nping -c 3 HOST     dig HOST AAAA\nspeedtest          12 MB via Cloudflare\n\n'
+PS1='phone $ '

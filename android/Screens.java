@@ -50,6 +50,8 @@ final class Screens {
         }
         void refresh() {
             body.removeAllViews();
+            item(card(body), R.drawable.ic_prompt, "Local shell", "On this phone · ping, dig, speedtest, yon", app::localShell);
+            gap(body, 12);
             Entry last = app.last();
             if (app.profiles.entries.isEmpty() && last == null) {
                 welcome();
@@ -467,7 +469,7 @@ final class Screens {
             LinearLayout files = card(body);
             item(files, R.drawable.ic_download, "Import profiles", "Add profiles from a yon JSON file",
                 () -> app.pick(MainActivity.IMPORT));
-            item(files, R.drawable.ic_upload, "Export profiles", "Names and addresses only, never keys",
+            item(files, R.drawable.ic_upload, "Export profiles", "Includes tunnels and archive status, never keys",
                 app::export);
             gap(body, 24);
             TextView version = text(body, "yon " + app.version(), 12, MUTED);

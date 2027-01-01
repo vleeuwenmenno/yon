@@ -204,7 +204,10 @@ final class TerminalDeck extends LinearLayout {
     private void keypad(LinearLayout body) {
         LinearLayout actions = line(body);
         button(actions, "⚙  Customize", KEY, this::customize);
-        button(actions, "Tunnel", KEY, app::startTunnel);
+        if (app.localActive())
+            button(actions, "Profiles", KEY, () -> term.mTermSession.write("yon --profiles"));
+        else
+            button(actions, "Tunnel", KEY, app::startTunnel);
         button(actions, "Password", KEY, () -> editor(null, true));
         for (String[] names : ROWS) {
             LinearLayout row = line(body);
