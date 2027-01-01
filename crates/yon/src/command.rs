@@ -52,7 +52,7 @@ struct Job {
     /// Output that arrived, and that was written.
     got: Positions,
     written: Positions,
-    out: std::sync::mpsc::Sender<Piece>,
+    out: mpsc::Sender<Piece>,
     exit: Option<i32>,
 }
 
@@ -100,7 +100,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
         }
         let may_read = !job.input_ended && job.log.bytes.len() + PIECE <= MAX_WAITING_INPUT;
         tokio::select! {
-            event = events.recv() => match event {
+            // Every event can produce at most one piece. The writer wakes us
+            // after each write, even when the pipe is slower than the network.
+            event = events.recv(), if job.out.capacity() > 0 => match event {
                 Some(Event::Status(status)) => waiting = Some((status, Instant::now())),
                 Some(Event::Ready) => {
                     waiting = None;
@@ -165,13 +167,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     None => job.input_ended = true,
                 }
             }
-            done = written.recv() => {
-                // Nobody reads our output any more, so nobody needs the command.
-                let Some((err, count)) = done else { break Ok(255) };
-                *(if err { &mut job.written.err } else { &mut job.written.out }) += count;
-                while let Ok((err, count)) = written.try_recv() {
-                    *(if err { &mut job.written.err } else { &mut job.written.out }) += count;
-                }
+            done = written.changed() => {
+                if done.is_err() { break Ok(255); }
+                job.written = *written.borrow_and_update();
                 job.outbox.output = Some(job.written);
             }
             () = outbound::room(full) => {}
@@ -244,7 +242,7 @@ impl Job {
                 let new = bytes.get(usize::try_from(known)?..).unwrap_or_default();
                 *got += new.len() as u64;
                 if !new.is_empty() {
-                    let _ = self.out.send(Piece { err, bytes: new.to_vec() });
+                    self.out.try_send(Piece { err, bytes: new.to_vec() }).map_err(|_| anyhow::anyhow!("cannot write command output"))?;
                 }
             }
             ToClient::HaveInput(position) => self.log.confirm(position),
@@ -314,20 +312,22 @@ fn read_input() -> mpsc::Receiver<Vec<u8>> {
 
 /// Writes output on a thread of its own, because whoever reads it can be slow. Reports how much
 /// was written, until writing fails.
-fn write_output() -> (std::sync::mpsc::Sender<Piece>, mpsc::UnboundedReceiver<(bool, u64)>) {
-    let (send, pieces) = std::sync::mpsc::channel::<Piece>();
-    let (report, written) = mpsc::unbounded_channel();
+fn write_output() -> (mpsc::Sender<Piece>, watch::Receiver<Positions>) {
+    let (send, mut pieces) = mpsc::channel::<Piece>(64);
+    let (report, written) = watch::channel(Positions::default());
     std::thread::spawn(move || {
         let (is_out_shown, is_err_shown) = (std::io::stdout().is_terminal(), std::io::stderr().is_terminal());
         let (mut held_out, mut held_err) = (Vec::new(), Vec::new());
-        for Piece { err, bytes } in pieces {
+        let mut positions = Positions::default();
+        while let Some(Piece { err, bytes }) = pieces.blocking_recv() {
             let done = if err {
                 system::write_out(&mut std::io::stderr(), is_err_shown, &mut held_err, &bytes)
             } else {
                 let mut out = std::io::stdout().lock();
                 system::write_out(&mut out, is_out_shown, &mut held_out, &bytes).and_then(|()| out.flush())
             };
-            if done.is_err() || report.send((err, bytes.len() as u64)).is_err() {
+            *(if err { &mut positions.err } else { &mut positions.out }) += bytes.len() as u64;
+            if done.is_err() || report.send(positions).is_err() {
                 return;
             }
         }

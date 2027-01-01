@@ -1,5 +1,5 @@
 """Run by moving.sh. How long until a session that only shows output is up to date again?"""
-import fcntl, os, pty, re, select, shutil, struct, subprocess, tempfile, termios, time
+import fcntl, os, pty, re, select, shutil, struct, subprocess, sys, tempfile, termios, time
 import pyte
 
 BIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/target/release/"
@@ -90,5 +90,16 @@ with open(tmp + "/out", "w") as out:
     status = job.wait(60)
 same = open(tmp + "/out").read() == "".join(f"{i}\n" for i in range(1, 200001)) + "input\n"
 print(f"{'a command through a move and a restart':45} status {status}, output {'complete' if same else 'WRONG'}")
+# Stall the local reader long enough to fill the output queue. Both streams
+# must drain before the client returns the remote exit status.
+slow = subprocess.Popen([*command, "x", "head -c 9000000 /dev/zero; echo complete >&2; exit 7"],
+                        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+time.sleep(2)
+out, err = slow.communicate(timeout=60)
 server.terminate(); server.wait()
 shutil.rmtree(tmp)
+if status != 0 or not same:
+    sys.exit("command output changed across reconnect")
+if slow.returncode != 7 or out != bytes(9000000) or not err.endswith(b"complete\n"):
+    sys.exit(f"slow reader: status {slow.returncode}, {len(out)} bytes, stderr {err[-150:]!r}")
+print("slow reader: both streams complete, exit status 7")
