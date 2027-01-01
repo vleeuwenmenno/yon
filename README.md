@@ -47,11 +47,25 @@ On a Mac, which gets the client only:
 brew install vleeuwenmenno/tap/yon
 ```
 
-On Windows 10 or later, in PowerShell. It installs for you alone, and updates if you run it again:
+On Windows 10 or later, in PowerShell. The [GitHub CLI](https://cli.github.com) checks that the files come from this project; you need no GitHub account. If you do not have it, install it and then open a new window:
 
 ```powershell
-irm https://raw.githubusercontent.com/vleeuwenmenno/yon/main/packaging/install.ps1 | iex
+winget install --id GitHub.cli --exact
 ```
+
+Download the installer, check it, and run it only if it is ours:
+
+```powershell
+$version = '0.5.0'
+$release = "https://github.com/vleeuwenmenno/yon/releases/download/v$version"
+irm "$release/install.ps1" -OutFile install.ps1
+irm "$release/provenance.json" -OutFile provenance.json
+gh attestation verify install.ps1 --bundle provenance.json --repo vleeuwenmenno/yon --deny-self-hosted-runners --cert-identity "https://github.com/vleeuwenmenno/yon/.github/workflows/release.yml@refs/tags/v$version"; if ($?) { powershell -ExecutionPolicy Bypass -File install.ps1 }
+```
+
+It installs the newest version for you alone, after the same check on the programs. Keep `install.ps1`, and run that last command (`powershell …`) again to update. For a certain version, add `-Version 0.5.0`. Versions before 0.5.0 have no signed provenance, so it refuses them.
+
+The check proves that our release workflow on GitHub made the files from that tag. It does not prove that the code is safe. The programs have no Windows signature, so Windows may still warn about them.
 
 On a server, set `listen` in `/etc/yon/yond.toml` to its VPN address, then:
 

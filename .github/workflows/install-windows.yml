@@ -1,10 +1,18 @@
 name: Install on Windows
 
-# Runs the installer for Windows as a user would, on the newest release.
+# Runs the installer for Windows as a user would. The release workflow does this with the files
+# that it is about to publish, and nothing is published if it fails. After a person publishes
+# them, it runs again with what users download.
 on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+      candidate: { description: "The artifact of this run that has the files", type: string, required: true }
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag: { description: "A published release, such as v0.5.0", required: true }
 
 permissions:
   contents: read
@@ -12,13 +20,62 @@ permissions:
 jobs:
   install:
     strategy:
+      fail-fast: false
       matrix: { runner: [windows-2025, windows-11-arm] }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
+    defaults:
+      run: { shell: powershell } # the one that every Windows has
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
-      - name: Install, and then update
-        shell: powershell
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.candidate
+        with: { name: "${{ inputs.candidate }}", path: files }
+      - name: Download the installer
+        if: ${{ !inputs.candidate }}
         run: |
-          foreach ($time in 1, 2) { irm https://raw.githubusercontent.com/vleeuwenmenno/yon/main/packaging/install.ps1 | iex }
-          if (-not (Get-Command yon)) { exit 1 }
-          yon --help
+          New-Item -ItemType Directory files | Out-Null
+          foreach ($file in 'install.ps1', 'provenance.json') {
+            irm "https://github.com/vleeuwenmenno/yon/releases/download/$env:TAG/$file" -OutFile "files\$file"
+          }
+      # Without a token, because users need no account either.
+      - name: Check the installer, as the README says
+        run: |
+          gh attestation verify files\install.ps1 --bundle files\provenance.json --repo vleeuwenmenno/yon --deny-self-hosted-runners --cert-identity "https://github.com/vleeuwenmenno/yon/.github/workflows/release.yml@refs/tags/$env:TAG"
+          exit $LASTEXITCODE
+      - name: Refuse what the release workflow did not make for this version
+        if: inputs.candidate
+        run: |
+          $version = $env:TAG -replace '^v'
+          function Refuse($what, $asked, $change) {
+            Copy-Item -Recurse files bad
+            & $change
+            powershell -ExecutionPolicy Bypass -File files\install.ps1 -Version $asked -From bad
+            if ($LASTEXITCODE -eq 0) { throw "It installed $what" }
+            if (Test-Path "$env:LOCALAPPDATA\Programs\yon") { throw "It left files behind of $what" }
+            Remove-Item -Recurse -Force bad
+            Write-Host "Good: it refused $what"
+          }
+          Refuse 'a changed file' $version { Get-ChildItem bad\*.zip | ForEach-Object { Add-Content $_.FullName 'x' } }
+          Refuse 'a file without provenance' $version { Remove-Item bad\provenance.json }
+          Refuse 'another version under this name' '99.0.0' { Get-ChildItem bad\*.zip | Rename-Item -NewName { $_.Name.Replace($version, '99.0.0') } }
+          exit 0
+      - name: Install, and then update
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $version = $env:TAG -replace '^v'
+          $exact = @('-Version', $version)
+          if ($env:CANDIDATE) { $exact += '-From', 'files'; $first = $exact } else { $first = @() } # the newest one
+          foreach ($options in $first, $exact) {
+            powershell -ExecutionPolicy Bypass -File files\install.ps1 @options
+            if ($LASTEXITCODE -ne 0) { throw 'The installer failed' }
+          }
+          $dir = "$env:LOCALAPPDATA\Programs\yon"
+          foreach ($name in 'yon', 'yond', 'yond-login', 'yond-session') {
+            if (-not (Test-Path "$dir\$name.exe")) { throw "There is no $name.exe" }
+          }
+          if ("$(& "$dir\yon.exe" --version)" -notlike "*$version*") { throw 'This is another version' }
+          if (";$([Environment]::GetEnvironmentVariable('Path', 'User'));" -notlike "*;$dir;*") { throw 'It is not in the path' }
+          & "$dir\yon.exe" --help
