@@ -250,6 +250,8 @@ final class Session: ObservableObject {
     /// Set by the grid's layout. The next tick sends it, so a keyboard animation costs few resizes.
     var size: GridSize?
     private var sent: GridSize?
+    // The password keyboard can resize the grid and invalidate its own prompt.
+    var passwordOpen = false
     private var loop: Task<Void, Never>?
 
     var live: Bool { ready && !ended && question == nil }
@@ -296,7 +298,7 @@ final class Session: ObservableObject {
                     request["tunnel"] = ["phone": t.phone, "host": t.host, "server": t.server] as [String:Any]
                 }
                 try Bridge.call("connect", request)
-            } else if ready, sent != size {
+            } else if ready, !passwordOpen, sent != size {
                 sent = size
                 try Bridge.call("resize", ["cols": size.cols, "rows": size.rows])
             }
@@ -321,6 +323,7 @@ final class Session: ObservableObject {
         loop?.cancel()
         loop = nil
         ended = true
+        passwordOpen = false
         prompt = nil
         ready = false
         question = nil
@@ -1466,7 +1469,7 @@ struct TerminalView: View {
                     else if let wheel { QuickCircle(point: wheel, choose: perform) }
                 }
                 .onChange(of: session.live) { if !$0 { wheel = nil; password = nil; paste = nil } }
-                .sheet(item: $password) { prompt in
+                .sheet(item: $password, onDismiss: { session.passwordOpen = false }) { prompt in
                     PasswordSheet(prompt: prompt, session: session).presentationDetents([.medium, .large])
                 }
             keys
@@ -1525,6 +1528,7 @@ struct TerminalView: View {
             session.notice = "Wait for a hidden password prompt on a live connection."
             return
         }
+        session.passwordOpen = true
         password = PasswordPrompt(id: frame, account: target.address)
     }
 

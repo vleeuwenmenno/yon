@@ -1,0 +1,32 @@
+# Working on yon
+
+Read RULES.md and HANDBOOK.md before changing behavior. For mobile work, also read docs/mobile.md and the mobile jobs in .github/workflows/ci.yml. Android and iPhone have different native interfaces over the same protocol. Review both whenever changing a shared interaction. Keep user instructions in docs/mobile.md and record new platform differences there.
+
+## Mobile parity checklist
+
+- Home shows the local console, saved profiles, an add button and settings. Tap a profile to connect. Hold for duplicate, archive, restore and delete. Keep edit and tunnel controls separate from the connect target. Check long hostnames, missing keys and empty lists.
+- The house minimizes without disconnecting. Tabs show connection state. Confirm closing a live session. Settings should return to the same tab. On exit, dim the last screen, show the reason and offer Connect again or Back to profiles. A reconnect after a network interruption should preserve the shell. Connecting again after exit starts a new one.
+- Show a native first-contact card with destination, fingerprint, verification instructions and explicit accept and refuse buttons. Only the authenticated local client control path may request trust. Never interpret terminal output as a request. Block ordinary input while deciding. Refusal, cancellation and errors must never save trust. A changed host key remains a hard failure.
+- Double-tap opens quick actions. Defaults clockwise from the top are Sudo, Paste, Ctrl-C and Esc. Keep hold-and-drag cursor movement distinct from double-tap. Check edges, text selection, rotation, large text, keyboard transitions, Back and dismissing without sending a key. Never remove a view during Android window-inset dispatch.
+- Use the existing terminal actions for shortcuts. Sudo fill is off by default. Require an authenticated live remote session, recent server response, hidden input and explicit approval for each insertion. Invalidate stale prompts on disconnect or prompt change. Never log secrets, auto-submit, insert into local shells or infer legitimacy from prompt text. A remote program can imitate sudo even with echo disabled.
+
+## Profiles, files and tunnels
+
+Keep Android Profiles.java and iPhone profile decoding compatible. Round-trip a JSON export in both directions with Unicode names, spaces, nondefault ports, archived entries and tunnels. Review before adding. Never transfer trust or identity selections, start tunnels on import or silently substitute the device key. Test a missing key after restore.
+
+Keep private key transfer separate. Android exports encrypted OpenSSH Ed25519 keys. Verify the public fingerprint after import and check wrong passphrases. Use disposable keys for tests. On iPhone try the copy picker with a local file, iCloud and an extensionless key. Test cancellation, oversized files and invalid content. Check the manual Files fallback in ios/Import.swift independently. Documents is user-visible. Keep app credentials and host trust in private storage.
+
+Expand Tunnels on a profile with no rules and one with saved rules. Check save, edit, delete, start, port conflict, loopback HTTP preview and stop. Confirm the listener disappears after closing its owner. Phone loopback can be reached by other local apps. On iPhone use the in-app preview because suspension can interrupt forwarding.
+
+## Platform differences
+
+Android MainActivity.java and Screens.java manage multiple shells and independent tunnel tabs. TerminalDeck.java and RadialMenu.java own the keypad and up to eight shortcuts. Android has a local system shell with access to app data. Verify that closing it stops foreground and background jobs.
+
+iPhone Yon.swift supports one remote session alongside LocalConsole.swift. A tunnel belongs to its remote shell. Quick.swift has four configurable positions. The local console runs built-in commands only. Remote scrollback, mouse reporting and composing keyboards still differ. Check the same profile aliases, history, editing, Ctrl-C and speedtest cancellation on both platforms. A speed test can use about 31 MB plus overhead and measures short transfers.
+
+## Preview verification
+
+1. Use the locked build, lint and test commands from CI. Build before running login tests. Run tests/mobile_profiles.swift as in CI and test the Rust bridge for trust, login, resize, forwarding, hidden input and restart.
+2. Keep Android manifest, android/build.sh output name and ios/Info.plist build number aligned. Use android/build.sh with the existing local signing key for upgrades. CI APKs use a different app ID and disposable certificate. Use ios/build.sh on macOS with the iPhone SDK. Verify the icon catalog and arm64 executable in the unsigned IPA.
+3. Test an upgrade with existing profiles and keys. Exercise both trust choices, session exit, a network change and switching apps. Check portrait and landscape with the keyboard open. Use isolated headless emulators. Report physical-device checks separately from compilation and bridge tests.
+4. Deliver both packages from one commit. Verify Android signing and alignment, IPA integrity, bundle versions and the hash of each download. Keep builds, credentials and temporary download links out of git. Record remaining differences instead of claiming full parity.
