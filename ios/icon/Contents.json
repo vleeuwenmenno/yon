@@ -1,0 +1,6 @@
+{
+  "images": [
+    { "filename": "yon.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }
+  ],
+  "info": { "author": "yon", "version": 1 }
+}

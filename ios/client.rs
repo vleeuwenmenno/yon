@@ -91,6 +91,7 @@ enum Request {
     Poll,
     Trust { accept: bool },
     Input { text: String },
+    Secret { text: String, frame: u64 },
     Resize { cols: u16, rows: u16 },
     Close,
 }
@@ -102,6 +103,16 @@ struct View {
     ended: bool,
     question: Option<(String, oneshot::Sender<String>)>,
     screen: Option<Arc<Screen>>,
+    frame: u64,
+    concealed: bool,
+    heard: Option<Instant>,
+}
+
+impl View {
+    fn prompt(&self) -> Option<u64> {
+        (self.ready && !self.ended && self.question.is_none() && self.concealed && self.heard.is_some_and(|t| t.elapsed() < Duration::from_secs(5)))
+            .then_some(self.frame)
+    }
 }
 struct Session {
     view: Arc<Mutex<View>>,
@@ -220,7 +231,7 @@ fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
             match other {
                 Request::Poll => {
                     let screen = v.screen.take();
-                    let mut reply = json!({"status":v.status,"hidden":v.hidden,"ready":v.ready,"ended":v.ended,"question":v.question.as_ref().map(|q|&q.0)});
+                    let mut reply = json!({"prompt":v.prompt(),"status":v.status,"hidden":v.hidden,"ready":v.ready,"ended":v.ended,"question":v.question.as_ref().map(|q|&q.0)});
                     drop(v);
                     reply["screen"] = screen.as_deref().map(grid::render).unwrap_or_default();
                     return Ok(reply);
@@ -235,7 +246,14 @@ fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
                     let (_, answer) = v.question.take().context("No pending question")?;
                     answer.send(if accept { "yes" } else { "no" }.into()).map_err(|_| anyhow::anyhow!("Question expired"))?;
                 }
+                Request::Secret { text, frame } => {
+                    ensure!(v.prompt() == Some(frame), "The prompt changed or the connection is stale");
+                    ensure!(!text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control), "Enter a single password without controls");
+                    s.input.try_send(Request::Secret { text, frame }).map_err(|_| anyhow::anyhow!("Input queue full or closed"))?;
+                    v.concealed = false;
+                }
                 Request::Input { ref text } => {
+                    v.concealed = false;
                     ensure!(v.ready && v.question.is_none(), "Terminal is not ready");
                     ensure!(text.len() <= 16384, "Paste up to 16 KiB at once");
                     s.input.try_send(other).map_err(|_| anyhow::anyhow!("Input queue full or closed"))?;
@@ -293,7 +311,11 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
         match action {
             Action::Room => {}
             Action::Tick => {
-                let silence = pulse.silence(link.as_ref().map(|l| &l.1), !log.bytes.is_empty());
+                let concealed = view.lock().unwrap().concealed;
+                let silence = pulse.silence(link.as_ref().map(|l| &l.1), concealed || !log.bytes.is_empty());
+                if concealed && silence.is_zero() && current.is_some() {
+                    view.lock().unwrap().heard = Some(Instant::now());
+                }
                 if current.is_some() && silence > Duration::from_secs(4) && last.elapsed() > Duration::from_secs(5) {
                     last = Instant::now();
                     stall.send_modify(|n| *n += 1);
@@ -301,6 +323,14 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
             }
             Action::Input(cmd) => match cmd {
                 None => break false,
+                Some(Request::Secret { text, frame }) => {
+                    let mut v = view.lock().unwrap();
+                    if v.ready && v.frame == frame && log.bytes.is_empty() && v.heard.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+                        log.bytes.extend(text.bytes());
+                    } else {
+                        v.status = "Prompt changed. Password was not inserted.".into();
+                    }
+                }
                 Some(Request::Input { text }) => {
                     ensure!(log.bytes.len() + text.len() <= MAX_WAITING_INPUT, "Too much unconfirmed input");
                     log.bytes.extend(text.bytes());
@@ -340,12 +370,18 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
                     link = None;
                     let mut v = view.lock().unwrap();
                     v.ready = false;
+                    v.concealed = false;
+                    v.frame += 1;
                     v.status = "Reconnecting".into();
                 }
                 Event::Update(n, bytes) if current == Some(n) => {
                     if let Some(frame) = receiver.receive(&bytes)? {
                         log.confirm(frame.meta.seen);
-                        view.lock().unwrap().screen = Some(frame);
+                        let mut v = view.lock().unwrap();
+                        v.frame += 1;
+                        v.heard = Some(Instant::now());
+                        v.concealed = !frame.meta.echo && !frame.meta.modes.has(yon_screen::Modes::READS_KEYS) && log.bytes.is_empty();
+                        v.screen = Some(frame);
                     }
                     let ack = yon_wire::message::encode(&receiver.confirmation());
                     if let Some((_, l)) = &link {
@@ -388,4 +424,27 @@ pub unsafe extern "C" fn yon_call(request: *const c_char) -> *const c_char {
         *out = CString::new(value.to_string()).expect("JSON escapes NUL");
         out.as_ptr()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sudo_needs_the_current_hidden_prompt_and_never_submits() {
+        let (input, mut rx) = mpsc::channel(2);
+        let view = Arc::new(Mutex::new(View { ready: true, frame: 2, heard: Some(Instant::now()), ..Default::default() }));
+        let mut session = Some(Session { view: view.clone(), input });
+        let send = |session: &mut Option<Session>, frame, text: &str| call(session, Request::Secret { frame, text: text.into() });
+        assert!(send(&mut session, 2, "test").is_err());
+        view.lock().unwrap().concealed = true;
+        assert!(send(&mut session, 1, "test").is_err());
+        assert!(send(&mut session, 2, "test\r").is_err());
+        view.lock().unwrap().heard = Some(Instant::now() - Duration::from_secs(6));
+        assert!(send(&mut session, 2, "test").is_err());
+        view.lock().unwrap().heard = Some(Instant::now());
+        send(&mut session, 2, "test").unwrap();
+        assert!(send(&mut session, 2, "test").is_err());
+        assert!(matches!(rx.try_recv(), Ok(Request::Secret { text, .. }) if text == "test"));
+        assert!(rx.try_recv().is_err());
+    }
 }

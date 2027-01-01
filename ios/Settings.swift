@@ -50,8 +50,8 @@ struct SettingsView: View {
     @AppStorage("palette") private var palette = Palette.wave
     @State private var document: ProfileDocument?
     @State private var exporting = false
-    @State private var importing = false
-    @State private var importingKey = false
+    @State private var picker: ImportKind?
+    @State private var showFiles = false
     @State private var reading = false
     @State private var notice = ""
     @State private var reviewKey = ""
@@ -60,14 +60,16 @@ struct SettingsView: View {
     @State private var removing: String?
 
     var body: some View {
+        ScrollViewReader { reader in
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                Color.clear.frame(height: 1).id("top")
                 if reading { ProgressView("Opening file…") }
                 if !notice.isEmpty { Text(notice).foregroundColor(Theme.accent) }
                 if !review.isEmpty { pendingProfiles }
                 Text("Profiles").font(.headline)
                 VStack(spacing: 12) {
-                    action("Import profiles", "square.and.arrow.down") { importingKey = false; importing = true }
+                    action("Import profiles", "square.and.arrow.down") { picker = .profiles }
                     Divider()
                     action("Export profiles", "square.and.arrow.up") {
                         do { document = try ProfileDocument(store.profiles); exporting = true }
@@ -76,6 +78,9 @@ struct SettingsView: View {
                     Text("Share names, addresses, saved tunnels and archive status. Keys and host fingerprints stay here.")
                         .font(.footnote).foregroundColor(Theme.muted)
                 }.card()
+                Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
+                if showFiles { LocalImports { url, kind in read(url, kind, temporary: false) } }
+                QuickSettings()
                 appearance
                 Text("Device key").font(.headline)
                 KeyPanel(store: store).card()
@@ -90,41 +95,21 @@ struct SettingsView: View {
                                 .disabled(session.running && session.target?.identity == id)
                         }
                     }
-                    action("Import key", "key") { importingKey = true; importing = true }
+                    action("Import key", "key") { picker = .key }
                     Text("Copies an OpenSSH Ed25519 private key into this app. Use an encrypted key for passphrase protection.")
                         .font(.footnote).foregroundColor(Theme.muted)
                 }.card()
             }.padding(16)
         }
+        .onChange(of: reading) { _ in reader.scrollTo("top", anchor: .top) }
+        }
         .page("Settings")
         .disabled(reading)
-        // Android shares and cloud drives sometimes give JSON a generic file type.
-        // Validate the contents after picking, regardless of the filename.
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
-            let key = importingKey
-            reading = true
-            notice = ""
-            review = []
-            reviewKey = ""
-            Task { @MainActor in
-                defer { reading = false }
-                do {
-                    let url = try result.get()
-                    let data = try await Task.detached {
-                        try ImportFile.read(url, limit: key ? 65536 : 2 * 1024 * 1024)
-                    }.value
-                    if key {
-                        try store.importKey(data)
-                        notice = "Key imported. Choose it in a profile."
-                    } else {
-                        let items = try PortableProfile.read(data)
-                        guard items.count + store.profiles.count <= Profile.limit else { throw Failure("Up to 100 profiles") }
-                        review = items
-                    }
-                } catch is DecodingError {
-                    problem = "Choose a yon profiles JSON export. For a private key, use Import key."
-                } catch { problem = error.localizedDescription }
-            }
+        .sheet(item: $picker) { kind in
+            CopyPicker { url in
+                picker = nil
+                if let url { read(url, kind, temporary: true) }
+            }.ignoresSafeArea()
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "yon-profiles") {
             if case .failure(let error) = $0 { problem = error.localizedDescription }
@@ -139,6 +124,39 @@ struct SettingsView: View {
         .alert("Settings", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK") {}
         } message: { Text(problem ?? "") }
+    }
+
+    private func read(_ url: URL, _ kind: ImportKind, temporary: Bool) {
+        guard !reading else { return }
+        reading = true
+        notice = ""
+        problem = nil
+        review = []
+        reviewKey = ""
+        Task { @MainActor in
+            defer { reading = false }
+            do {
+                let data = try await Task.detached {
+                    defer {
+                        let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+                        if temporary && url.resolvingSymlinksInPath().path.hasPrefix(tmp + "/") {
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                    }
+                    return try ImportFile.read(url, limit: kind.limit)
+                }.value
+                if kind == .key {
+                    try store.importKey(data)
+                    notice = "Key imported. Choose it in a profile."
+                } else {
+                    let items = try PortableProfile.read(data)
+                    guard items.count + store.profiles.count <= Profile.limit else { throw Failure("Up to 100 profiles") }
+                    review = items
+                }
+            } catch is DecodingError {
+                problem = "Choose a yon profiles JSON export. For a private key, use Import key."
+            } catch { problem = error.localizedDescription }
+        }
     }
 
     private var pendingProfiles: some View {
@@ -210,7 +228,8 @@ private enum ImportFile {
         var result: Result<Data, Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { file in
             result = Result {
-                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true else {
                     throw Failure("Choose a regular file")
                 }
                 let handle = try FileHandle(forReadingFrom: file)

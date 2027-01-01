@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TunnelList: View {
     @Binding var items: [SavedTunnel]
+    var autosave = false
     let start: (SavedTunnel) -> Void
     @State private var expanded = false
     @State private var editing: SavedTunnel?
@@ -32,9 +33,9 @@ struct TunnelList: View {
                 }
                 Button { editing = nil; showEditor = true } label: { Label("Add tunnel", systemImage: "plus") }
                     .disabled(items.count >= 16)
-                Text("Save the profile to keep changes.").font(.caption).foregroundColor(Theme.muted)
+                if !autosave { Text("Save the profile to keep changes.").font(.caption).foregroundColor(Theme.muted) }
             }.padding(.top, 12)
-        }.card()
+        }.padding(.vertical, 4)
         .sheet(isPresented: $showEditor) { TunnelForm(items: $items, original: editing) }
         .alert("Remove tunnel?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
                presenting: removal) { item in

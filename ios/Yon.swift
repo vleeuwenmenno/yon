@@ -64,6 +64,7 @@ struct Screen: Decodable, Equatable {
 struct Reply: Decodable {
     let error, key, status, question: String?
     let ready, ended, hidden: Bool?
+    let prompt: UInt64?
     let screen: Screen?
 }
 
@@ -237,6 +238,7 @@ final class Session: ObservableObject {
     @Published private(set) var question: String?
     @Published var notice: String?
     @Published var hidden = false
+    @Published private(set) var prompt: UInt64?
     @Published var ctrl = false
     @Published var alt = false
     @Published var visible = false
@@ -260,6 +262,7 @@ final class Session: ObservableObject {
     func start(_ profile: Profile) {
         if running { finish() }
         target = profile
+        prompt = nil
         status = "Connecting"
         ready = false
         ended = false
@@ -301,6 +304,7 @@ final class Session: ObservableObject {
             if let value = reply.status, value != status { status = value }
             if let value = reply.ready, value != ready { ready = value }
             if let value = reply.hidden, hidden != value { hidden = value }
+            if reply.prompt != prompt { prompt = reply.prompt }
             if reply.question != question { question = reply.question }
             if let value = reply.screen {
                 screen = value
@@ -317,6 +321,7 @@ final class Session: ObservableObject {
         loop?.cancel()
         loop = nil
         ended = true
+        prompt = nil
         ready = false
         question = nil
         _ = try? Bridge.call("close")
@@ -398,6 +403,13 @@ final class GridView: UIView, UIKeyInput {
     private var cell = CGSize(width: 8, height: 16)
     private let inset: CGFloat = 6
     private let pad = CursorPad()
+    var quick: ((CGPoint) -> Void)?
+    private lazy var doubleTap: UITapGestureRecognizer = {
+        let recognizer = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
+        recognizer.numberOfTapsRequired = 2
+        return recognizer
+    }()
+    var shortcuts = true { didSet { doubleTap.isEnabled = shortcuts } }
 
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -418,7 +430,10 @@ final class GridView: UIView, UIKeyInput {
         accessibilityLabel = "Terminal"
         addSubview(pad)
         pad.send = { [weak self] arrow in self?.session?.move(arrow) }
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        let single = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        single.require(toFail: doubleTap)
+        addGestureRecognizer(doubleTap)
+        addGestureRecognizer(single)
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
         hold.minimumPressDuration = 0.35
         addGestureRecognizer(hold)
@@ -586,6 +601,10 @@ final class GridView: UIView, UIKeyInput {
 
     // MARK: Touch
 
+    @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
+        if live { quick?(tap.location(in: self)) }
+    }
+
     @objc private func tapped() {
         if live, !isFirstResponder { _ = becomeFirstResponder() }
     }
@@ -689,6 +708,8 @@ final class CursorPad: UIView {
 }
 
 struct TerminalGrid: UIViewRepresentable {
+    @AppStorage("quick.enabled") private var shortcuts = true
+    let quick: (CGPoint) -> Void
     @ObservedObject var session: Session
     let fontSize: Double
     @AppStorage("palette") private var palette = Palette.wave
@@ -710,6 +731,8 @@ struct TerminalGrid: UIViewRepresentable {
         }
         view.setFontSize(CGFloat(fontSize))
         view.live = session.live
+        view.quick = quick
+        if view.shortcuts != shortcuts { view.shortcuts = shortcuts }
     }
 }
 
@@ -1174,38 +1197,54 @@ struct HomeView: View {
     }
 
     private func row(_ profile: Profile, saved: Bool) -> some View {
-        HStack(spacing: 4) {
-            Button { tap(profile) } label: {
-                HStack(spacing: 14) {
-                    Text(profile.title.prefix(1).uppercased())
-                        .font(.headline)
-                        .foregroundColor(Theme.accent)
-                        .frame(width: 44, height: 44)
-                        .background(Theme.tint)
-                        .clipShape(RoundedRectangle(cornerRadius: 13))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(profile.title).font(.headline).foregroundColor(Theme.light)
-                        Text(profile.address).font(.subheadline).foregroundColor(Theme.muted)
-                        if !store.available(profile) { Text("Choose a key first").font(.caption).foregroundColor(Theme.warn) }
-                        if open(profile) {
-                            Text(session.question == nil ? "● Open session" : "● Waiting for your answer")
-                                .font(.caption).foregroundColor(session.live ? Theme.live : Theme.warn)
+        VStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Button { tap(profile) } label: {
+                    HStack(spacing: 14) {
+                        Text(profile.title.prefix(1).uppercased())
+                            .font(.headline)
+                            .foregroundColor(Theme.accent)
+                            .frame(width: 44, height: 44)
+                            .background(Theme.tint)
+                            .clipShape(RoundedRectangle(cornerRadius: 13))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(profile.title).font(.headline).foregroundColor(Theme.light)
+                            Text(profile.address).font(.subheadline).foregroundColor(Theme.muted)
+                            if !store.available(profile) { Text("Choose a key first").font(.caption).foregroundColor(Theme.warn) }
+                            if open(profile) {
+                                Text(session.question == nil ? "● Open session" : "● Waiting for your answer")
+                                    .font(.caption).foregroundColor(session.live ? Theme.live : Theme.warn)
+                            }
                         }
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .lineLimit(1)
-                    Spacer(minLength: 0)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("Connect to \(profile.title), \(profile.address)" + (open(profile) ? ", open" : ""))
+                Button { path.append(.edit(profile)) } label: {
+                    Image(systemName: saved ? "pencil" : "square.and.arrow.down")
+                        .foregroundColor(Theme.muted)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(saved ? "Edit \(profile.title)" : "Change or save \(profile.title)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Connect to \(profile.title), \(profile.address)" + (open(profile) ? ", open" : ""))
-            Button { path.append(.edit(profile)) } label: {
-                Image(systemName: saved ? "pencil" : "square.and.arrow.down")
-                    .foregroundColor(Theme.muted)
-                    .frame(width: 44, height: 44)
+            if saved && profile.archived != true {
+                Divider()
+                TunnelList(items: Binding(get: {
+                    store.profiles.first(where: { $0.id == profile.id })?.tunnels ?? []
+                }, set: { items in
+                    guard var copy = store.profiles.first(where: { $0.id == profile.id }) else { return }
+                    copy.tunnels = items
+                    do { try store.save(copy) } catch { problem = error.localizedDescription }
+                }), autosave: true) { item in
+                    var copy = profile
+                    copy.selectedTunnel = item
+                    tap(copy)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(saved ? "Edit \(profile.title)" : "Change or save \(profile.title)")
         }
         .card()
         .contextMenu {
@@ -1381,6 +1420,9 @@ private struct TunnelBrowser: UIViewControllerRepresentable {
 @MainActor
 struct TerminalView: View {
     @State private var browsing = false
+    @State private var wheel: CGPoint?
+    @State private var password: PasswordPrompt?
+    @AppStorage("quick.sudo") private var assist = false
     @ObservedObject var session: Session
     let desk: Desk
     @AppStorage("fontSize") private var fontSize = 13.0
@@ -1417,8 +1459,15 @@ struct TerminalView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.raised)
             }
-            TerminalGrid(session: session, fontSize: fontSize)
-                .overlay { if !session.live { cover } }
+            TerminalGrid(quick: { wheel = $0 }, session: session, fontSize: fontSize)
+                .overlay {
+                    if !session.live { cover }
+                    else if let wheel { QuickCircle(point: wheel, choose: perform) }
+                }
+                .onChange(of: session.live) { if !$0 { wheel = nil; password = nil; paste = nil } }
+                .sheet(item: $password) { prompt in
+                    PasswordSheet(prompt: prompt, session: session).presentationDetents([.medium, .large])
+                }
             keys
         }
         .background(Theme.background.ignoresSafeArea())
@@ -1433,6 +1482,9 @@ struct TerminalView: View {
     private var menu: some View {
         Menu {
             Button { desk.visit(.new) } label: { Label("New connection", systemImage: "plus") }
+            if assist {
+                Button { perform(.sudo) } label: { Label("Sudo password", systemImage: "key") }.disabled(!session.live)
+            }
             Button { askPaste() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
                 .disabled(!session.live)
             Button { UIPasteboard.general.string = session.screen?.text } label: {
@@ -1444,6 +1496,31 @@ struct TerminalView: View {
             }
         } label: { BarIcon("ellipsis.circle") }
         .accessibilityLabel("Session options")
+    }
+
+    private func perform(_ action: QuickAction?) {
+        wheel = nil
+        guard session.live, let action else { return }
+        session.notice = nil
+        switch action {
+        case .paste: askPaste()
+        case .copy: UIPasteboard.general.string = session.screen?.text
+        case .escape: session.send("\u{1b}")
+        case .interrupt: session.send("\u{03}")
+        case .end: session.send("\u{04}")
+        case .tab: session.send("\t")
+        case .keyboard: session.grid?.toggleKeyboard()
+        case .sudo:
+            guard assist else {
+                session.notice = "Enable Sudo password in Settings first."
+                return
+            }
+            guard let frame = session.prompt, let target = session.target else {
+                session.notice = "Wait for a hidden password prompt on a live connection."
+                return
+            }
+            password = PasswordPrompt(id: frame, account: target.address)
+        }
     }
 
     private func askPaste() {
