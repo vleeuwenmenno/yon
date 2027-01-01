@@ -253,6 +253,14 @@ A real session with `apt update` and an install, before these changes: 60 KB, ag
 
 The tunnel has the lowest priority, but that does not help with packets that already wait in the router.
 
+## SFTP over yon
+
+OpenSSH `sftp -D` can run a local wrapper that calls `yon HOST /usr/lib/ssh/sftp-server`. The server path varies by distribution. This uses the binary command channel and requires permission to run that command. No SSH daemon or second encrypted tunnel is involved.
+
+[Run the test](../tests/sftp.py) with `tests/moving.sh python3 sftp.py` after a release build. With 133 ms each way and no added loss, uploading 16 MiB took **9.04 s** (1.77 MiB/s) and downloading took **8.99 s** (1.78 MiB/s). On loopback, a separate check gave 140.6 MiB/s up and 140.7 MiB/s down. Each figure is the median of three fresh connections including startup. Each transfer matched the original random bytes.
+
+These are desktop measurements. We have no SSH baseline for this workload yet.
+
 ## Reviews
 
 Two AI models reviewed the code on 30 December 2026. That is no replacement for the external review.

@@ -5,7 +5,7 @@
 Open a CI run in GitHub Actions and download the artifact from its summary. The two mobile builds stay there for 14 days. They are excluded from desktop releases.
 
 - **android-arm64** contains the Android client. Each run signs with a fresh disposable key. The CI app installs alongside the local preview with separate data. To replace a previous CI build, uninstall that CI app first. This deletes its device key and requires authorizing a new one. Use the local build below to keep the same key across updates.
-- **ios-diagnostic-unsigned** contains a diagnostic app for iPhone running iOS 16 or later. It checks cursor movement in the terminal model and creates the QUIC client configuration offline. It cannot connect to a server. A stock iPhone requires signing and provisioning before installation.
+- **ios-unsigned** contains the [iPhone preview](#iphone-preview) for iOS 16 or later. Sign it before installation.
 
 ## Android preview
 
@@ -75,20 +75,38 @@ Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign comp
 
 For an x86-64 emulator add the `x86_64-linux-android` target and run `android/build.sh x86_64`. Test with a disposable user-mode server listening on loopback. Use `10.0.2.2` from the emulator. Verify first contact, rejection of a different host key, an unchanged shell PID across server restart, reconnection after an app update and cleanup on disconnect.
 
-## Build the iPhone diagnostic on macOS
+## iPhone preview
 
-Select Xcode with the iPhone SDK installed. The build links the Rust libraries into a SwiftUI app and writes `target/packages/yon-diagnostic-unsigned.ipa`. It needs no Apple account.
+The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The key bar includes Esc, Tab, Ctrl, Alt and arrows.
+
+1. Copy the device public key to the server account’s `~/.ssh/authorized_keys`.
+2. Connect with the host, user and port (444 by default). Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the server before accepting. A changed host key blocks login.
+3. To test reconnects, run `tty`, change networks and check the same shell and terminal are still there. Also try locking and unlocking the phone during a command.
+
+The Ed25519 key is an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
+
+This preview displays the current screen only. Scrollback, mouse reporting, composing keyboards, imported keys, tunnels and multiple sessions are still to come. The Linux bridge test covers login, resize and reconnect. Device testing is pending.
+
+### Sideload from Linux
+
+The CI download already contains the compiled app. Extract the artifact ZIP, keeping the IPA intact. Use [xtool](https://xtool.sh/documentation/xtool/installation-linux/) with usbmuxd and a paired iPhone. Unlock the phone, connect over USB and trust the computer. Sign in locally with your Apple Account.
+
+```sh
+xtool auth login --mode password
+xtool install --usb yon-ios-unsigned.ipa
+```
+
+A free [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/) has short-lived provisioning. Keep signing credentials off CI.
+
+### Build on macOS
+
+Select Xcode with the iPhone SDK installed. The build writes `target/packages/yon-ios-unsigned.ipa`. It needs no Apple account.
 
 ```sh
 rustup target add aarch64-apple-ios
 ios/build.sh
 ```
 
-## Planned iOS client
+### Proposed sudo assistance
 
-1. Extract the connection loop in [connect.rs](../crates/yon/src/connect.rs) from the CLI. Keep the desktop client using the same code. Expose host verification, login, input, resize, screen updates and disconnect to the app.
-2. Use a separate device key protected by platform storage. Show its public key for enrollment. Require explicit first-contact confirmation and refuse changed host keys. Keep the session return key in memory.
-3. Draw the cells from [yon-screen](../crates/screen/src/lib.rs) in a native terminal view. Provide Ctrl, Esc, Tab and arrow keys. Test paste, wide characters, scrollback and resizing with the keyboard open.
-4. Switch from Wi-Fi to cellular during a command, background the app and reopen it. Verify the same shell PID and exactly-once input. If the OS killed the app, report that the return key was lost.
-
-For personal testing, [Xcode Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/) works with a free Apple Account. Provisioning expires after seven days. An unsigned IPA alone cannot be installed on a stock iPhone. Keep personal signing credentials off CI.
+An optional setting could offer a password-manager action when a sudo prompt appears and echo is off. Leave it off by default. A remote program can imitate both signals. Show the verified destination and account, require a fresh user action for each fill and cancel on reconnect or a changed prompt. Never send a password from prompt detection alone or store it in profiles, snippets or logs.
