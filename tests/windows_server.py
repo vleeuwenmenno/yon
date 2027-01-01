@@ -60,7 +60,8 @@ def run(*arguments, key=mine, **more):
 
 
 def sessions():
-    return sum(name.startswith("yon-session") for _, name in common.from_directory(at))
+    path = os.path.realpath(os.path.join(at, "yon-session.exe"))
+    return len(common.processes(f"$_.ExecutablePath -eq '{path}'", names=("yon-session.exe",)))
 
 
 class Window:
@@ -115,7 +116,8 @@ check("keys that others can write do not count", b"none of your keys" in run("-n
 subprocess.run(["icacls", allowed, "/remove", "*S-1-1-0"], capture_output=True)
 check("and do again after that", run("-n", HOST, "echo in").stdout.split() == [b"in"])
 time.sleep(1)
-check("nothing is left behind", sessions() == 0, str(sessions()))
+remaining = sessions()
+check("nothing is left behind", remaining == 0, str(remaining))
 
 w = Window(*options, "-i", mine, HOST)
 check("a prompt", w.wait(r"^PS .*> *$"), w.text())
@@ -165,8 +167,8 @@ check("the status of the shell", w.ended() == 5, str(w.process.exitstatus))
 
 
 
-def pings(address=f"{net}."):
-    return common.processes(f"$_.Name -eq 'PING.EXE' -and $_.CommandLine -like '*{address}*'")
+def pings():
+    return common.processes(f"$_.Name -eq 'PING.EXE' -and $_.CommandLine -like '*{net}.*'", names=("PING.EXE",))
 
 
 common.later(lambda: common.end(pings()))
@@ -180,11 +182,16 @@ for n in range(6):
     leaving.wait(re.escape(later_ping))
     leaving.type("\r~.")
     leaving.ended()
-    start = time.time()
-    while (sessions() or pings()) and time.time() - start < 20:
+    start = time.monotonic()
+    while True:
+        remaining, running = sessions(), pings()
+        elapsed = time.monotonic() - start
+        if not (remaining or running) or elapsed >= 20:
+            break
         time.sleep(0.2)
-    check(f"leaving ends what runs there, after {time.time() - start:.1f} s", not sessions() and not pings(), f"{sessions()} {pings()}")
-    common.end(pings(later_ping))
+    check(f"leaving ends what runs there, after {elapsed:.1f} s", not remaining and not running, f"{remaining} {running}")
+    common.end(running)
+
 
 data = os.urandom(5_000_000)
 
@@ -220,6 +227,7 @@ done = run("-A", "-n", HOST, command)
 check("lending an SSH agent", b"yon-agent" in done.stdout and b"other" in done.stdout, str(done))
 check("but not for removing keys", b"other" in subprocess.run([ssh_add, "-l"], capture_output=True).stdout)
 time.sleep(2)  # to hear that the last ones left
-check("only the tunnel is left, whose client was killed and could come back", sessions() == 1, str(sessions()))
+remaining = sessions()
+check("only the tunnel is left, whose client was killed and could come back", remaining == 1, str(remaining))
 server.kill()
 sys.exit(failed)
