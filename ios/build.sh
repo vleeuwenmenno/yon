@@ -15,7 +15,7 @@ mkdir -p "$app" target/packages
 cp ios/Info.plist LICENSE "$app/"
 libs=target/aarch64-apple-ios/release
 xcrun --sdk iphoneos swiftc -parse-as-library -O -target "arm64-apple-ios$minimum" \
-    -import-objc-header ios/yon.h ios/Yon.swift "$libs/libyon_ios.a" \
+    -import-objc-header ios/yon.h ios/*.swift "$libs/libyon_ios.a" \
     -framework Security -framework SystemConfiguration -lc++ -lz -o "$app/yon"
 plutil -lint "$app/Info.plist"
 xcrun lipo "$app/yon" -verify_arch arm64

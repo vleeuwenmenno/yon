@@ -62,7 +62,7 @@ struct Screen: Decodable, Equatable {
 
 struct Reply: Decodable {
     let error, key, status, question: String?
-    let ready, ended: Bool?
+    let ready, ended, hidden: Bool?
     let screen: Screen?
 }
 
@@ -75,7 +75,7 @@ struct Failure: LocalizedError {
 enum Bridge {
     @MainActor @discardableResult
     static func call(_ op: String, _ values: [String: Any] = [:]) throws -> Reply {
-        if op == "key" || op == "connect" {
+        if op == "key" || op == "connect" || op == "import" {
             var dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/yon", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700, .protectionKey: FileProtectionType.complete])
@@ -139,6 +139,12 @@ struct Profile: Codable, Hashable, Identifiable {
     var id = UUID()
     var name, host, user: String
     var port: Int
+    var archived: Bool?
+    var tunnels: [SavedTunnel]?
+    var identity: String?
+    var selectedTunnel: SavedTunnel?
+
+    var keyID: String { identity ?? "device_key" }
 
     init(id: UUID = UUID(), name: String, host: String, user: String, port: String) throws {
         self.id = id
@@ -155,7 +161,7 @@ struct Profile: Codable, Hashable, Identifiable {
         let hidden = (self.name + self.user).unicodeScalars.contains {
             $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
         }
-        if hidden || self.user.count > 128 || self.name.count > 80 {
+        if hidden || self.user.utf16.count > 128 || self.name.utf16.count > 80 {
             throw Failure("Check the username and profile name")
         }
     }
@@ -174,6 +180,7 @@ struct GridSize: Equatable {
 @MainActor
 final class Store: ObservableObject {
     @Published private(set) var profiles: [Profile] = []
+    @Published private(set) var identities = UserDefaults.standard.dictionary(forKey: "identities") as? [String:String] ?? [:]
     @Published private(set) var last: Profile?
     @Published private(set) var key = ""
     @Published private(set) var keyError: String?
@@ -201,6 +208,34 @@ final class Store: ObservableObject {
         }
     }
 
+    func importKey(_ data: Data) throws {
+        let id = UUID().uuidString
+        guard let text = String(data: data, encoding: .utf8),
+              let fingerprint = try Bridge.call("import", ["id": id, "text": text]).key else {
+            throw Failure("Expected an OpenSSH private key")
+        }
+        identities[id] = fingerprint
+        defaults.set(identities, forKey: "identities")
+    }
+
+    func removeKey(_ id: String) throws {
+        try Bridge.call("remove", ["id": id])
+        identities[id] = nil
+        defaults.set(identities, forKey: "identities")
+        for index in profiles.indices where profiles[index].identity == id { profiles[index].identity = "" }
+        write(profiles, "profiles")
+        if var p = last, p.identity == id { p.identity = ""; remember(p) }
+    }
+
+    func available(_ profile: Profile) -> Bool {
+        profile.keyID == "device_key" || identities[profile.keyID] != nil
+    }
+
+    func append(_ items: [Profile]) {
+        profiles.append(contentsOf: items)
+        write(profiles, "profiles")
+    }
+
     func save(_ profile: Profile) throws {
         if profile.name.isEmpty { throw Failure("Name this profile to save it") }
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
@@ -218,8 +253,10 @@ final class Store: ObservableObject {
     }
 
     func remember(_ profile: Profile) {
-        last = profile
-        write(profile, "last")
+        var copy = profile
+        copy.selectedTunnel = nil
+        last = copy
+        write(copy, "last")
     }
 
     private func write<T: Encodable>(_ value: T, _ name: String) {
@@ -235,6 +272,7 @@ final class Session: ObservableObject {
     @Published private(set) var ended = false
     @Published private(set) var question: String?
     @Published var notice: String?
+    @Published var hidden = false
     @Published var ctrl = false
     @Published var alt = false
     @Published var visible = false
@@ -285,8 +323,12 @@ final class Session: ObservableObject {
         do {
             if sent == nil {
                 sent = size
-                try Bridge.call("connect", ["host": target.host, "user": target.user, "port": target.port,
-                                            "cols": size.cols, "rows": size.rows])
+                var request: [String:Any] = ["host": target.host, "user": target.user, "port": target.port,
+                    "identity": target.keyID, "cols": size.cols, "rows": size.rows]
+                if let t = target.selectedTunnel {
+                    request["tunnel"] = ["phone": t.phone, "host": t.host, "server": t.server] as [String:Any]
+                }
+                try Bridge.call("connect", request)
             } else if ready, sent != size {
                 sent = size
                 try Bridge.call("resize", ["cols": size.cols, "rows": size.rows])
@@ -294,6 +336,7 @@ final class Session: ObservableObject {
             let reply = try Bridge.call("poll")
             if let value = reply.status, value != status { status = value }
             if let value = reply.ready, value != ready { ready = value }
+            if let value = reply.hidden, hidden != value { hidden = value }
             if reply.question != question { question = reply.question }
             if let value = reply.screen {
                 screen = value
@@ -320,6 +363,13 @@ final class Session: ObservableObject {
         target = nil
         screen = nil
         visible = false
+    }
+
+    func unlock(_ value: String) {
+        guard hidden, question != nil else { return }
+        question = nil
+        do { try Bridge.call("unlock", ["passphrase": value]) }
+        catch { status = error.localizedDescription; finish() }
     }
 
     func trust(_ accept: Bool) {
@@ -376,6 +426,8 @@ extension UIColor {
 final class GridView: UIView, UIKeyInput {
     weak var session: Session?
     private var screen: Screen?
+    var palette = Palette.wave
+    var heavy = false
     private var fontSize: CGFloat = 0
     private var regular = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
     private var bold = UIFont.monospacedSystemFont(ofSize: 13, weight: .bold)
@@ -456,17 +508,17 @@ final class GridView: UIView, UIKeyInput {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        context.setFillColor(UIColor(rgb: Theme.backgroundRGB).cgColor)
+        context.setFillColor(UIColor(rgb: palette.colors[0]).cgColor)
         context.fill(bounds)
         guard let screen = screen else { return }
         for run in screen.runs where run.bg != Theme.backgroundRGB {
-            context.setFillColor(UIColor(rgb: run.bg).cgColor)
+            context.setFillColor(UIColor(rgb: palette.rgb(run.bg)).cgColor)
             context.fill(box(run.x, run.y, run.width))
         }
         for run in screen.runs {
-            let font = run.bold ? bold : regular
+            let font = run.bold || heavy ? bold : regular
             for piece in run.pieces where piece.text.contains(where: { $0 != " " }) {
-                let line = self.line(piece.text, font, run.fg)
+                let line = self.line(piece.text, font, palette.rgb(run.fg))
                 let wanted = CGFloat(piece.width) * cell.width
                 let natural = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
                 let squeeze = natural > wanted + 0.5 ? wanted / natural : 1
@@ -675,6 +727,8 @@ final class CursorPad: UIView {
 struct TerminalGrid: UIViewRepresentable {
     @ObservedObject var session: Session
     let fontSize: Double
+    @AppStorage("palette") private var palette = Palette.wave
+    @AppStorage("bold") private var heavy = false
 
     func makeUIView(context: Context) -> GridView {
         let view = GridView()
@@ -685,6 +739,11 @@ struct TerminalGrid: UIViewRepresentable {
     }
 
     func updateUIView(_ view: GridView, context: Context) {
+        if view.palette != palette || view.heavy != heavy {
+            view.palette = palette
+            view.heavy = heavy
+            view.setNeedsDisplay()
+        }
         view.setFontSize(CGFloat(fontSize))
         view.live = session.live
     }
@@ -750,7 +809,7 @@ struct YonApp: App {
 }
 
 enum Route: Hashable {
-    case new, edit(Profile), key
+    case new, edit(Profile), settings, local
 }
 
 @MainActor
@@ -771,7 +830,8 @@ struct RootView: View {
                         switch route {
                         case .new: EditorView(store: store, original: nil, connect: connect)
                         case .edit(let profile): EditorView(store: store, original: profile, connect: connect)
-                        case .key: KeyView(store: store)
+                        case .settings: SettingsView(store: store, session: session)
+                        case .local: LocalConsole(store: store, connect: connect)
                         }
                     }
             }
@@ -793,6 +853,7 @@ struct RootView: View {
     }
 
     private func connect(_ profile: Profile) {
+        guard store.available(profile) else { path = [.edit(profile)]; return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         path = []
         store.remember(profile)
@@ -807,6 +868,8 @@ struct HomeView: View {
     @ObservedObject var session: Session
     let connect: @MainActor (Profile) -> Void
     @State private var deleting: Profile?
+    @State private var archive = false
+    @State private var problem: String?
 
     /// A quick connection that no profile covers.
     private var recent: Profile? {
@@ -822,13 +885,21 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let target = session.target, session.running { current(target) }
+                Button { path.append(.local) } label: {
+                    Label("Local console", systemImage: "terminal").frame(maxWidth: .infinity, alignment: .leading).card()
+                }.buttonStyle(.plain)
                 if store.profiles.isEmpty && recent == nil {
                     welcome
                 } else {
                     Text(store.profiles.isEmpty ? "Save a connection to keep it here" : "Tap to connect · Hold for options")
                         .font(.subheadline)
                         .foregroundColor(Theme.muted)
-                    ForEach(store.profiles) { profile in row(profile, saved: true) }
+                    ForEach(store.profiles.filter { $0.archived != true }) { profile in row(profile, saved: true) }
+                    if store.profiles.contains(where: { $0.archived == true }) {
+                        DisclosureGroup("Archive", isExpanded: $archive) {
+                            ForEach(store.profiles.filter { $0.archived == true }) { profile in row(profile, saved: true) }
+                        }.padding(.vertical, 8)
+                    }
                     Button { path.append(.new) } label: { Label("New connection", systemImage: "plus") }
                         .buttonStyle(WideButton(primary: store.profiles.isEmpty))
                     if let recent = recent {
@@ -843,10 +914,13 @@ struct HomeView: View {
         .page("Profiles")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { path.append(.key) } label: { Image(systemName: "key") }
-                    .accessibilityLabel("Device key")
+                Button { path.append(.settings) } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
             }
         }
+        .alert("Profiles", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(problem ?? "") }
         .alert("Delete this profile?", isPresented: confirming, presenting: deleting) { profile in
             Button("Delete", role: .destructive) { store.delete(profile) }
             Button("Cancel", role: .cancel) {}
@@ -879,6 +953,7 @@ struct HomeView: View {
                 .foregroundColor(Theme.muted)
             KeyPanel(store: store)
             Button("New connection") { path.append(.new) }.buttonStyle(WideButton(primary: true))
+            Button("Import profiles") { path.append(.settings) }.buttonStyle(WideButton())
         }
         .card()
     }
@@ -895,6 +970,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(profile.title).font(.headline).foregroundColor(Theme.light)
                         Text(profile.address).font(.subheadline).foregroundColor(Theme.muted)
+                        if !store.available(profile) { Text("Choose a key first").font(.caption).foregroundColor(Theme.warn) }
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
@@ -918,6 +994,25 @@ struct HomeView: View {
                 Label(saved ? "Edit" : "Change or save", systemImage: "pencil")
             }
             if saved {
+                Button(profile.archived == true ? "Restore" : "Archive") {
+                    var copy = profile
+                    copy.archived = profile.archived != true
+                    do { try store.save(copy) } catch { problem = error.localizedDescription }
+                }
+                Button("Duplicate") {
+                    var copy = profile
+                    copy.id = UUID()
+                    copy.archived = false
+                    var number = 1
+                    repeat {
+                        let suffix = number == 1 ? " (copy)" : " (copy \(number))"
+                        var name = profile.name
+                        while name.utf16.count + suffix.utf16.count > 80 { name.removeLast() }
+                        copy.name = name + suffix
+                        number += 1
+                    } while store.profiles.contains(where: { $0.name == copy.name })
+                    do { try store.save(copy) } catch { problem = error.localizedDescription }
+                }
                 Button(role: .destructive) { deleting = profile } label: { Label("Delete", systemImage: "trash") }
             }
         }
@@ -962,24 +1057,6 @@ struct KeyPanel: View {
 }
 
 @MainActor
-struct KeyView: View {
-    @ObservedObject var store: Store
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Add this public key to ~/.ssh/authorized_keys on each server.").foregroundColor(Theme.muted)
-                KeyPanel(store: store)
-                Text("The private key stays inside this app.").font(.footnote).foregroundColor(Theme.muted)
-            }
-            .card()
-            .padding(16)
-        }
-        .page("Device key")
-    }
-}
-
-@MainActor
 struct EditorView: View {
     @ObservedObject var store: Store
     let original: Profile?
@@ -989,6 +1066,8 @@ struct EditorView: View {
     @State private var host: String
     @State private var user: String
     @State private var port: String
+    @State private var identity: String
+    @State private var tunnels: [SavedTunnel]
     @State private var problem: String?
 
     init(store: Store, original: Profile?, connect: @escaping @MainActor (Profile) -> Void) {
@@ -998,6 +1077,8 @@ struct EditorView: View {
         _name = State(initialValue: original?.name ?? "")
         _host = State(initialValue: original?.host ?? "")
         _user = State(initialValue: original?.user ?? "")
+        _identity = State(initialValue: original?.keyID ?? "device_key")
+        _tunnels = State(initialValue: original?.tunnels ?? [])
         _port = State(initialValue: String(original?.port ?? 444))
     }
 
@@ -1010,6 +1091,14 @@ struct EditorView: View {
                 field("Username", "Your account on the server", $user)
                 field("Port", "444", $port).keyboardType(.numberPad)
                 field("Profile name", saved ? "Name" : "Only needed to save", $name)
+                Picker("Sign in with", selection: $identity) {
+                    if identity.isEmpty { Text("Choose a key").tag("") }
+                    Text("Device key").tag("device_key")
+                    ForEach(store.identities.keys.sorted(), id: \.self) { id in
+                        Text(store.identities[id] ?? "").tag(id)
+                    }
+                }.pickerStyle(.menu).card()
+                TunnelList(items: $tunnels) { submit(save: false, tunnel: $0) }
                 if let problem = problem {
                     Label(problem, systemImage: "exclamationmark.circle").foregroundColor(Theme.danger)
                 }
@@ -1038,9 +1127,14 @@ struct EditorView: View {
         }
     }
 
-    private func submit(save: Bool) {
+    private func submit(save: Bool, tunnel: SavedTunnel? = nil) {
         do {
-            let profile = try Profile(id: original?.id ?? UUID(), name: name, host: host, user: user, port: port)
+            var profile = try Profile(id: original?.id ?? UUID(), name: name, host: host, user: user, port: port)
+            profile.identity = identity
+            profile.tunnels = tunnels
+            profile.archived = original?.archived
+            profile.selectedTunnel = tunnel
+            guard store.available(profile) else { throw Failure("Choose a key first") }
             if save {
                 try store.save(profile)
                 dismiss()
@@ -1057,6 +1151,7 @@ struct EditorView: View {
 struct TerminalView: View {
     @ObservedObject var session: Session
     @AppStorage("fontSize") private var fontSize = 13.0
+    @State private var passphrase = ""
     @State private var closing = false
     @State private var paste: String?
 
@@ -1067,6 +1162,10 @@ struct TerminalView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if session.live, let tunnel = session.target?.selectedTunnel,
+               let url = URL(string: "http://127.0.0.1:\(tunnel.phone)") {
+                Link("Open \(tunnel.title) on port \(tunnel.phone)", destination: url).padding(8)
+            }
             if let notice = session.notice {
                 Text(notice)
                     .font(.footnote)
@@ -1150,7 +1249,12 @@ struct TerminalView: View {
             Theme.background.opacity(session.question == nil ? 0.8 : 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let question = session.question {
+                    if session.hidden && session.question != nil {
+                        Text("Unlock private key").font(.headline)
+                        SecureField("Passphrase", text: $passphrase).textFieldStyle(.roundedBorder)
+                        Button("Unlock") { session.unlock(passphrase); passphrase = "" }.buttonStyle(WideButton(primary: true))
+                        Button("Cancel") { passphrase = ""; session.close() }.buttonStyle(WideButton())
+                    } else if let question = session.question {
                         Label("Check this server", systemImage: "lock.shield")
                             .font(.title3.bold()).foregroundColor(Theme.light)
                         Text(question)
