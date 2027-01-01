@@ -22,7 +22,7 @@ Expand Tunnels on a profile with no rules and one with saved rules. Check save, 
 
 Android MainActivity.java and Screens.java manage multiple shells and independent tunnel tabs. TerminalDeck.java and RadialMenu.java own the keypad and up to eight shortcuts. Android has a local system shell with access to app data. Verify that closing it stops foreground and background jobs.
 
-iPhone Yon.swift supports one remote session alongside LocalConsole.swift. A tunnel belongs to its remote shell. Quick.swift has four configurable positions. The local console runs built-in commands only. Remote scrollback, mouse reporting and composing keyboards still differ. Check the same profile aliases, history, editing, Ctrl-C and speedtest cancellation on both platforms. A speed test can use about 31 MB plus overhead and measures short transfers.
+iPhone Yon.swift supports one remote session alongside LocalConsole.swift. A tunnel belongs to its remote shell. Quick.swift has four configurable positions. TerminalDeck.swift and Keys.swift mirror the Android shortcut strip and keypad. Run tests/mobile_keys.swift from the repository root as in CI. History searches the visible screen on iPhone. The local console keeps dedicated editing keys. The local console runs built-in commands only. Remote scrollback, mouse reporting and composing keyboards still differ. Check the same profile aliases, history, editing, Ctrl-C and speedtest cancellation on both platforms. A speed test can use about 31 MB plus overhead and measures short transfers.
 
 ## Preview verification
 

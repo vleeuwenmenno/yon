@@ -45,9 +45,7 @@ enum Palette: String, CaseIterable {
 struct SettingsView: View {
     @ObservedObject var store: Store
     @ObservedObject var session: Session
-    @AppStorage("fontSize") private var size = 13.0
-    @AppStorage("bold") private var bold = false
-    @AppStorage("palette") private var palette = Palette.wave
+
     @State private var document: ProfileDocument?
     @State private var exporting = false
     @State private var picker: ImportKind?
@@ -81,7 +79,7 @@ struct SettingsView: View {
                     Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
                     if showFiles { LocalImports { url, kind in read(url, kind, temporary: false) } }
                     QuickSettings()
-                    appearance
+                    TerminalAppearance()
                     Text("Device key").font(.headline)
                     KeyPanel(store: store).card()
                     Text("Imported keys").font(.headline)
@@ -193,7 +191,14 @@ struct SettingsView: View {
         Button(action: tap) { Label(title, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading) }
     }
 
-    private var appearance: some View {
+}
+
+struct TerminalAppearance: View {
+    @AppStorage("fontSize") private var size = 13.0
+    @AppStorage("bold") private var bold = false
+    @AppStorage("palette") private var palette = Palette.wave
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Appearance").font(.headline)
             VStack(spacing: 12) {

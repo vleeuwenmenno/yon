@@ -94,42 +94,6 @@ enum Bridge {
     }
 }
 
-enum Arrow: String, CaseIterable {
-    case up = "A", down = "B", right = "C", left = "D"
-}
-
-enum Keys {
-    static func arrow(_ arrow: Arrow, app: Bool, ctrl: Bool = false, alt: Bool = false) -> String {
-        let modifier = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0)
-        if modifier > 1 { return "\u{1b}[1;\(modifier)\(arrow.rawValue)" }
-        return (app ? "\u{1b}O" : "\u{1b}[") + arrow.rawValue
-    }
-
-    static func text(_ text: String, ctrl: Bool = false, alt: Bool = false) -> String {
-        var result = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
-        if ctrl, result.unicodeScalars.count == 1, let value = result.unicodeScalars.first?.value {
-            switch value {
-            case 0x40...0x5f, 0x61...0x7a: result = String(UnicodeScalar(UInt8(value & 0x1f)))
-            case 0x20: result = "\0"
-            case 0x2f: result = "\u{1f}"
-            case 0x3f: result = "\u{7f}"
-            default: break
-            }
-        }
-        return alt ? "\u{1b}" + result : result
-    }
-
-    /// Pasted text may not carry escape sequences or other control characters.
-    static func paste(_ text: String) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in Keys.text(text).unicodeScalars
-        where scalar == "\r" || scalar == "\t" || scalar.properties.generalCategory != .control {
-            scalars.append(scalar)
-        }
-        return String(scalars)
-    }
-}
-
 struct GridSize: Equatable {
     let cols, rows: Int
 }
@@ -380,7 +344,7 @@ final class Session: ObservableObject {
         send(Keys.arrow(arrow, app: screen?.app_cursor ?? false, ctrl: ctrl, alt: alt))
     }
 
-    private func release() {
+    func release() {
         if ctrl { ctrl = false }
         if alt { alt = false }
     }
@@ -1581,20 +1545,8 @@ struct TerminalView: View {
     }
 
     private var keys: some View {
-        HStack(spacing: 5) {
-            TerminalKey("Esc") { session.type("\u{1b}") }
-            TerminalKey("Tab") { session.type("\t") }
-            TerminalKey("Ctrl", on: session.ctrl) { session.ctrl.toggle() }
-            TerminalKey("Alt", on: session.alt) { session.alt.toggle() }
-            TerminalKey("Left", icon: "arrow.left") { session.press(.left) }
-            TerminalKey("Up", icon: "arrow.up") { session.press(.up) }
-            TerminalKey("Down", icon: "arrow.down") { session.press(.down) }
-            TerminalKey("Right", icon: "arrow.right") { session.press(.right) }
-            TerminalKey("Show or hide keyboard", icon: "keyboard") { session.grid?.toggleKeyboard() }
-        }
-        .padding(6)
-        .background(Theme.card)
-        .disabled(!session.live)
-        .opacity(session.live ? 1 : 0.4)
+        TerminalDeck(session: session, paste: askPaste, sudo: { perform(.sudo) })
+            .disabled(!session.live)
+            .opacity(session.live ? 1 : 0.4)
     }
 }

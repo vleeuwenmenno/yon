@@ -104,6 +104,10 @@ jobs:
         run: |
           swiftc -parse-as-library ios/Profiles.swift tests/mobile_profiles.swift -o "$RUNNER_TEMP/profiles"
           "$RUNNER_TEMP/profiles" > /dev/null
+      - name: Check iPhone key sequences and shortcut layout against Android
+        run: |
+          swiftc -parse-as-library ios/Keys.swift tests/mobile_keys.swift -o "$RUNNER_TEMP/keys"
+          "$RUNNER_TEMP/keys"
       - run: ios/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ios-unsigned, path: "target/packages/*.ipa", if-no-files-found: error, retention-days: 14 }

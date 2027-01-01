@@ -109,7 +109,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview9-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview10-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
@@ -128,7 +128,7 @@ Expand **Tunnels** on a saved profile to add or edit a rule directly. In the pro
 
 **Local console** has an inline prompt, scrollback and in-memory history. Use Up and Down to recall commands, Home and End to move, and Ctrl-C to stop. Network cancellation takes effect between reads and writes. The house minimizes either tab without stopping it. The gear opens Settings. Use `yon --profiles`, `yon "My laptop"`, `yon user@host`, `dig HOST` for resolved IP addresses, `ping HOST [PORT]` for a TCP connection time including DNS (default port 443), or `speedtest` for the same Cloudflare transfer sizes as Android. There is no system shell, package manager or external program execution.
 
-The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The key bar includes Esc, Tab, Ctrl, Alt and arrows.
+The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The remote shortcut bar matches Android. Tap the grid to open Keypad, Snippets, History or Themes. **Keypad → Customize** changes the nine shortcuts. The keyboard button returns to typing. Ctrl and Alt modify one key. History searches visible text only and asks before inserting a line. Previous, Next and Ctrl-R use shell history. Snippets are stored in plain text on the phone. Keep passwords out of them. Use Sudo for a verified hidden-input session and the profile for tunnels. The local console keeps its line editing and recall buttons.
 
 1. Copy the device public key to the server account’s `~/.ssh/authorized_keys`.
 2. Connect with the host, user and port (444 by default). Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the server before accepting. A changed host key blocks login.
@@ -136,7 +136,7 @@ The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) dir
 
 The generated Ed25519 key is an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
 
-This preview supports one local console and one remote session at a time. Android also supports multiple remote tabs, independent tunnel tabs, remote scrollback and a customizable keypad. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
+This preview supports one local console and one remote session at a time. Android also supports multiple remote tabs, independent tunnel tabs, and remote scrollback. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
 
 ### Keeping the apps compatible
 
