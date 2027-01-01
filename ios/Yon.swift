@@ -439,8 +439,8 @@ final class GridView: UIView, UIKeyInput {
     func setFontSize(_ size: CGFloat) {
         guard size != fontSize else { return }
         fontSize = size
-        regular = UIFont(name: "Menlo-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-        bold = UIFont(name: "Menlo-Bold", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .bold)
+        regular = Theme.mono(size, bold: false)
+        bold = Theme.mono(size, bold: true)
         let advance = CTLineGetTypographicBounds(line("0", regular, 0), nil, nil, nil)
         cell = CGSize(width: max(1, CGFloat(advance)), height: max(1, ceil(regular.lineHeight)))
         setNeedsLayout()
@@ -722,6 +722,11 @@ enum Theme {
     static let accent = color(accentRGB), tint = color(0x322b49), live = color(0x7fd9a8)
     static let warn = color(0xf2c27b), danger = color(0xff8f95)
     private static func color(_ rgb: Int) -> Color { Color(uiColor: UIColor(rgb: rgb)) }
+
+    static func mono(_ size: CGFloat, bold: Bool) -> UIFont {
+        UIFont(name: bold ? "Menlo-Bold" : "Menlo-Regular", size: size)
+            ?? .monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
+    }
 }
 
 struct WideButton: ButtonStyle {
@@ -755,6 +760,172 @@ extension View {
     }
 }
 
+/// A key in the bar below a terminal.
+struct TerminalKey: View {
+    private let name: String, label: String
+    private let icon: String?
+    private let on: Bool
+    private let action: () -> Void
+
+    init(_ name: String, icon: String? = nil, label: String? = nil, on: Bool = false, action: @escaping () -> Void) {
+        self.name = name
+        self.label = label ?? name
+        self.icon = icon
+        self.on = on
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let icon = icon { Image(systemName: icon) } else { Text(name) }
+            }
+            .font(.system(size: 14, weight: .medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .foregroundColor(on ? Theme.background : Theme.light)
+            .background(on ? Theme.accent : Theme.raised)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+enum Front { case home, local, remote }
+
+/// What the top bar can do. RootView decides how.
+@MainActor
+struct Desk {
+    let session: Session
+    let console: Console
+    let show: @MainActor (Front) -> Void
+    /// Opens a page. Going back from it returns to the terminal that was in front.
+    let visit: @MainActor (Route) -> Void
+    /// Closes the remote session, after a question while it runs.
+    let disconnect: @MainActor () -> Void
+}
+
+/// Home, the open terminals, options for the one in front and the settings. Home keeps a terminal running.
+@MainActor
+struct TopBar<Options: View>: View {
+    private let desk: Desk
+    private let front: Front
+    private let options: Options
+    @ObservedObject private var session: Session
+    @ObservedObject private var console: Console
+
+    init(_ desk: Desk, front: Front, @ViewBuilder options: () -> Options) {
+        self.desk = desk
+        self.front = front
+        self.options = options()
+        _session = ObservedObject(wrappedValue: desk.session)
+        _console = ObservedObject(wrappedValue: desk.console)
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if console.open || session.target != nil {
+                Button { desk.show(.home) } label: {
+                    Image(systemName: "house")
+                        .frame(width: 44, height: 38)
+                        .background(front == .home ? Theme.tint : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .frame(height: 48)
+                        .contentShape(Rectangle())
+                }
+                .foregroundColor(front == .home ? Theme.accent : Theme.light)
+                .accessibilityLabel(front == .home ? "Profiles" : "Minimize session to profiles")
+                .accessibilityAddTraits(front == .home ? .isSelected : [])
+                chips
+            } else {
+                Image(systemName: "terminal").font(.title2).padding(.leading, 12).accessibilityHidden(true)
+                Text("yon").font(.title3.weight(.semibold)).padding(.leading, 8).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+            }
+            options.foregroundColor(Theme.light)
+            Button { desk.visit(.settings) } label: { BarIcon("gearshape") }
+                .foregroundColor(Theme.light)
+                .accessibilityLabel("Settings")
+        }
+        .foregroundColor(Theme.accent)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .frame(height: 52)
+        .background(Theme.card.ignoresSafeArea(edges: .top))
+    }
+
+    private var chips: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    if console.open {
+                        chip("Local", .local, state: console.busy ? "running a command" : "open", Theme.live) { console.close() }
+                    }
+                    if let target = session.target {
+                        chip((session.ended ? "Ended · " : "") + target.title, .remote, state: session.status,
+                             session.ended ? Theme.muted : session.live ? Theme.live : Theme.warn) { desk.disconnect() }
+                    }
+                }
+            }
+            .onAppear { reader.scrollTo(front) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func chip(_ title: String, _ id: Front, state: String, _ dot: Color,
+                      close: @escaping @MainActor () -> Void) -> some View {
+        let on = front == id
+        return HStack(spacing: 0) {
+            Button { desk.show(id) } label: {
+                HStack(spacing: 8) {
+                    Circle().fill(dot).frame(width: 7, height: 7)
+                    Text(title.count > 20 ? String(title.prefix(19)) + "…" : title).font(.subheadline.weight(.medium)).lineLimit(1)
+                }
+                .padding(.leading, 12)
+                .frame(height: 48)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(title + " session")
+            .accessibilityValue(state)
+            .accessibilityAddTraits(on ? .isSelected : [])
+            Button { close() } label: {
+                Image(systemName: "xmark").font(.caption.weight(.semibold)).frame(width: 40, height: 48).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Close " + title)
+        }
+        .foregroundColor(on ? Theme.light : Theme.muted)
+        .background {
+            if on {
+                RoundedRectangle(cornerRadius: 12).fill(Theme.raised)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+                    .padding(.vertical, 5)
+            }
+        }
+        .id(id)
+    }
+}
+
+struct BarIcon: View {
+    private let name: String
+    init(_ name: String) { self.name = name }
+    var body: some View {
+        Image(systemName: name).font(.body).frame(width: 44, height: 48).contentShape(Rectangle())
+    }
+}
+
+/// Menu entries every terminal has.
+struct TextSizeButtons: View {
+    @AppStorage("fontSize") private var fontSize = 13.0
+
+    var body: some View {
+        Button { fontSize = min(24, fontSize + 1) } label: { Label("Larger text", systemImage: "plus.magnifyingglass") }
+        Button { fontSize = max(8, fontSize - 1) } label: { Label("Smaller text", systemImage: "minus.magnifyingglass") }
+    }
+}
+
 // MARK: - Pages
 
 @main
@@ -762,10 +933,11 @@ extension View {
 struct YonApp: App {
     @StateObject private var store = Store()
     @StateObject private var session = Session()
+    @StateObject private var console = Console()
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store, session: session)
+            RootView(store: store, session: session, console: console)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
         }
@@ -773,52 +945,119 @@ struct YonApp: App {
 }
 
 enum Route: Hashable {
-    case new, edit(Profile), settings, local
+    case new, edit(Profile), settings
 }
 
 @MainActor
 struct RootView: View {
     @ObservedObject var store: Store
     @ObservedObject var session: Session
+    @ObservedObject var console: Console
     @State private var path: [Route] = []
+    /// The terminal to return to after the open page.
+    @State private var origin: Front?
+    @State private var closing = false
 
     private var replacing: Binding<Bool> {
         Binding(get: { session.pending != nil }, set: { if !$0 { session.pending = nil } })
     }
 
+    private var desk: Desk {
+        Desk(session: session, console: console, show: show, visit: visit) {
+            if session.running { closing = true } else { session.close() }
+        }
+    }
+
     var body: some View {
+        stage
+            .animation(.easeOut(duration: 0.22), value: session.visible)
+            .animation(.easeOut(duration: 0.22), value: console.visible)
+            .onAppear {
+                store.loadKey()
+                console.store = store
+                console.connect = connect
+            }
+            .onChange(of: session.visible) { shown in if shown { console.visible = false } }
+            .onChange(of: path) { pages in if pages.isEmpty, let front = origin { show(front) } }
+            .alert("Close the current session?", isPresented: replacing, presenting: session.pending) { profile in
+                Button("Close and connect", role: .destructive) { session.start(profile) }
+                Button("Cancel", role: .cancel) {}
+            } message: { profile in
+                Text("Connecting to \(profile.title) ends the session with \(session.target?.title ?? "the server").")
+            }
+            .alert("Disconnect?", isPresented: $closing) {
+                Button("Disconnect", role: .destructive) { session.close() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This ends the session with \(session.target?.title ?? "the server").")
+            }
+    }
+
+    private var stage: some View {
         ZStack {
             NavigationStack(path: $path) {
-                HomeView(store: store, path: $path, session: session, connect: connect)
+                HomeView(store: store, path: $path, session: session, desk: desk, connect: connect)
                     .navigationDestination(for: Route.self) { route in
                         switch route {
                         case .new: EditorView(store: store, original: nil, connect: connect)
                         case .edit(let profile): EditorView(store: store, original: profile, connect: connect)
                         case .settings: SettingsView(store: store, session: session)
-                        case .local: LocalConsole(store: store, connect: connect)
                         }
                     }
             }
-            .accessibilityHidden(session.visible)
-            if session.visible {
-                TerminalView(session: session)
+            .accessibilityHidden(session.visible || console.visible)
+            if console.visible {
+                LocalConsole(console: console, bar: TopBar(desk, front: .local) { consoleMenu })
                     .transition(.move(edge: .trailing))
                     .zIndex(1)
             }
-        }
-        .animation(.easeOut(duration: 0.22), value: session.visible)
-        .onAppear { store.loadKey() }
-        .alert("Close the current session?", isPresented: replacing, presenting: session.pending) { profile in
-            Button("Close and connect", role: .destructive) { session.start(profile) }
-            Button("Cancel", role: .cancel) {}
-        } message: { profile in
-            Text("Connecting to \(profile.title) ends the session with \(session.target?.title ?? "the server").")
+            if session.visible {
+                TerminalView(session: session, desk: desk)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(2)
+            }
         }
     }
 
-    private func connect(_ profile: Profile) {
-        guard store.available(profile) else { path = [.edit(profile)]; return }
+    private var consoleMenu: some View {
+        Menu {
+            Button { visit(.new) } label: { Label("New connection", systemImage: "plus") }
+            Button { if let text = UIPasteboard.general.string { console.insert(text) } } label: {
+                Label("Paste", systemImage: "doc.on.clipboard")
+            }
+            .disabled(console.busy)
+            Button { UIPasteboard.general.string = console.transcript } label: {
+                Label("Copy all output", systemImage: "doc.on.doc")
+            }
+            Button { console.clear() } label: { Label("Clear", systemImage: "eraser") }
+            TextSizeButtons()
+        } label: { BarIcon("ellipsis.circle") }
+        .accessibilityLabel("Console options")
+    }
+
+    private func dropKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func show(_ front: Front) {
+        if front == .local && console.visible || front == .remote && session.visible { return }
+        origin = nil
+        dropKeyboard()
+        if front == .local { console.show() } else { console.visible = false }
+        session.visible = front == .remote && session.target != nil
+    }
+
+    private func visit(_ route: Route) {
+        let front: Front? = session.visible ? .remote : console.visible ? .local : nil
+        show(.home)
+        origin = front
+        path = [route]
+    }
+
+    private func connect(_ profile: Profile) {
+        guard store.available(profile) else { visit(.edit(profile)); return }
+        dropKeyboard()
+        origin = nil
         path = []
         store.remember(profile)
         session.request(profile)
@@ -830,6 +1069,7 @@ struct HomeView: View {
     @ObservedObject var store: Store
     @Binding var path: [Route]
     @ObservedObject var session: Session
+    let desk: Desk
     let connect: @MainActor (Profile) -> Void
     @State private var deleting: Profile?
     @State private var archive = false
@@ -846,15 +1086,36 @@ struct HomeView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            TopBar(desk, front: .home) {
+                Button { path.append(.new) } label: { BarIcon("plus") }.accessibilityLabel("New connection")
+            }
+            list
+        }
+        .background(Theme.background.ignoresSafeArea())
+        // The title names this page in the back button of the others.
+        .navigationTitle("Profiles")
+        .toolbar(.hidden, for: .navigationBar)
+        .alert("Profiles", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(problem ?? "") }
+        .alert("Delete this profile?", isPresented: confirming, presenting: deleting) { profile in
+            Button("Delete", role: .destructive) { store.delete(profile) }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            Text(profile.title)
+        }
+    }
+
+    private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if let target = session.target, session.running { current(target) }
-                Button { path.append(.local) } label: {
-                    Label("Local console", systemImage: "terminal").frame(maxWidth: .infinity, alignment: .leading).card()
-                }.buttonStyle(.plain)
+                local
                 if store.profiles.isEmpty && recent == nil {
                     welcome
                 } else {
+                    Text("Profiles").font(.title2.bold()).foregroundColor(Theme.light).padding(.top, 8)
+                        .accessibilityAddTraits(.isHeader)
                     Text(store.profiles.isEmpty ? "Save a connection to keep it here" : "Tap to connect · Hold for options")
                         .font(.subheadline)
                         .foregroundColor(Theme.muted)
@@ -873,41 +1134,31 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 24)
-        }
-        .page("Profiles")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { path.append(.settings) } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Settings")
-            }
-        }
-        .alert("Profiles", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
-            Button("OK") {}
-        } message: { Text(problem ?? "") }
-        .alert("Delete this profile?", isPresented: confirming, presenting: deleting) { profile in
-            Button("Delete", role: .destructive) { store.delete(profile) }
-            Button("Cancel", role: .cancel) {}
-        } message: { profile in
-            Text(profile.title)
+            .padding(.vertical, 16)
         }
     }
 
-    private func current(_ target: Profile) -> some View {
-        Button { session.visible = true } label: {
+    private var local: some View {
+        Button { desk.show(.local) } label: {
             HStack(spacing: 14) {
-                Circle().fill(session.live ? Theme.live : Theme.warn).frame(width: 10, height: 10)
+                Image(systemName: "terminal").font(.title3).foregroundColor(Theme.accent).frame(width: 44)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(target.title).font(.headline).foregroundColor(Theme.light).lineLimit(1)
-                    Text(session.question == nil ? "Return to session" : "Waiting for your answer")
-                        .font(.subheadline).foregroundColor(Theme.muted)
+                    Text("Local console").font(.headline).foregroundColor(Theme.light)
+                    Text("On this phone · ping, dig, speedtest, yon").font(.subheadline).foregroundColor(Theme.muted)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").foregroundColor(Theme.accent)
             }
+            .contentShape(Rectangle())
             .card()
-        }
-        .buttonStyle(.plain)
+        }.buttonStyle(.plain)
+    }
+
+    private func open(_ profile: Profile) -> Bool { session.running && session.target?.id == profile.id }
+
+    /// A session that matches the profile as it is now comes back to the front.
+    private func tap(_ profile: Profile) {
+        if session.running, session.target == profile { desk.show(.remote) } else { connect(profile) }
     }
 
     private var welcome: some View {
@@ -924,9 +1175,10 @@ struct HomeView: View {
 
     private func row(_ profile: Profile, saved: Bool) -> some View {
         HStack(spacing: 4) {
-            Button { connect(profile) } label: {
+            Button { tap(profile) } label: {
                 HStack(spacing: 14) {
-                    Image(systemName: "terminal")
+                    Text(profile.title.prefix(1).uppercased())
+                        .font(.headline)
                         .foregroundColor(Theme.accent)
                         .frame(width: 44, height: 44)
                         .background(Theme.tint)
@@ -935,6 +1187,10 @@ struct HomeView: View {
                         Text(profile.title).font(.headline).foregroundColor(Theme.light)
                         Text(profile.address).font(.subheadline).foregroundColor(Theme.muted)
                         if !store.available(profile) { Text("Choose a key first").font(.caption).foregroundColor(Theme.warn) }
+                        if open(profile) {
+                            Text(session.question == nil ? "● Open session" : "● Waiting for your answer")
+                                .font(.caption).foregroundColor(session.live ? Theme.live : Theme.warn)
+                        }
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
@@ -942,7 +1198,7 @@ struct HomeView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Connect to \(profile.title), \(profile.address)")
+            .accessibilityLabel("Connect to \(profile.title), \(profile.address)" + (open(profile) ? ", open" : ""))
             Button { path.append(.edit(profile)) } label: {
                 Image(systemName: saved ? "pencil" : "square.and.arrow.down")
                     .foregroundColor(Theme.muted)
@@ -1122,12 +1378,13 @@ private struct TunnelBrowser: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
 
+@MainActor
 struct TerminalView: View {
     @State private var browsing = false
     @ObservedObject var session: Session
+    let desk: Desk
     @AppStorage("fontSize") private var fontSize = 13.0
     @State private var passphrase = ""
-    @State private var closing = false
     @State private var paste: String?
 
     private var pasting: Binding<Bool> {
@@ -1136,7 +1393,14 @@ struct TerminalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            TopBar(desk, front: .remote) { menu }
+            // Reconnecting and messages from the server. Other states have the cover below.
+            if session.live, session.status != "Connected" {
+                Text(session.status).font(.caption).foregroundColor(Theme.warn).lineLimit(2)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.card)
+            }
             if session.live, let tunnel = session.target?.selectedTunnel,
                let url = URL(string: "http://127.0.0.1:\(tunnel.phone)") {
                 Button("Open \(tunnel.title) on port \(tunnel.phone)") { browsing = true }
@@ -1158,12 +1422,6 @@ struct TerminalView: View {
             keys
         }
         .background(Theme.background.ignoresSafeArea())
-        .alert("Disconnect?", isPresented: $closing) {
-            Button("Disconnect", role: .destructive) { session.close() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This ends the session with \(session.target?.title ?? "the server").")
-        }
         .alert("Paste several lines?", isPresented: pasting, presenting: paste) { text in
             Button("Paste") { session.send(text) }
             Button("Cancel", role: .cancel) {}
@@ -1172,48 +1430,20 @@ struct TerminalView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 4) {
-            Button {
-                if session.ended { session.close() } else { session.visible = false }
-            } label: {
-                Image(systemName: "chevron.left").frame(width: 44, height: 44)
+    private var menu: some View {
+        Menu {
+            Button { desk.visit(.new) } label: { Label("New connection", systemImage: "plus") }
+            Button { askPaste() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                .disabled(!session.live)
+            Button { UIPasteboard.general.string = session.screen?.text } label: {
+                Label("Copy screen", systemImage: "doc.on.doc")
             }
-            .accessibilityLabel("Profiles")
-            VStack(alignment: .leading, spacing: 1) {
-                Text(session.target?.title ?? "").font(.headline).foregroundColor(Theme.light)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(session.ended ? Theme.danger : session.live ? Theme.live : Theme.warn)
-                        .frame(width: 7, height: 7)
-                    Text(session.status).font(.caption).foregroundColor(Theme.muted)
-                }
+            TextSizeButtons()
+            if !session.ended {
+                Button(role: .destructive) { desk.disconnect() } label: { Label("Disconnect", systemImage: "xmark") }
             }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            Menu {
-                Button { askPaste() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
-                    .disabled(!session.live)
-                Button { UIPasteboard.general.string = session.screen?.text } label: {
-                    Label("Copy screen", systemImage: "doc.on.doc")
-                }
-                Button { fontSize = min(24, fontSize + 1) } label: {
-                    Label("Larger text", systemImage: "plus.magnifyingglass")
-                }
-                Button { fontSize = max(8, fontSize - 1) } label: {
-                    Label("Smaller text", systemImage: "minus.magnifyingglass")
-                }
-                if !session.ended {
-                    Button(role: .destructive) { closing = true } label: { Label("Disconnect", systemImage: "xmark") }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Session options")
-        }
-        .padding(.horizontal, 6)
-        .frame(height: 52)
-        .background(Theme.card)
+        } label: { BarIcon("ellipsis.circle") }
+        .accessibilityLabel("Session options")
     }
 
     private func askPaste() {
@@ -1266,37 +1496,19 @@ struct TerminalView: View {
 
     private var keys: some View {
         HStack(spacing: 5) {
-            key("Esc") { session.type("\u{1b}") }
-            key("Tab") { session.type("\t") }
-            key("Ctrl", on: session.ctrl) { session.ctrl.toggle() }
-            key("Alt", on: session.alt) { session.alt.toggle() }
-            key("Left", icon: "arrow.left") { session.press(.left) }
-            key("Up", icon: "arrow.up") { session.press(.up) }
-            key("Down", icon: "arrow.down") { session.press(.down) }
-            key("Right", icon: "arrow.right") { session.press(.right) }
-            key("Show or hide keyboard", icon: "keyboard") { session.grid?.toggleKeyboard() }
+            TerminalKey("Esc") { session.type("\u{1b}") }
+            TerminalKey("Tab") { session.type("\t") }
+            TerminalKey("Ctrl", on: session.ctrl) { session.ctrl.toggle() }
+            TerminalKey("Alt", on: session.alt) { session.alt.toggle() }
+            TerminalKey("Left", icon: "arrow.left") { session.press(.left) }
+            TerminalKey("Up", icon: "arrow.up") { session.press(.up) }
+            TerminalKey("Down", icon: "arrow.down") { session.press(.down) }
+            TerminalKey("Right", icon: "arrow.right") { session.press(.right) }
+            TerminalKey("Show or hide keyboard", icon: "keyboard") { session.grid?.toggleKeyboard() }
         }
         .padding(6)
         .background(Theme.card)
         .disabled(!session.live)
         .opacity(session.live ? 1 : 0.4)
-    }
-
-    private func key(_ name: String, icon: String? = nil, on: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Group {
-                if let icon = icon { Image(systemName: icon) } else { Text(name) }
-            }
-            .font(.system(size: 14, weight: .medium))
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .frame(maxWidth: .infinity, minHeight: 42)
-            .foregroundColor(on ? Theme.background : Theme.light)
-            .background(on ? Theme.accent : Theme.raised)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
