@@ -449,7 +449,7 @@ mod tests {
         assert!(send(&mut session, 2, "test\r").is_err());
         view.lock().unwrap().heard = Some(Instant::now() - Duration::from_secs(6));
         assert!(send(&mut session, 2, "test").is_err());
-        view.lock().unwrap().heard = Instant::now().checked_sub(silence);
+        view.lock().unwrap().heard = Some(Instant::now());
         send(&mut session, 2, "test").unwrap();
         assert!(send(&mut session, 2, "test").is_err());
         assert!(matches!(rx.try_recv(), Ok(Request::Secret { text, .. }) if text == "test"));
