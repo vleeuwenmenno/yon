@@ -21,7 +21,7 @@ fn is_full(path: &Path, max: u64) -> bool {
 /// place of the old one. It does not wait for its turn, so nobody can stop another by holding the
 /// lock.
 fn start_again(path: &Path, max: u64) -> Result<()> {
-    let lock = OpenOptions::new().create(true).append(true).open(path.with_extension("lock"))?;
+    let lock = OpenOptions::new().create(true).write(true).truncate(false).open(path.with_extension("lock"))?;
     lock.try_lock()?;
     if is_full(path, max) {
         std::fs::rename(path, path.with_extension("old"))?;

@@ -216,6 +216,11 @@ fn private_dir() -> DirBuilder {
 #[cfg(any(windows, test))]
 fn is_dead(dir: &Path) -> bool {
     let way = fs::read_to_string(dir.join("way")).ok();
+    #[cfg(windows)]
+    if way.is_none() {
+        let pid = fs::read_to_string(dir.join("pid")).ok().and_then(|s| s.parse().ok());
+        return pid.is_some_and(crate::system::starter_exited) && !dir.join("way").try_exists().unwrap_or(true);
+    }
     let port = way.and_then(|text| text.split_once(' ')?.0.parse::<u16>().ok());
     port.is_some_and(|port| std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok())
 }
@@ -255,6 +260,22 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_dead_starter_releases_its_place() {
+        let dir = std::env::temp_dir().join(format!("yond-starting-{}", std::process::id()));
+        let sessions = Sessions::open(dir.clone()).unwrap();
+        let owner = Owner { user: "me".into(), return_key: [1; 32] };
+        let Claim::Made(place, _) = sessions.claim(&[1; 16], &owner, 1).unwrap() else { panic!() };
+        assert_eq!(sessions.count("me"), 1);
+        let mut child = std::process::Command::new("cmd.exe").args(["/d", "/c", "exit"]).spawn().unwrap();
+        fs::write(place.0.join("pid"), child.id().to_string()).unwrap();
+        child.wait().unwrap();
+        assert_eq!(sessions.count("me"), 0);
+        drop(place);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_session_whose_port_is_free_takes_no_place() {

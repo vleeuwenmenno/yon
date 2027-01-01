@@ -73,7 +73,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'The installer failed' }
           }
           $dir = "$env:LOCALAPPDATA\Programs\yon"
-          foreach ($name in 'yon', 'yond', 'yond-login', 'yond-session') {
+          foreach ($name in 'yon', 'yond', 'yond-login', 'yon-session') {
             if (-not (Test-Path "$dir\$name.exe")) { throw "There is no $name.exe" }
           }
           if ("$(& "$dir\yon.exe" --version)" -notlike "*$version*") { throw 'This is another version' }

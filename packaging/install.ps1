@@ -27,8 +27,8 @@ if (-not $Version) {
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\z') { throw "This is not a version: $Version" }
 $zip = "yon-$Version-windows-$arch.zip"
 
-$temp = Join-Path $env:TEMP "yon-install-$PID"
-New-Item -ItemType Directory -Force $temp | Out-Null
+$temp = Join-Path $env:TEMP ("yon-install-" + [guid]::NewGuid().ToString())
+New-Item -ItemType Directory $temp | Out-Null
 try {
     foreach ($file in $zip, 'provenance.json') {
         if ($From) { Copy-Item -LiteralPath (Join-Path $From $file) "$temp\$file" }

@@ -60,7 +60,7 @@ CI runs the workspace tests and tries packages on Debian, Ubuntu, Fedora and Arc
 
 ## Releasing
 
-Change the version in `Cargo.toml`, commit, and push a tag such as `v0.1.0`. CI builds everything, tries the client on a Mac, and makes a draft release. Look at it, then publish.
+Change the version in `Cargo.toml` and the Windows instructions in `README.md`, commit, and push a tag such as `v0.1.0`. CI builds everything, tries the client on a Mac, and makes a draft release. Look at it, then publish.
 
 ## Decisions
 

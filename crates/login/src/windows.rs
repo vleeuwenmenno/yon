@@ -378,3 +378,20 @@ pub fn environment(account: &Account) -> Result<Vec<(String, String)>> {
     let own = |name: &OsStr| name.to_str().map(str::to_owned);
     Ok(std::env::vars_os().filter_map(|(name, value)| Some((own(&name)?, own(&value)?))).collect())
 }
+
+/// A process that claimed a session may have exited before publishing its address.
+/// Access denied or a reused process ID is not evidence that the owner is gone.
+pub fn starter_exited(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+    // SAFETY: the handle is either null or owned by us until CloseHandle below.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        exited
+    }
+}

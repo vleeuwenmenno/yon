@@ -134,6 +134,10 @@ def said(user, command, key=mine):
 
 
 ADMIN = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"
+before = tool("sc.exe", "queryex", "yond").stdout
+conflict = tool(yond, "--install", "--listen", "192.0.2.1")
+after = tool("sc.exe", "queryex", "yond").stdout
+check("a conflicting update leaves the running service alone", conflict.returncode != 0 and "--listen" in conflict.stderr and before == after and "RUNNING" in after, str(conflict))
 first = said(ALICE, "whoami")
 check("alice is alice", first.endswith("\\" + ALICE) and "\\" in first, first)
 check("in her own folder", said(ALICE, "$env:USERPROFILE; $env:USERNAME").split() == [rf"C:\Users\{ALICE}", ALICE], said(ALICE, "$env:USERPROFILE; $env:USERNAME"))
@@ -263,6 +267,19 @@ with open(os.path.join(data, "yond.toml"), "a") as f:
     f.write(f'allow_users = ["{DANA.capitalize()}"]\n')
 check("a user whom the settings leave out", "none of your keys" in said(ALICE, "whoami"))
 check("and one they let in", said(DANA, "whoami").endswith("\\" + DANA))
+# A VPN address that is absent at boot must not prevent service removal.
+settings_file = os.path.join(data, "yond.toml")
+with open(settings_file, "w") as config:
+    config.write('listen = ["192.0.2.1"]\n')
+done = tool(yond, "--install")
+check("service starts before VPN", done.returncode == 0, str(done))
+for _ in range(50):
+    with open(os.path.join(data, "log", "yond.log"), errors="replace") as log:
+        if "192.0.2.1:444 is not there yet" in log.read():
+            break
+    time.sleep(0.2)
+else:
+    check("service waited for the address", False)
 done = tool(yond, "--uninstall")
 time.sleep(1)
 check("removing", done.returncode == 0 and "1060" in tool("sc.exe", "query", "yond").stdout + tool("sc.exe", "query", "yond").stderr, str(done))

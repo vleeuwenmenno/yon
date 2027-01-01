@@ -47,7 +47,7 @@ On a Mac, which gets the client only:
 brew install vleeuwenmenno/tap/yon
 ```
 
-On Windows 10 or later, in PowerShell. The [GitHub CLI](https://cli.github.com) checks that the files come from this project; you need no GitHub account. If you do not have it, install it and then open a new window:
+The following Windows instructions require the first signed release (0.5.0 or later). On Windows 10 or later, use PowerShell. The [GitHub CLI](https://cli.github.com) checks that the files come from this project; you need no GitHub account. If you do not have it, install it and then open a new window:
 
 ```powershell
 winget install --id GitHub.cli --exact
@@ -84,11 +84,13 @@ This makes a service that starts with Windows, for all accounts that have signed
 
 If you are an administrator, those keys give you ordinary rights, as in a window that you open normally. For all rights, run `yond --allow-administrator "ssh-ed25519 AAAA…"` as administrator. This is not possible from your own folder, because then any program you run could add a key and make itself administrator.
 
-`yond --install` again updates it, and `yond --uninstall` removes it. Settings are in `C:\ProgramData\yon\yond.toml`, and logs in `log` next to it.
+`yond --install` again updates it, and `yond --uninstall` removes it. Updates reject a different `--listen` address. To change it, edit the settings and run `yond --install` again. Settings are in `C:\ProgramData\yon\yond.toml`, and logs in `log` next to it.
 
 **On Linux,** logins use the same keys as SSH, from `~/.ssh/authorized_keys`, and the system's own account rules (PAM). Root cannot log in unless the settings allow it. Restarting or upgrading `yond` does not end sessions; rebooting the machine does.
 
 ## Use
+
+Use Ed25519 keys or an SSH agent. P-256 keys can sign only through an agent. Removing a key blocks new logins. See [revoking access](docs/protocol.md#revoking-access) to end existing sessions.
 
 ```sh
 yon myserver                       # a terminal; names from ~/.ssh/config work
