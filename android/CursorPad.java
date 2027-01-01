@@ -1,99 +1,119 @@
 package sh.yon.terminal;
 
 import android.content.Context;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.*;
 import android.view.*;
-import android.widget.Button;
+import com.termux.view.TerminalView;
 import java.util.function.IntConsumer;
 
-/** Drag relative to the finger. Lock to one axis so editing a line never recalls history by accident. */
-final class CursorPad extends Button {
+/** Feedback for a relative joystick anchored at the long press, not at the indicator. */
+final class CursorPad extends View implements View.OnTouchListener {
     private final IntConsumer send;
-    private final float step;
-    private final GradientDrawable surface = new GradientDrawable();
-    private float startX, startY, origin;
-    private boolean moving, horizontal;
-    private int count;
-
+    private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float unit;
+    private float x, y;
+    private int direction = -1, delay;
+    private boolean cancelGesture;
+    private static final int[] KEYS = {KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP};
+    private final Runnable repeat = new Runnable() {
+        public void run() {
+            if (direction < 0 || !isShown() || !hasWindowFocus())
+                return;
+            send.accept(KEYS[direction]);
+            postDelayed(this, delay);
+        }
+    };
     CursorPad(Context context, IntConsumer send) {
         super(context);
         this.send = send;
-        step = 12 * getResources().getDisplayMetrics().density;
-        surface.setCornerRadius(step);
-        setBackground(surface);
-        setAllCaps(false);
-        setTextSize(13);
-        setPadding(0, 0, 0, 0);
-        setContentDescription("Drag to move cursor. Tap to toggle navigation keys.");
-        reset();
+        unit = getResources().getDisplayMetrics().density;
+        setVisibility(GONE);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
-
-    private void reset() {
-        moving = false;
-        count = 0;
-        setPressed(false);
-        setTextColor(0xffddd3ff);
-        surface.setColor(0xff302942);
-        setText("↔  Cursor  ↕");
+    boolean start(TerminalView terminal, MotionEvent event) {
+        if (terminal.isSelectingText() || terminal.mEmulator == null
+            || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER)
+            return false;
+        int[] cell = terminal.getColumnAndRow(event, true);
+        int col = Math.min(terminal.mEmulator.mColumns - 1, Math.max(0, cell[0]));
+        int row = Math.min(terminal.mEmulator.mRows - 1, cell[1]);
+        if (!terminal.mEmulator.getScreen().getSelectedText(col, row, col, row).trim().isEmpty())
+            return false;
+        x = event.getX();
+        y = event.getY();
+        cancelGesture = true;
+        setVisibility(VISIBLE);
+        terminal.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        return true;
     }
-
-    private void move(float x, float y) {
-        if (!moving) {
-            float dx = Math.abs(x - startX), dy = Math.abs(y - startY);
-            if (Math.max(dx, dy) < step)
-                return;
-            horizontal = dx >= dy;
-            origin = horizontal ? startX : startY;
-            moving = true;
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        }
-        float delta = (horizontal ? x : y) - origin;
-        int steps = (int) (delta / step);
-        if (steps == 0)
-            return;
-        origin += steps * step;
-        int key = horizontal ? (steps < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT)
-                             : (steps < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN);
-        for (int i = 0; i < Math.abs(steps); i++) send.accept(key);
-        count += steps;
-        String arrow = horizontal ? (count < 0 ? "←" : "→") : (count < 0 ? "↑" : "↓");
-        setText(count == 0 ? "•" : arrow + "  " + Math.abs(count));
+    void stop() {
+        direction = -1;
+        removeCallbacks(repeat);
+        setVisibility(GONE);
     }
-
     @Override
-    public boolean onTouchEvent(MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                startX = event.getX();
-                startY = event.getY();
-                setPressed(true);
-                surface.setColor(0xffbfa5ff);
-                setTextColor(0xff121119);
-                return true;
-            case MotionEvent.ACTION_POINTER_DOWN:
-            case MotionEvent.ACTION_CANCEL:
-                reset();
-                return true;
-            case MotionEvent.ACTION_MOVE:
-            case MotionEvent.ACTION_UP:
-                if (!isPressed())
-                    return true;
-                for (int i = 0; i < event.getHistorySize(); i++)
-                    move(event.getHistoricalX(i), event.getHistoricalY(i));
-                move(event.getX(), event.getY());
-                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    if (!moving)
-                        performClick();
-                    reset();
-                }
-                return true;
-            default:
-                return true;
+    public boolean onTouch(View view, MotionEvent event) {
+        if (getVisibility() != VISIBLE)
+            return false;
+        if (cancelGesture) {
+            // End the terminal's gesture recognizers without sending a tap or mouse click.
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            view.onTouchEvent(cancel);
+            cancel.recycle();
+            cancelGesture = false;
         }
+        if (event.getActionMasked() != MotionEvent.ACTION_MOVE || event.getPointerCount() != 1) {
+            stop();
+            return event.getActionMasked() != MotionEvent.ACTION_DOWN;
+        }
+        float dx = (event.getX() - x) / unit, dy = (event.getY() - y) / unit;
+        float distance = Math.max(Math.abs(dx), Math.abs(dy));
+        int next = -1;
+        if (distance >= (direction < 0 ? 10 : 6)) {
+            boolean sideways = Math.abs(dx) > Math.abs(dy);
+            if (direction >= 0 && Math.abs(Math.abs(dx) - Math.abs(dy)) < 4)
+                sideways = direction % 2 == 0;
+            next = sideways ? (dx > 0 ? 0 : 2) : (dy > 0 ? 1 : 3);
+        }
+        delay = Math.max(42, 185 - (int) (distance * 1.6f));
+        if (next != direction) {
+            direction = next;
+            invalidate();
+            removeCallbacks(repeat);
+            if (next >= 0) {
+                send.accept(KEYS[next]);
+                postDelayed(repeat, Math.max(145, delay + 80));
+            }
+        }
+        return true;
     }
-
     @Override
-    public boolean performClick() {
-        return super.performClick();
+    protected void onDetachedFromWindow() {
+        stop();
+        super.onDetachedFromWindow();
+    }
+    @Override
+    protected void onDraw(Canvas c) {
+        super.onDraw(c);
+        c.scale(getWidth() / 76f, getHeight() / 76f);
+        ink.setStyle(Paint.Style.FILL);
+        ink.setColor(0xf02b2d35);
+        c.drawRoundRect(1, 1, 75, 75, 13, 13, ink);
+        ink.setStyle(Paint.Style.STROKE);
+        ink.setStrokeWidth(1);
+        ink.setColor(0xff686972);
+        c.drawRoundRect(1, 1, 75, 75, 13, 13, ink);
+        ink.setStrokeCap(Paint.Cap.ROUND);
+        ink.setStrokeWidth(2.6f);
+        for (int i = 0; i < 4; i++) {
+            ink.setColor(i == direction ? 0xff72bcff : 0xff989ba3);
+            c.drawLine(51, 38, 65, 38, ink);
+            ink.setColor(i == direction ? Color.WHITE : 0xff989ba3);
+            c.drawLine(60, 33, 65, 38, ink);
+            c.drawLine(60, 43, 65, 38, ink);
+            c.rotate(90, 38, 38);
+        }
     }
 }

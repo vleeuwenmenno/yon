@@ -25,8 +25,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private String executable, home, publicKey;
     private TerminalSession session;
     private TerminalView terminal;
-    private TextView ctrl, close, copy, connect, keyLabel;
-    private boolean control;
+    private TextView close, copy, connect, keyLabel;
+    private CursorPad cursor;
+    private TerminalDeck deck;
 
     @Override
     public void onCreate(Bundle state) {
@@ -210,19 +211,29 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private void open(String host, String user, String port) {
         root.removeAllViews();
         LinearLayout bar = row(root);
-        bar.setPadding(dp(10), 0, dp(6), 0);
-        TextView title = label(bar, user + "@" + host, 14, LIGHT);
+        bar.setPadding(dp(12), 0, dp(8), 0);
+        TextView title = label(bar, user + "@" + host, 12, MUTED);
         title.setSingleLine();
         title.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
         close = action(bar, "Disconnect", v -> leave());
-        close.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(44)));
+        close.setTextSize(12);
+        close.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(36)));
         terminal = new TerminalView(this, null);
         terminal.setTerminalViewClient(this);
         terminal.setTextSize(dp(prefs.getInt("size", 11)));
         terminal.setTypeface(Typeface.MONOSPACE);
         terminal.setFocusableInTouchMode(true);
-        root.addView(terminal, new LinearLayout.LayoutParams(-1, 0, 1));
-        toolbar();
+        FrameLayout screen = new FrameLayout(this);
+        root.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
+        screen.addView(terminal, -1, -1);
+        deck = new TerminalDeck(this, terminal, prefs);
+        root.addView(deck, -1, -2);
+        cursor = new CursorPad(this, deck::sendKey);
+        FrameLayout.LayoutParams indicator =
+            new FrameLayout.LayoutParams(dp(76), dp(76), Gravity.RIGHT | Gravity.TOP);
+        indicator.setMargins(0, dp(14), dp(22), 0);
+        screen.addView(cursor, indicator);
+        terminal.setOnTouchListener(cursor);
         String[] args = {"yon", "-t", "-p", port, "-i", home + "/device_key", "-l", user, "--", host};
         String[] env = {"HOME=" + home, "USER=" + user, "TERM=xterm-256color", "LANG=C.UTF-8",
             "PATH=/system/bin", "XDG_RUNTIME_DIR=" + home};
@@ -231,103 +242,26 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         terminal.requestFocus();
         terminal.post(this::keyboard);
     }
-    private void sendKey(int code) {
-        if (session == null || !session.isRunning() || session.getEmulator() == null)
-            return;
-        terminal.handleKeyCode(code, control ? KeyHandler.KEYMOD_CTRL : 0);
-        if (control)
-            toggleControl();
-    }
-
-    private void navigationKey(LinearLayout row, String name, int code) {
-        if (row.getChildCount() > 0)
-            gap(row, 2);
-        TextView key = action(row, name, v -> sendKey(code));
-        key.setPadding(0, 0, 0, 0);
-        key.setTextSize(name.length() > 1 ? 12 : 20);
-        key.setOnTouchListener(new View.OnTouchListener() {
-            private final Runnable repeat = new Runnable() {
-                public void run() {
-                    if (!key.isPressed() || !key.isShown() || !key.hasWindowFocus())
-                        return;
-                    sendKey(code);
-                    key.postDelayed(this, 75);
-                }
-            };
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        key.setPressed(true);
-
-                        key.performClick();
-                        key.postDelayed(repeat, 380);
-                        break;
-                    case MotionEvent.ACTION_MOVE:
-                        if (event.getX() >= 0 && event.getX() < key.getWidth() && event.getY() >= 0
-                            && event.getY() < key.getHeight())
-                            break;
-                        // Moving off the key cancels repeat.
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        key.removeCallbacks(repeat);
-                        key.setPressed(false);
-
-                        break;
-                }
-                return true;
-            }
-        });
-    }
-
-    private void toolbar() {
-        LinearLayout navigation = row(root);
-        navigation.setVisibility(prefs.getBoolean("navigation", true) ? View.VISIBLE : View.GONE);
-        String[] names = {"Home", "End", "PgUp", "PgDn", "←", "↑", "↓", "→"};
-        int[] codes = {KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END, KeyEvent.KEYCODE_PAGE_UP,
-            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT};
-        for (int i = 0; i < codes.length; i++) navigationKey(navigation, names[i], codes[i]);
-        gap(root, 3);
-        LinearLayout keys = row(root);
-        control = false;
-        action(keys, "Esc", v -> sendKey(KeyEvent.KEYCODE_ESCAPE));
-        gap(keys, 2);
-        ctrl = action(keys, "Ctrl", v -> toggleControl());
-        gap(keys, 2);
-        action(keys, "Tab", v -> sendKey(KeyEvent.KEYCODE_TAB));
-        gap(keys, 3);
-        CursorPad pad = new CursorPad(this, this::sendKey);
-        keys.addView(pad, new LinearLayout.LayoutParams(0, dp(48), 2.6f));
-        pad.setOnClickListener(v -> {
-            boolean show = navigation.getVisibility() != View.VISIBLE;
-            navigation.setVisibility(show ? View.VISIBLE : View.GONE);
-            prefs.edit().putBoolean("navigation", show).apply();
-        });
-        gap(keys, 3);
-        action(keys, "⌨", v -> {
-            if (Build.VERSION.SDK_INT >= 30 && root.getRootWindowInsets().isVisible(WindowInsets.Type.ime()))
-                getSystemService(InputMethodManager.class)
-                    .hideSoftInputFromWindow(terminal.getWindowToken(), 0);
-            else
-                keyboard();
-        }).setContentDescription("Keyboard");
-    }
-
-    private void keyboard() {
+    void keyboard() {
         if (terminal == null)
             return;
+        if (deck.expanded())
+            deck.compact();
         terminal.requestFocus();
         getSystemService(InputMethodManager.class).showSoftInput(terminal, 0);
     }
-    private void toggleControl() {
-        control = !control;
-        panel(ctrl, control ? ACCENT : CARD, 12);
-        ctrl.setTextColor(control ? BG : ACCENT);
+    @Override
+    protected void onPause() {
+        if (cursor != null)
+            cursor.stop();
+        super.onPause();
     }
     @Override
     public void onBackPressed() {
         if (session == null)
             super.onBackPressed();
+        else if (deck.expanded())
+            keyboard();
         else
             leave();
     }
@@ -346,6 +280,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         } else {
             session = null;
             terminal = null;
+            cursor.stop();
+            cursor = null;
+            deck = null;
             form();
         }
     }
@@ -357,6 +294,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
     public void onSessionFinished(TerminalSession s) {
         if (s == session) {
+            cursor.stop();
+            deck.compact();
             close.setText("Back");
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(terminal.getWindowToken(), 0);
         }
@@ -384,15 +323,15 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         return factor;
     }
     public boolean onCodePoint(int cp, boolean down, TerminalSession s) {
-        if (control)
-            toggleControl();
+        if (s == session)
+            deck.clearModifiers();
         return false;
     }
     public boolean readControlKey() {
-        return control;
+        return deck != null && deck.control();
     }
     public boolean readAltKey() {
-        return false;
+        return deck != null && deck.alt();
     }
     public boolean readFnKey() {
         return false;
@@ -408,7 +347,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         return false;
     }
     public boolean onLongPress(MotionEvent e) {
-        return false;
+        return session != null && session.isRunning() && cursor.start(terminal, e);
     }
     public boolean isTerminalViewSelected() {
         return terminal != null;
