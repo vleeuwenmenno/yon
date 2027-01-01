@@ -257,7 +257,7 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -304,6 +304,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_session_is_claimed_once_and_forgotten_when_it_ends() {
         let dir = std::env::temp_dir().join(format!("yond-sessions-{}", std::process::id()));
         let sessions = Sessions::open(dir.clone()).unwrap();
