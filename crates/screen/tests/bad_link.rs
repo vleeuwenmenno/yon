@@ -250,3 +250,27 @@ fn a_key_does_not_wait_behind_a_full_window_of_redraws() {
     s.settle();
     s.assert_same("after typing into an animation");
 }
+
+/// A TUI can change several mouse modes on entry, hide the cursor, draw a
+/// partial frame, and leave before the next screen is acknowledged.
+#[test]
+fn leaving_during_a_synchronized_redraw_restores_the_shell() {
+    let mut s = Session::new(90, 24, 0, 0, 17);
+    s.rtt = std::time::Duration::from_millis(600);
+    s.server.write(b"shell> ");
+    s.settle();
+    let shell = s.received.clone();
+    s.server.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h\x1b[?25l\x1b[?2004h");
+    s.settle();
+    s.assert_same("entered TUI");
+    s.server.write(b"\x1b[?2026h\x1b[2Jstreaming");
+    assert!(s.server.drawing_until().is_some());
+    s.server.write(b" response\x1b[?2026l");
+    assert!(s.server.drawing_until().is_none());
+    s.step();
+    s.server.write(b"\x1b[?2004l\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l");
+    s.settle();
+    s.assert_same("after TUI");
+    assert_eq!(s.received.rows, shell.rows);
+    assert_eq!(s.received.meta.modes, shell.meta.modes);
+}

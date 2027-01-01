@@ -105,24 +105,37 @@ fn take_report(bytes: &mut Vec<u8>) -> Option<(u16, u16)> {
 pub struct Escape {
     line_start: bool,
     held: bool,
+    pasting: bool,
+    matched: usize,
 }
 
 impl Escape {
     pub fn new() -> Self {
-        Self { line_start: true, held: false }
+        Self { line_start: true, held: false, pasting: false, matched: 0 }
     }
 
     /// What to pass on, and whether to leave.
     pub fn filter(&mut self, bytes: Vec<u8>) -> (Vec<u8>, bool) {
         let mut out = Vec::with_capacity(bytes.len() + 1);
         for byte in bytes {
+            // Bracketed paste delimiters can straddle reads. Forward them unchanged.
+            let marker = if self.pasting { b"\x1b[201~" } else { b"\x1b[200~" };
+            if byte == marker[self.matched] {
+                self.matched += 1;
+                if self.matched == marker.len() {
+                    self.pasting = !self.pasting;
+                    self.matched = 0;
+                }
+            } else {
+                self.matched = usize::from(byte == marker[0]);
+            }
             if std::mem::take(&mut self.held) {
                 match byte {
                     b'.' => return (out, true),
                     b'~' => {}
                     _ => out.push(b'~'),
                 }
-            } else if byte == b'~' && self.line_start {
+            } else if byte == b'~' && self.line_start && !self.pasting {
                 self.held = true;
                 continue;
             }
@@ -159,6 +172,22 @@ mod tests {
         assert_eq!(bytes, b"ls\x1b[A\r");
         assert_eq!(take_report(&mut bytes), None);
         assert_eq!(take_report(&mut b"\x1b[12;".to_vec()), None, "not complete yet");
+    }
+
+    #[test]
+    fn pasted_tildes_are_literal_even_across_reads() {
+        let paste = b"\x1b[200~a\r~.\r~~\r\x1b[201~";
+        for size in 1..=paste.len() {
+            let mut escape = Escape::new();
+            let mut sent = Vec::new();
+            for chunk in paste.chunks(size) {
+                let (bytes, leave) = escape.filter(chunk.to_vec());
+                assert!(!leave);
+                sent.extend(bytes);
+            }
+            assert_eq!(sent, paste);
+            assert!(escape.filter(b"\r~.".to_vec()).1);
+        }
     }
 
     #[test]

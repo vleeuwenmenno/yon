@@ -381,3 +381,13 @@ The closest project to yon. We read the source of 0.21.1 (MIT, December 2026) an
 | Reattach | Yes, from any allowed client | Same client; others undecided |
 
 Worth borrowing: one process per session, so sessions survive a server restart; a per-client record of the last screen sent; restoring the user's terminal carefully on exit; and its written threat model.
+
+## Streaming terminal UI on a long link (2027-01-01)
+
+Run `env SEEDS=40 cargo test --release --locked --test bad_link streaming_tui -- --nocapture`. Each tuple gives encoded screen bytes, milliseconds from the last animation interval until the final confirmation, and updates sent. This simulation measures the screen codec and its acknowledgements. It omits network headers, transport traffic and session pacing. Use `tests/traffic.sh poc/out/venv/bin/python` for two-way IP totals.
+
+The test draws 120 frames with a spinner, coloured output, wide and combining characters, a fixed prompt and a resize. Round-trip time is 600 ms. The loss setting also introduces reordering. On the clean link, the same 119 updates took 16,529 bytes with the original sender at `839e5a0` and 14,362 with the new one. Both reached final confirmation in 510 ms after the last interval. To reproduce the baseline, run the same test with the old sender and call `encode()` on its returned update in the test harness.
+
+At 5% and 20% loss the median encoded sizes stayed at 18,618.5 and 12,656.5 bytes respectively across 40 seeds. At 20% loss more frames were skipped. Reducing the threshold for all connections made some lossy runs slower, so the smaller threshold takes effect only after 24 consecutive in-order confirmations. An answer to typing can use one extra slot on links over 200 ms and does not rely on an unconfirmed screen.
+
+Offline startup recordings of Pi, Claude Code and Codex passed the replay checks at 0%, 10% and 50% loss. They cover local rendering, including setup and connection errors. They do not measure a live model response. Recordings stay out of git. The synthetic workload and the synchronized redraw and paste tests run without them.
