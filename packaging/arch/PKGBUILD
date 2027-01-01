@@ -18,5 +18,6 @@ build() {
 }
 
 package() {
+  install -Dm644 "$startdir/yon-remove.hook" "$pkgdir/usr/share/libalpm/hooks/yon-remove.hook"
   CARGO_TARGET_DIR="$srcdir/target" "$startdir/../install.sh" arch "$pkgdir"
 }

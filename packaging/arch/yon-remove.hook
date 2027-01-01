@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Remove
+Type = Package
+Target = yon
+
+[Action]
+Description = Checking that removal will not interrupt this login
+When = PreTransaction
+Exec = /usr/lib/yon/stop-sessions --check
+AbortOnFail

@@ -49,7 +49,7 @@ sudo dnf install ./yon-0.5.0-1.x86_64.rpm        # Fedora, SELinux untested
 sudo pacman -U ./yon-0.5.0-1-x86_64.pkg.tar.zst  # Arch
 ```
 
-Upgrades preserve sessions. Removing the Linux package ends active system-service sessions. Save your work first.
+Upgrades preserve sessions. Removing the Linux package ends active system-service sessions. Save your work first and remove yon from another login or the local console.
 
 On a Mac, which gets the client only:
 

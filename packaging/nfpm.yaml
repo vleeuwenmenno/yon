@@ -16,6 +16,7 @@ contents:
   - { src: packaging/pam/debian, dst: /etc/pam.d/yon, type: config, packager: deb }
   - { src: packaging/pam/fedora, dst: /etc/pam.d/yon, type: "config|noreplace", packager: rpm }
   - { src: packaging/pam/arch, dst: /etc/pam.d/yon, type: config, packager: archlinux }
+  - { src: packaging/arch/yon-remove.hook, dst: /usr/share/libalpm/hooks/yon-remove.hook, packager: archlinux }
 scripts:
   postinstall: packaging/postinstall.sh
   preremove: packaging/preremove.sh

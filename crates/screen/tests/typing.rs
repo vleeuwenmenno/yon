@@ -240,6 +240,21 @@ fn enter_moves_the_cursor_at_once() {
 }
 
 #[test]
+fn home_keeps_the_rest_of_the_command() {
+    let mut t = Typist::new(Shell::default(), 0);
+    t.see_prompt();
+    t.types_instantly("echo hello");
+    t.wait(Duration::from_secs(1));
+    let home = b"\x1b[H";
+    t.session.predictor.typed(home, t.session.now);
+    t.session.program.seen += home.len() as u64;
+    t.session.server.write(b"\x1b[10D");
+    t.wait(Duration::from_secs(1));
+    t.press(b"sudo ");
+    assert!(t.sees("sudo echo hello"));
+}
+
+#[test]
 fn after_tab() {
     let mut t = Typist::new(Shell::default(), 0);
     t.see_prompt();

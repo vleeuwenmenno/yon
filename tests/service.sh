@@ -89,6 +89,9 @@ check 'bob too' '^bob$' "$(go bob bob -n id -un)"
 check 'in a systemd session' 'session-[^/]*\.scope' "$(go alice alice -n cat /proc/self/cgroup)"
 check 'known to logind' 'yes' "$(go alice alice -n 'loginctl show-session $XDG_SESSION_ID -p Remote --value')"
 check 'with a runtime directory' '^/run/user/[0-9]+$' "$(go alice alice -n 'ls -d $XDG_RUNTIME_DIR')"
+inside sh -c 'echo "alice ALL=(root) NOPASSWD: /usr/lib/yon/stop-sessions --check" >/etc/sudoers.d/yon-test && chmod 440 /etc/sudoers.d/yon-test' || exit 1
+check 'refuses removal from a yon login' 'Remove yon from another login' "$(go alice alice -n 'sudo -n /usr/lib/yon/stop-sessions --check')"
+inside rm /etc/sudoers.d/yon-test || exit 1
 check 'may gain rights later, as sudo needs' '0$' "$(go alice alice -n 'grep NoNewPrivs /proc/self/status')"
 check 'but has none now' '^CapEff:.0+$' "$(go alice alice -n 'grep CapEff /proc/self/status')"
 check 'the login shell reads its files' '^on$' "$(echo 'shopt -q login_shell && echo on' | go alice alice)"

@@ -261,8 +261,10 @@ impl Predictor {
         // A fixed-length answer may have ended without Enter. Do not learn it as part of the prompt.
         if new.meta.shell && new.meta.echo && !new.meta.alt && self.prompt_on(new).is_some_and(|x| x > 0 && x == usize::from(new.meta.cx)) {
             self.guarded = false;
-            self.known = Known::Typed(Edit::default());
-            self.typed.clear();
+            if used(&new.rows[usize::from(new.meta.cy)]) <= usize::from(new.meta.cx) {
+                self.known = Known::Typed(Edit::default());
+                self.typed.clear();
+            }
         } else {
             self.learn_prompt(new);
         }

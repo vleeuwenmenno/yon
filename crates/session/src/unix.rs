@@ -136,7 +136,10 @@ async fn lend(agent: Option<&Agent>, door: watch::Receiver<Door>) {
         };
         while waiting.try_join_next().is_some() {}
         if waiting.len() >= MAX_AGENT_USERS as usize {
-            continue;
+            if door.borrow().is_none() {
+                continue;
+            }
+            waiting.join_next().await;
         }
         let mut door = door.clone();
         waiting.spawn(tokio::time::timeout(COMING_BACK, async move {
@@ -164,6 +167,14 @@ mod tests {
             let (send, receive) = UnixStream::pair().unwrap();
             doors.send_replace(Some(Arc::new(send)));
             for _ in 0..MAX_AGENT_USERS {
+                receive.async_io(Interest::READABLE, || receive_file(&receive)).await.unwrap();
+            }
+            // With a client attached, backpressure a burst instead of dropping it.
+            let mut burst = Vec::new();
+            for _ in 0..2 * MAX_AGENT_USERS {
+                burst.push(std::os::unix::net::UnixStream::connect(agent.dir.join("socket")).unwrap());
+            }
+            for _ in 0..2 * MAX_AGENT_USERS {
                 receive.async_io(Interest::READABLE, || receive_file(&receive)).await.unwrap();
             }
         };

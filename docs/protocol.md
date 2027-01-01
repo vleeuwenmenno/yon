@@ -50,7 +50,7 @@ That session may have ended in the meantime, and starting it again would run the
 
 The server keeps up to 4,096 completion records. When they fill up or a write fails, it keeps the ended session's directory as proof instead. These directories count against that user's quota until the server can record their ends. Returning to a running session needs no new place.
 
-Both are kept only in the client's memory. A new connection replaces the old one.
+The client keeps the session number and return key only in memory. A new connection replaces the old one.
 
 **Input sent along with a login** is limited to 32 KB, because a refused login throws it away. The rest follows once the client is in.
 
