@@ -48,6 +48,8 @@ The number comes from the client because a connection can die just before the se
 
 That session may have ended in the meantime, and starting it again would run the command twice. So the client says how long ago it first asked. The server remembers ended sessions for 10 minutes. If this one ended, or the machine started since, or it is too long ago to know, it starts nothing, and the client says that the command may or may not have run.
 
+The server keeps up to 4,096 completion records. When they fill up or a write fails, it keeps the ended session's directory as proof instead. These directories count against that user's quota until the server can record their ends. Returning to a running session needs no new place.
+
 Both are kept only in the client's memory. A new connection replaces the old one.
 
 **Input sent along with a login** is limited to 32 KB, because a refused login throws it away. The rest follows once the client is in.

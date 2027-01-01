@@ -276,7 +276,7 @@ impl Predictor {
             // Another question may be open now, one that hides the answer.
             _ if went_on => self.is_shown_at_first(new),
             Some(last) if !is_right(last) => false,
-            _ if view.cx != usize::from(new.meta.cx) => self.is_shown_at_first(new),
+            _ if view.cx != usize::from(new.meta.cx) || view.cy != usize::from(new.meta.cy) => self.is_shown_at_first(new),
             // A space or an asterisk may stand for a hidden letter.
             Some(last) if last.c.is_alphanumeric() => true,
             _ => self.trusted,
@@ -298,8 +298,19 @@ impl Predictor {
         if !screen.meta.shell || screen.meta.alt {
             return false;
         }
-        if self.prompt_on(screen).is_some_and(|x| x > 0) {
-            return true;
+        if let Some(x) = self.prompt_on(screen) {
+            let cursor = usize::from(screen.meta.cx);
+            if x == 0 || x == cursor {
+                return x > 0;
+            }
+            // A prompt followed by a question is not an empty prompt. A completion or
+            // confirmed typeahead can also put the cursor beyond it.
+            let last = self.keys.iter().rev().find(|k| k.end <= screen.meta.seen);
+            return match last.map(|k| k.key) {
+                Some(Key::Jump(true)) => self.trusted,
+                Some(Key::Char(c)) if c.is_alphanumeric() => screen.rows[usize::from(screen.meta.cy)].get(cursor - 1).is_some_and(|cell| cell.c == c),
+                _ => false,
+            };
         }
         let known = self.prompt.as_ref().and_then(|p| p.rows.last()?.get(..p.x));
         let now = screen.rows.get(usize::from(screen.meta.cy)).and_then(|row| row.get(..usize::from(screen.meta.cx)));

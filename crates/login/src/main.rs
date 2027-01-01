@@ -310,6 +310,7 @@ impl Server {
             // Or even that one has ended, while PAM kept us.
             Claim::Ended => return may_have_run(socket),
             Claim::Full => return Ok(send(socket, &Answer::Failed(self.too_many(&account)))?),
+            Claim::HistoryFull => return Ok(send(socket, &Answer::Failed("the server cannot record more ended sessions yet; try again later".into()))?),
             Claim::FullForAll => return Ok(send(socket, &Answer::Failed(format!("the server already has {MAX_SESSIONS} sessions")))?),
         };
 

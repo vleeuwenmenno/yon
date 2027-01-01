@@ -45,6 +45,9 @@ impl Fake for Shell {
                 if line.starts_with("./raw") {
                     self.asking = true;
                     session.program.shell = line.ends_with("shell");
+                    if line.contains("prefix") {
+                        return format!("\r\n{PROMPT}Password: ");
+                    }
                     return "\r\nPassword: ".into();
                 }
                 if line.starts_with("cd") {
@@ -300,7 +303,7 @@ fn passwords_are_never_shown() {
 
 #[test]
 fn hidden_input_of_an_unknown_command_is_not_shown() {
-    for command in ["./ask", "./raw", "./raw in the shell"] {
+    for command in ["./ask", "./raw", "./raw in the shell", "./raw prefix shell"] {
         // Masks that could pass for the letter that was typed are in the next test.
         for mask in ["", "*"] {
             let mut t = Typist::new(Shell { mask, ..Shell::default() }, 0);

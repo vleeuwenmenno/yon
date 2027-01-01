@@ -59,7 +59,11 @@ fn mark(dir: &Path) -> PathBuf {
 fn forget(dir: &Path) -> bool {
     // A user can start and end many sessions, and these files belong to root.
     let is_room = dir.parent().is_some_and(|all| ended(all).count() < MOST_REMEMBERED);
-    if !is_room || fs::write(mark(dir), "").is_err() {
+    is_room && record_end(dir)
+}
+
+fn record_end(dir: &Path) -> bool {
+    if fs::write(mark(dir), "").is_err() {
         return false;
     }
     let _ = fs::remove_dir_all(dir);
@@ -87,6 +91,8 @@ pub enum Claim {
     Ended,
     /// This user has too many.
     Full,
+    /// This user's places are held by sessions whose end could not be recorded.
+    HistoryFull,
     /// All users together have too many.
     FullForAll,
 }
@@ -180,16 +186,18 @@ impl Sessions {
     /// `since`, in time since the machine started. `None` if it may have been before that.
     pub fn may_have_ended(&self, session: &SessionId, since: Option<Duration>) -> bool {
         let is_too_long = since.is_none_or(|since| crate::system::uptime().saturating_sub(since) >= REMEMBERED);
-        is_too_long || mark(&self.dir(session)).exists()
+        is_too_long || mark(&self.dir(session)).try_exists().unwrap_or(true)
     }
 
-    fn clean_up(&self) {
+    fn clean_up(&self) -> usize {
+        let mut room = MOST_REMEMBERED;
         for entry in ended(&self.0) {
             let is_old = || entry.metadata().ok()?.modified().ok()?.elapsed().ok().map(|age| age > REMEMBERED);
-            if is_old() == Some(true) {
-                let _ = fs::remove_file(entry.path());
+            if is_old() != Some(true) || fs::remove_file(entry.path()).is_err() {
+                room = room.saturating_sub(1);
             }
         }
+        room
     }
 
     /// Makes room for a session, if its owner has fewer than `most`, and everyone together fewer
@@ -198,20 +206,23 @@ impl Sessions {
         // One at a time, or two logins could both take the last place. Closing the file unlocks it.
         let lock = File::options().write(true).create(true).truncate(false).open(self.0.join("lock"))?;
         lock.lock()?;
-        self.clean_up();
+        let mut room = self.clean_up();
         // Without waiting for any of them: others wait for the lock.
-        let (mut own, mut all) = (0, 0);
+        let (mut own, mut all, mut retained) = (0, 0, 0);
         for dir in self.all()? {
             let is_own = is_of(&dir, &owner.user);
             if cfg!(windows) && !is_own {
                 continue; // left for its owner's next claim
             }
-            let is_dead = is_dead(&dir);
-            all += usize::from(!is_dead);
-            // If the end of a session cannot be remembered otherwise, it keeps its owner's place.
-            // So nothing starts twice, and one user cannot fill the directory.
-            let is_forgotten = is_dead && forget(&dir);
-            own += usize::from(is_own && !is_forgotten);
+            if !is_dead(&dir) {
+                all += 1;
+                own += usize::from(is_own);
+            } else if room > 0 && record_end(&dir) {
+                room -= 1;
+            } else if is_own {
+                // Keep the directory as proof, bounded by this user's quota.
+                retained += 1;
+            }
         }
         if self.dir(session).exists() {
             return Ok(Claim::Exists);
@@ -222,6 +233,9 @@ impl Sessions {
         }
         if own >= most {
             return Ok(Claim::Full);
+        }
+        if own + retained >= most {
+            return Ok(Claim::HistoryFull);
         }
         if all >= most_in_all {
             return Ok(Claim::FullForAll);
@@ -452,7 +466,7 @@ mod tests {
         };
         assert!(again());
         // It takes a place of its user, so these do not pile up. Nobody else notices.
-        assert!(matches!(sessions.claim(&[8; 16], &me, now(), 1, ANY).unwrap(), Claim::Full));
+        assert!(matches!(sessions.claim(&[8; 16], &me, now(), 1, ANY).unwrap(), Claim::HistoryFull));
         drop(made(sessions.claim(&[9; 16], &you, now(), 1, 1)));
 
         // The marks expire, all but one, and with that there is room for this one.
