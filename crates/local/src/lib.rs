@@ -3,6 +3,8 @@
 //! The network process has no rights. For each connection it asks a login process, which runs as
 //! root, for a session, and gets a socket that leads to it.
 
+#[cfg(any(windows, test))]
+mod log_file;
 #[cfg(unix)]
 mod passing;
 mod settings;

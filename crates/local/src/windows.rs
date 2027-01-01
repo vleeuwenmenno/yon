@@ -1,12 +1,12 @@
 //! What the programs of a server on Windows share.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A log larger than this starts again, and the old one is kept until then.
+/// A log larger than this starts again.
 const MAX_LOG: u64 = 4 << 20;
 
 static LOG: OnceLock<PathBuf> = OnceLock::new();
@@ -18,16 +18,13 @@ pub fn system_dir() -> PathBuf {
 
 /// From now on, the log goes to this file. Services have no other place for it.
 pub fn log_to(path: &Path) -> Result<()> {
-    if path.metadata().is_ok_and(|meta| meta.len() > MAX_LOG) {
-        std::fs::rename(path, path.with_extension("old"))?;
-    }
     LOG.set(path.into()).map_err(|_| Error::from(ErrorKind::AlreadyExists))?;
     log_file().map(drop)
 }
 
-/// The log, open for writing at its end.
+/// The log, open for writing at its end. Not to be kept: it starts again when it is large.
 pub fn log_file() -> Result<File> {
-    OpenOptions::new().create(true).append(true).open(LOG.get().ok_or(ErrorKind::NotFound)?)
+    crate::log_file::open(LOG.get().ok_or(ErrorKind::NotFound)?, MAX_LOG)
 }
 
 /// Date and time in UTC.

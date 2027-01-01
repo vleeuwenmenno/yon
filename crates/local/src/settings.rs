@@ -1,5 +1,6 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -95,6 +96,20 @@ impl Settings {
     pub fn addresses(&self) -> Result<Vec<SocketAddr>> {
         self.listen.iter().map(|a| address(a, PORT)).collect()
     }
+
+    /// Checks that the server listens somewhere, and if `wanted` has any addresses, on exactly
+    /// those. An installer does not change settings that are there, and must not hide that.
+    pub fn check_listen(&self, wanted: &[SocketAddr]) -> Result<()> {
+        let set = |list: &[SocketAddr]| list.iter().copied().collect::<BTreeSet<_>>();
+        let shown = |list: &BTreeSet<SocketAddr>| list.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        let (ours, wanted) = (set(&self.addresses()?), set(wanted));
+        if !wanted.is_empty() && wanted != ours {
+            let ours = if ours.is_empty() { "nowhere".into() } else { shown(&ours) };
+            bail!("they say to listen on {ours}, and --listen says {}; change \"listen\" there, and leave out --listen", shown(&wanted));
+        }
+        ensure!(!ours.is_empty(), "they do not say where to listen; set \"listen\" there");
+        Ok(())
+    }
 }
 
 /// Reads `ADDRESS` or `ADDRESS:PORT`.
@@ -117,5 +132,23 @@ mod tests {
         for wrong in ["allow_user = [\"me\"]", "root_login = \"no\"", "listen = [\"example.org\"]", "abandoned_days = 0"] {
             assert!(Settings::parse(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn another_address_to_listen_on_is_an_error() {
+        let check = |listen: &str, wanted: &[&str]| {
+            let wanted: Vec<_> = wanted.iter().map(|a| address(a, PORT).unwrap()).collect();
+            Settings::parse(listen).unwrap().check_listen(&wanted).map_err(|e| e.to_string())
+        };
+        let two = "listen = [\"10.0.0.1\", \"[fd00::1]:4440\"]";
+        for same in [&[][..], &["10.0.0.1:444", "[fd00::1]:4440"], &["[fd00::1]:4440", "10.0.0.1", "10.0.0.1"]] {
+            assert_eq!(check(two, same), Ok(()), "{same:?}");
+        }
+        for other in [&["10.0.0.1"][..], &["10.0.0.1", "fd00::1"], &["10.0.0.1", "[fd00::1]:4440", "10.0.0.2"], &["0.0.0.0"]] {
+            assert!(check(two, other).is_err(), "{other:?}");
+        }
+        let why = check("listen = [\"0.0.0.0\"]", &["10.0.0.1"]).unwrap_err();
+        assert!(why.contains("0.0.0.0:444") && why.contains("10.0.0.1:444"), "{why}");
+        assert!(check("", &[]).is_err() && check("", &["10.0.0.1"]).is_err());
     }
 }

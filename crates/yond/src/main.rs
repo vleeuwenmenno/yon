@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use yon_local::{Settings, address, log};
 use yon_wire::proof::HostKey;
-use yon_wire::quic;
+use yon_wire::quic::{self, Close};
 
 /// Used without root, which port 444 needs.
 const USER_PORT: u16 = 4440;
@@ -57,7 +57,8 @@ usage: yond --install --listen ADDRESS[:PORT]...
                             user's own folder gives ordinary rights, also to administrators
   --user                    serve only the account that starts it, until it is stopped
   --listen ADDRESS[:PORT]   where to listen; the port is 444 for the service, or else 4440. Name
-                            both the IPv4 and IPv6 address if this machine has both
+                            both the IPv4 and IPv6 address if this machine has both. An update keeps
+                            the addresses in the settings, and refuses others
   --authorized-keys FILE    who may log in, besides .ssh\\authorized_keys in the user's folder
 
 Sessions get PowerShell. Until yon has been reviewed, listen on a private network only, such as
@@ -121,16 +122,19 @@ fn serve(whom: &str, key: &[u8], listen: &[SocketAddr], logins: Logins) -> Resul
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
         let server = Server::new(logins);
         let mut endpoints = Vec::new();
-        for address in listen {
-            let socket = system::bind(*address, listen).await.with_context(|| format!("cannot listen on {address}"))?;
-            let endpoint = quinn::Endpoint::new(quic::endpoint(key)?, Some(config.clone()), socket, Arc::new(quinn::TokioRuntime))?;
-            log(&format!("serving {whom} on UDP {}, key {}", endpoint.local_addr()?, host.fingerprint()));
-            tokio::spawn(server.clone().serve(endpoint.clone()));
-            tokio::spawn(system::keep_bound(endpoint.clone(), *address));
-            endpoints.push(endpoint);
-        }
-        system::tell_starter("READY=1");
-        let why = system::stop().await?;
+        let start = async {
+            for address in listen {
+                let socket = system::bind(*address, listen).await.with_context(|| format!("cannot listen on {address}"))?;
+                let endpoint = quinn::Endpoint::new(quic::endpoint(key)?, Some(config.clone()), socket, Arc::new(quinn::TokioRuntime))?;
+                log(&format!("serving {whom} on UDP {}, key {}", endpoint.local_addr()?, host.fingerprint()));
+                tokio::spawn(server.clone().serve(endpoint.clone()));
+                tokio::spawn(system::keep_bound(endpoint.clone(), *address));
+                endpoints.push(endpoint);
+            }
+            system::tell_starter("READY=1");
+            Ok(())
+        };
+        let why = until_stopped(start, system::stop()).await?;
         for endpoint in &endpoints {
             endpoint.close(why.into(), b"");
         }
@@ -142,6 +146,20 @@ fn serve(whom: &str, key: &[u8], listen: &[SocketAddr], logins: Logins) -> Resul
         .await;
         Ok(())
     })
+}
+
+/// Starts, and waits until we should stop. That can come first: on Windows, starting takes until a
+/// VPN is there.
+async fn until_stopped(start: impl Future<Output = Result<()>>, stop: impl Future<Output = Result<Close>>) -> Result<Close> {
+    tokio::pin!(stop);
+    tokio::select! {
+        biased;
+        why = &mut stop => why,
+        started = start => {
+            started?;
+            stop.await
+        }
+    }
 }
 
 fn task() -> Result<Task> {
@@ -222,4 +240,47 @@ fn write_whole(path: &Path, contents: &[u8], is_private: bool) -> std::io::Resul
     file.write_all(contents)?;
     file.sync_all()?;
     std::fs::rename(&new, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::{pending, ready};
+    use tokio::sync::oneshot;
+
+    /// Longer than any of this takes.
+    const LONG: Duration = Duration::from_secs(10);
+
+    #[tokio::test]
+    async fn it_stops_while_it_waits_for_an_address() {
+        let (tell, told) = oneshot::channel();
+        let (waits, is_waiting) = oneshot::channel();
+        let start = async {
+            let _ = waits.send(());
+            pending().await
+        };
+        let server = tokio::spawn(until_stopped(start, async { Ok(told.await?) }));
+        is_waiting.await.unwrap();
+        tell.send(Close::Stopping).unwrap();
+        let why = tokio::time::timeout(LONG, server).await.expect("it does not stop").unwrap().unwrap();
+        assert!(matches!(why, Close::Stopping));
+    }
+
+    #[tokio::test]
+    async fn it_runs_until_it_is_told_to_stop() {
+        let (tell, told) = oneshot::channel();
+        let (starts, has_started) = oneshot::channel();
+        let start = async {
+            let _ = starts.send(());
+            Ok(())
+        };
+        let server = tokio::spawn(until_stopped(start, async { Ok(told.await?) }));
+        has_started.await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!server.is_finished());
+        tell.send(Close::Restarting).unwrap();
+        let why = tokio::time::timeout(LONG, server).await.expect("it does not stop").unwrap().unwrap();
+        assert!(matches!(why, Close::Restarting));
+        assert!(until_stopped(ready(Err(anyhow::anyhow!("no such port"))), pending()).await.is_err(), "a start that fails");
+    }
 }

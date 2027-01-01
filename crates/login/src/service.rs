@@ -175,7 +175,8 @@ pub fn allow_administrator(key: &str) -> Result<()> {
     own(&file)
 }
 
-/// Installs both services, or updates them. Settings and keys that are there stay.
+/// Installs both services, or updates them. Settings and keys that are there stay, so `listen` must
+/// then be empty or the same.
 pub fn install(listen: &[SocketAddr]) -> Result<()> {
     let from = std::env::current_exe()?.parent().context("where is this program?")?.to_owned();
     let programs = PathBuf::from(std::env::var_os("ProgramFiles").context("ProgramFiles is not set")?).join("yon");
@@ -188,7 +189,12 @@ pub fn install(listen: &[SocketAddr]) -> Result<()> {
     if dir.exists() && !is_update {
         check_owner(&dir, &Sid("S-1-5-18".into())).context("not trusting what is there; remove it, and install again")?;
     }
-    ensure!(!listen.is_empty() || settings.exists(), "say where to listen with --listen");
+    // All that can be wrong with them has to show before anything stops.
+    if settings.exists() {
+        Settings::read(&settings)?.check_listen(listen).with_context(|| format!("settings in {}", settings.display()))?;
+    } else {
+        ensure!(!listen.is_empty(), "say where to listen with --listen");
+    }
     stop_all(&manager)?;
 
     // Where no user can change them, because the system runs them.
