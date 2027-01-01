@@ -1,0 +1,22 @@
+[package]
+name = "yon-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "checks.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+yon-screen = { path = "../crates/screen" }
+yon-wire = { path = "../crates/wire" }
+
+# Only the two symbols exported to Swift need an unsafe attribute.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

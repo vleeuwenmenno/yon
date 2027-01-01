@@ -40,7 +40,12 @@ cp LICENSE "$out/assets/LICENSE"
 cp "$out/LICENSE.md" "$out/assets/TERMUX.md"
 "$tools/aapt2" compile --dir android/res -o "$out/app.zip"
 "$tools/aapt2" compile --dir "$out/terminal-view/src/main/res" -o "$out/term.zip"
-"$tools/aapt2" link -I "$platform" --manifest android/AndroidManifest.xml --java "$out/gen" --extra-packages com.termux.view -A "$out/assets" -o "$out/app.apk" "$out/app.zip" "$out/term.zip"
+package=()
+if [[ ${YON_ANDROID_CI:-} == 1 ]]; then
+    # Keep the disposable build and its device key separate from local installs.
+    package=(--rename-manifest-package sh.yon.terminal.ci)
+fi
+"$tools/aapt2" link "${package[@]}" -I "$platform" --manifest android/AndroidManifest.xml --java "$out/gen" --extra-packages com.termux.view -A "$out/assets" -o "$out/app.apk" "$out/app.zip" "$out/term.zip"
 javac -encoding UTF-8 --release 11 -Xlint:-classfile -cp "$platform:$annotation" -d "$out/classes" $(find android "$out/gen" "$out/terminal-view/src/main/java" "$out/terminal-emulator/src/main/java" -name '*.java')
 jar cf "$out/classes.jar" -C "$out/classes" .
 "$tools/d8" --min-api 26 --lib "$platform" --classpath "$annotation" --output "$out" "$out/classes.jar"
@@ -50,7 +55,9 @@ key=${YON_ANDROID_KEYSTORE:-$HOME/.local/share/yon-android/preview.p12}
 if ! test -f "$key"; then
     (umask 077; mkdir -p "$(dirname "$key")"; keytool -genkeypair -keystore "$key" -alias yon -keyalg RSA -keysize 3072 -validity 7300 -storepass android -dname "CN=yon local preview")
 fi
-apk="target/packages/yon-0.5.0-preview3-$abi.apk"
+apk="target/packages/yon-0.5.0-preview4-$abi.apk"
+if [[ ${YON_ANDROID_CI:-} == 1 ]]; then apk="${apk%.apk}-ci.apk"; fi
 "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --out "$apk" "$out/aligned.apk"
 "$tools/apksigner" verify --verbose "$apk"
+"$tools/zipalign" -P 16 -c 4 "$apk"
 sha256sum "$apk"

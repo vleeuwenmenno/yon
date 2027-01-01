@@ -107,6 +107,15 @@ fn device_key() -> Result<()> {
 
 fn run() -> Result<i32> {
     #[cfg(target_os = "android")]
+    if std::env::args().nth(1).as_deref() == Some("--inspect-key") {
+        use ssh_key::{Algorithm, HashAlg, PrivateKey};
+        let path = std::env::args_os().nth(2).ok_or_else(|| anyhow::anyhow!("missing key file"))?;
+        let key = PrivateKey::read_openssh_file(std::path::Path::new(&path))?;
+        anyhow::ensure!(key.public_key().algorithm() == Algorithm::Ed25519, "expected Ed25519");
+        println!("{}", key.public_key().fingerprint(HashAlg::Sha256));
+        return Ok(0);
+    }
+    #[cfg(target_os = "android")]
     if std::env::args().nth(1).as_deref() == Some("--device-key") {
         device_key()?;
         return Ok(0);

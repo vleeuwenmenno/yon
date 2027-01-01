@@ -2555,6 +2555,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yon-ios"
+version = "0.5.0"
+dependencies = [
+ "yon-screen",
+ "yon-wire",
+]
+
+[[package]]
 name = "yon-local"
 version = "0.5.0"
 dependencies = [
