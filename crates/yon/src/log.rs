@@ -39,17 +39,23 @@ impl Log {
     pub fn is_sent(&self) -> bool {
         self.sent == self.end()
     }
-    /// What the current connection should get now.
-    pub fn unsent(&mut self) -> Vec<ToServer> {
+    /// Whether the current connection should get something now.
+    pub fn has_unsent(&self) -> bool {
+        !self.is_sent() && self.allowance > 0
+    }
+    /// The next piece that the current connection should get now.
+    pub fn next_unsent(&mut self) -> Option<ToServer> {
         let skip = (self.sent - self.start) as usize;
-        let count = (self.bytes.len() - skip).min(self.allowance);
+        let count = (self.bytes.len() - skip).min(self.allowance).min(MAX_INPUT);
+        if count == 0 {
+            return None;
+        }
         let at = self.sent;
         self.sent += count as u64;
         if self.allowance != usize::MAX {
             self.allowance -= count;
         }
-        let pieces = self.bytes.make_contiguous()[skip..skip + count].chunks(MAX_INPUT);
-        pieces.enumerate().map(|(i, piece)| ToServer::Input { at: at + (i * MAX_INPUT) as u64, bytes: piece.to_vec() }).collect()
+        Some(ToServer::Input { at, bytes: self.bytes.range(skip..skip + count).copied().collect() })
     }
 }
 
@@ -60,7 +66,7 @@ mod tests {
     #[test]
     fn a_new_connection_gets_what_was_not_confirmed_and_not_all_at_once() {
         let sizes = |log: &mut Log| {
-            let inputs = log.unsent().into_iter().map(|m| if let ToServer::Input { at, bytes } = m { (at, bytes.len()) } else { (0, 0) });
+            let inputs = std::iter::from_fn(|| log.next_unsent()).map(|m| if let ToServer::Input { at, bytes } = m { (at, bytes.len()) } else { (0, 0) });
             inputs.collect::<Vec<_>>()
         };
         let mut log = Log::default();

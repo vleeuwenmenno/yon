@@ -3,6 +3,7 @@
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::forward::{Forward, Numbers};
 use crate::log::Log;
+use crate::outbound::{self, Outbox};
 use crate::stats::{Offer, Stats, Traffic, summary};
 use crate::style::Pen;
 use crate::system;
@@ -51,6 +52,7 @@ struct Ui {
     receiver: Receiver,
     screen: Arc<Screen>,
     log: Log,
+    outbox: Outbox,
     escape: Escape,
     question: Option<Question>,
     /// Questions are on the screen, so nothing may be drawn over them until the session starts.
@@ -118,6 +120,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     let mut end = ui.typed(early);
 
     while end.is_none() {
+        let full = ui.send();
         ui.draw();
         end = tokio::select! {
             biased;
@@ -135,6 +138,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                 }
                 end
             }
+            () = outbound::room(full) => None,
             _ = resized.recv() => { ui.resize(); None }
             _ = terminated.recv() => Some(End::Leave(143)),
             _ = hung_up.recv() => Some(End::Leave(129)),
@@ -145,9 +149,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                 if let Some(offer) = &offer {
                     offer.update(&ui.stats());
                     // Only while someone looks, because the answer costs a packet.
-                    if offer.is_watched() && last_question.elapsed() > ASK_AGAIN && let Some((_, link)) = &ui.link {
+                    if offer.is_watched() && last_question.elapsed() > ASK_AGAIN && ui.link.is_some() {
                         last_question = now;
-                        let _ = link.to_server.send(ToServer::HowMuch);
+                        ui.outbox.how_much = true;
                     }
                 }
                 // A program that does not read may leave keys waiting; that is no reason to reconnect.
@@ -166,7 +170,8 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     ui.leave();
     drop(offer);
     events.close(); // or a new connection would replace the one we close
-    say_goodbye(connector, ui.link.as_ref().map(|(_, l)| l), matches!(end, End::Exit(_))).await;
+    let rest = std::iter::from_fn(|| ui.outbox.next(&mut ui.log, false));
+    say_goodbye(connector, ui.link.as_ref().map(|(_, l)| l), matches!(end, End::Exit(_)), rest).await;
     drop(raw);
     if options.summary {
         eprintln!("{}", summary(&ui.stats(), Pen::err()));
@@ -186,8 +191,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
 /// Lets the last packets out of the door.
 const DOOR: Duration = Duration::from_millis(20);
 
-/// Leaves. The session on the server ends too, unless its program is `done` already.
-pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&Link>, done: bool) {
+/// Leaves. The session on the server ends too, unless its program is `done` already; then the
+/// `rest` of what it was owed goes first.
+pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&Link>, done: bool, rest: impl Iterator<Item = ToServer>) {
     let Some(link) = link else {
         // There may be a connection that is not ready yet. Dropping it tells the server.
         connector.abort();
@@ -198,8 +204,15 @@ pub async fn say_goodbye(connector: tokio::task::JoinHandle<()>, link: Option<&L
         return tokio::time::sleep(DOOR).await;
     }
     // The program still runs. Make sure the server hears that it has to end it.
-    let _ = link.to_server.send(ToServer::Close);
-    let _ = tokio::time::timeout(GOODBYE, link.connection.closed()).await;
+    let _ = tokio::time::timeout(GOODBYE, async {
+        for message in rest.chain([ToServer::Close]) {
+            if link.to_server.send(message).await.is_err() {
+                break;
+            }
+        }
+        link.connection.closed().await
+    })
+    .await;
     link.connection.close(Close::Done.into(), b"");
     tokio::time::sleep(DOOR).await;
 }
@@ -215,6 +228,7 @@ impl Ui {
             receiver: Receiver::new(),
             screen: starting_screen(row),
             log: Log::default(),
+            outbox: Outbox::default(),
             escape: Escape::new(),
             question: None,
             asked: false,
@@ -266,19 +280,16 @@ impl Ui {
         }
         self.log.bytes.extend(&keys);
         self.traffic.typed += keys.len() as u64;
-        self.send_input();
         None
     }
 
-    fn send_input(&mut self) {
-        if let Some((_, link)) = &self.link {
-            for message in self.log.unsent() {
-                let _ = link.to_server.send(message);
-            }
-        }
+    /// Queues what the connection is owed. Returns its queue if that is full and more waits.
+    fn send(&mut self) -> Option<mpsc::Sender<ToServer>> {
+        let (_, link) = self.link.as_ref()?;
+        self.outbox.send(&mut self.log, false, &link.to_server)
     }
 
-    async fn handle(&mut self, event: Event, keyboard: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Option<End> {
+    async fn handle(&mut self, event: Event, keyboard: &mut mpsc::Receiver<Vec<u8>>) -> Option<End> {
         let current = self.link.as_ref().map(|(n, _)| *n);
         match event {
             Event::Status(status) => self.status = Some((status, Instant::now())),
@@ -305,10 +316,7 @@ impl Ui {
                 if let Open::Return { lines, .. } = &mut login.open {
                     *lines = self.painter.lines_received();
                 }
-                let (cols, rows) = terminal::size();
-                for message in [ToServer::Login(login), ToServer::Resize { cols, rows }] {
-                    let _ = link.to_server.send(message);
-                }
+                self.outbox = Outbox { login: Some(login), size: Some(terminal::size()), ..Outbox::default() };
                 self.traffic.count(self.link.as_ref());
                 self.traffic.restart();
                 self.receiver = Receiver::new();
@@ -316,7 +324,6 @@ impl Ui {
                 self.sent = true;
                 self.down = None;
                 self.log.restart();
-                self.send_input();
             }
             Event::Refused => self.sent = false,
             Event::Ready => {
@@ -324,7 +331,6 @@ impl Ui {
                 self.connected_at = Some(Instant::now());
                 self.status = None;
                 self.log.ready();
-                self.send_input();
             }
             Event::Notice(text) => self.notice = Some((text, Instant::now())),
             Event::Down(number, restarts) if current == Some(number) => {
@@ -356,9 +362,7 @@ impl Ui {
             Event::Lines(number, batch, size) if current == Some(number) => {
                 self.traffic.history += size;
                 self.painter.add_lines(&batch);
-                if let Some((_, link)) = &self.link {
-                    let _ = link.to_server.send(ToServer::HaveLines(self.painter.lines_received()));
-                }
+                self.outbox.lines = Some(self.painter.lines_received());
             }
             Event::Message(number, message) if current == Some(number) => match message {
                 ToClient::Title(title) => self.painter.title(&title),
@@ -382,9 +386,7 @@ impl Ui {
     fn resize(&mut self) {
         let (cols, rows) = terminal::size();
         self.painter.resize(cols, rows);
-        if let Some((_, link)) = &self.link {
-            let _ = link.to_server.send(ToServer::Resize { cols, rows });
-        }
+        self.outbox.size = Some((cols, rows));
         if self.link.is_none() && self.first_screen.is_none() {
             self.screen = starting_screen(self.screen.meta.cy);
         }

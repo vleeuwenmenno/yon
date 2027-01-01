@@ -4,6 +4,7 @@ use crate::files::{self, Known};
 use crate::forward::{self, Forward};
 use crate::keys::Keys;
 use crate::network;
+use crate::outbound;
 use crate::style::{Ink, Pen};
 use crate::target::Target;
 use anyhow::{Context, Result, anyhow, bail};
@@ -81,7 +82,7 @@ pub enum Event {
 #[derive(Clone)]
 pub struct Link {
     pub connection: Connection,
-    pub to_server: mpsc::UnboundedSender<ToServer>,
+    pub to_server: mpsc::Sender<ToServer>,
 }
 
 /// Notices that nothing at all arrives any more.
@@ -309,7 +310,7 @@ impl Connector {
         let number = self.number;
         let (send, mut receive) = in_time(connection.accept_bi()).await?;
         let mut challenge = next_challenge(&mut receive).await?;
-        let (to_server, messages) = mpsc::unbounded_channel();
+        let (to_server, messages) = mpsc::channel(outbound::QUEUE);
         let mut tasks = JoinSet::new();
         tasks.spawn(send_messages(send, messages));
         let link = Link { connection: connection.clone(), to_server };
@@ -521,7 +522,7 @@ async fn next_challenge(receive: &mut RecvStream) -> Result<[u8; 32], Failure> {
     }
 }
 
-async fn send_messages(mut send: SendStream, mut messages: mpsc::UnboundedReceiver<ToServer>) {
+async fn send_messages(mut send: SendStream, mut messages: mpsc::Receiver<ToServer>) {
     while let Some(message) = messages.recv().await {
         if message::send(&mut send, &message).await.is_err() {
             return;

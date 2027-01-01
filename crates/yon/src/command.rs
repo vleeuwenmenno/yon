@@ -3,6 +3,7 @@
 use crate::connect::{Event, Link, Pulse, Wanted, clean, keep_connected};
 use crate::forward::Forward;
 use crate::log::Log;
+use crate::outbound::{self, Outbox};
 use crate::stats::{Kind, Offer, Stats, Traffic, summary};
 use crate::style::{self, Ink, Pen};
 use crate::system;
@@ -46,6 +47,7 @@ struct Piece {
 struct Job {
     link: Option<(u64, Link)>,
     log: Log,
+    outbox: Outbox,
     input_ended: bool,
     /// Output that arrived, and that was written.
     got: Positions,
@@ -68,7 +70,16 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     // The user may still have to answer questions on the same terminal.
     let is_typed = std::io::stdin().is_terminal();
     let (out, mut written) = write_output();
-    let mut job = Job { link: None, log: Log::default(), input_ended: false, got: Positions::default(), written: Positions::default(), out, exit: None };
+    let mut job = Job {
+        link: None,
+        log: Log::default(),
+        outbox: Outbox::default(),
+        input_ended: false,
+        got: Positions::default(),
+        written: Positions::default(),
+        out,
+        exit: None,
+    };
     let mut interrupted = system::interrupted()?;
     let mut terminated = system::terminated()?;
     let mut hung_up = system::hung_up()?;
@@ -83,6 +94,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     let (mut last_stall, mut pulse) = (Instant::now(), Pulse::new());
 
     let end = loop {
+        let full = job.send();
         if let Some(code) = job.exit.filter(|_| job.written == job.got) {
             break Ok(code);
         }
@@ -99,7 +111,6 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                         remark(&format!("{} {}\n{tunnels}", pen.paint(Ink::Title, "TUNNELS"), pen.paint(Ink::Strong, &name)));
                     }
                     job.log.ready();
-                    job.send_input();
                     input.get_or_insert_with(read_input);
                 }
                 Some(Event::Ask { question, hidden, answer }) => {
@@ -126,12 +137,11 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     if !is_typed {
                         input.get_or_insert_with(read_input);
                     }
-                    let _ = link.to_server.send(ToServer::Login(login));
+                    job.outbox = Outbox { login: Some(login), ..Outbox::default() };
                     traffic.count(job.link.as_ref());
                     traffic.restart();
                     job.link = Some((number, link));
                     job.log.restart();
-                    job.send_input();
                 }
                 Some(Event::Notice(text)) => remark(&format!("{} {text}", pen.paint(Ink::Title, "yon"))),
                 Some(Event::Down(number, restarts)) if job.is_current(number) => {
@@ -154,7 +164,6 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                     Some(bytes) => job.log.bytes.extend(bytes),
                     None => job.input_ended = true,
                 }
-                job.send_input();
             }
             done = written.recv() => {
                 // Nobody reads our output any more, so nobody needs the command.
@@ -163,8 +172,9 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                 while let Ok((err, count)) = written.try_recv() {
                     *(if err { &mut job.written.err } else { &mut job.written.out }) += count;
                 }
-                job.tell(ToServer::HaveOutput(job.written));
+                job.outbox.output = Some(job.written);
             }
+            () = outbound::room(full) => {}
             _ = interrupted.recv() => break Ok(130),
             _ = terminated.recv() => break Ok(143),
             _ = hung_up.recv() => break Ok(129),
@@ -207,7 +217,8 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
     spinner.stop();
     drop(offer);
     events.close(); // or a new connection would replace the one we close
-    say_goodbye(connector, job.link.as_ref().map(|(_, l)| l), job.exit.is_some()).await;
+    let rest = std::iter::from_fn(|| job.outbox.next(&mut job.log, job.input_ended));
+    say_goodbye(connector, job.link.as_ref().map(|(_, l)| l), job.exit.is_some(), rest).await;
     if options.summary {
         eprintln!("{}", summary(&Stats { kind, seconds: started.elapsed().as_secs(), ..traffic.stats() }, pen));
     }
@@ -219,20 +230,10 @@ impl Job {
         self.link.as_ref().is_some_and(|(n, _)| *n == number)
     }
 
-    fn tell(&self, message: ToServer) {
-        if let Some((_, link)) = &self.link {
-            let _ = link.to_server.send(message);
-        }
-    }
-
-    /// Sends the input that this connection has not got yet, and then where it ends.
-    fn send_input(&mut self) {
-        for message in self.log.unsent() {
-            self.tell(message);
-        }
-        if self.input_ended && self.log.is_sent() {
-            self.tell(ToServer::InputEnd(self.log.end()));
-        }
+    /// Queues what the connection is owed. Returns its queue if that is full and more waits.
+    fn send(&mut self) -> Option<mpsc::Sender<ToServer>> {
+        let (_, link) = self.link.as_ref()?;
+        self.outbox.send(&mut self.log, self.input_ended, &link.to_server)
     }
 
     fn handle(&mut self, message: ToClient) -> Result<()> {

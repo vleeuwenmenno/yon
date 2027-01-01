@@ -8,6 +8,7 @@ mod forward;
 mod keys;
 mod log;
 mod network;
+mod outbound;
 mod stats;
 mod style;
 mod system;

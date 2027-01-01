@@ -5,11 +5,16 @@ use anyhow::Result;
 use std::io::{IsTerminal, Write};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use yon_wire::message::MAX_WAITING_INPUT;
 
 pub use crate::system::Prompt;
 
 /// A terminal answers at once, unless it is itself far away.
 const CURSOR_PATIENCE: Duration = Duration::from_millis(1500);
+/// Keys that may wait for us: this many pieces of at most this size. Beyond that they stay with
+/// the terminal, which makes whoever writes them wait.
+const KEYS_AHEAD: usize = 16;
+const KEYS: usize = 4 << 10;
 
 /// Every key goes to us, until dropped.
 pub fn raw_mode() -> Result<system::RawMode> {
@@ -28,22 +33,29 @@ pub fn write(text: &str) {
 }
 
 /// Reads the keyboard from now on, on a thread of its own. Closes when the terminal is gone.
-pub fn keyboard() -> mpsc::UnboundedReceiver<Vec<u8>> {
-    let (send, receive) = mpsc::unbounded_channel();
+pub fn keyboard() -> mpsc::Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel(KEYS_AHEAD);
     std::thread::spawn(move || {
         let mut keyboard = Keyboard::new();
-        while let Some(keys) = keyboard.read() {
-            if send.send(keys).is_err() {
-                return;
-            }
-        }
+        pass_keys(|| keyboard.read(), &send);
     });
     receive
 }
 
+/// Passes on what is typed, waiting while there is no room.
+fn pass_keys(mut read: impl FnMut() -> Option<Vec<u8>>, send: &mpsc::Sender<Vec<u8>>) {
+    while let Some(keys) = read() {
+        for piece in keys.chunks(KEYS) {
+            if send.blocking_send(piece.to_vec()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// The row the cursor is on, moving to an empty row if needed. What was typed in the meantime is
 /// added to `typed`.
-pub async fn cursor_row(keyboard: &mut mpsc::UnboundedReceiver<Vec<u8>>, typed: &mut Vec<u8>) -> u16 {
+pub async fn cursor_row(keyboard: &mut mpsc::Receiver<Vec<u8>>, typed: &mut Vec<u8>) -> u16 {
     write("\x1b[6n");
     let mut bytes = Vec::new();
     let answer = tokio::time::timeout(CURSOR_PATIENCE, async {
@@ -51,6 +63,10 @@ pub async fn cursor_row(keyboard: &mut mpsc::UnboundedReceiver<Vec<u8>>, typed: 
             bytes.extend(more);
             if let Some(report) = take_report(&mut bytes) {
                 return Some(report);
+            }
+            // The answer comes at once, unless something writes without end: do not keep all that.
+            if bytes.len() > MAX_WAITING_INPUT / 4 {
+                break;
             }
         }
         None
@@ -120,6 +136,21 @@ impl Escape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_wait_for_room_and_all_arrive_in_order() {
+        let (send, mut receive) = mpsc::channel(1);
+        let typed: Vec<u8> = (0..3 * KEYS + 7).map(|i| i as u8).collect();
+        let mut once = Some(typed.clone());
+        let reader = std::thread::spawn(move || pass_keys(|| once.take(), &send));
+        let mut arrived = Vec::new();
+        while let Some(keys) = receive.blocking_recv() {
+            assert!(keys.len() <= KEYS);
+            arrived.extend(keys);
+        }
+        reader.join().unwrap();
+        assert_eq!(arrived, typed);
+    }
 
     #[test]
     fn finds_the_cursor_between_keystrokes() {
