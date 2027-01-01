@@ -41,6 +41,7 @@ Done when: each package installs, upgrades and is removed cleanly in a fresh vir
 External security review, and weeks of daily use on bad mobile links.
 
 **After that:** output made compact for AI agents, and limits on what an agent may run.
+Testing on phones is a separate [mobile client proposal](mobile.md).
 
 ## Attacks
 
