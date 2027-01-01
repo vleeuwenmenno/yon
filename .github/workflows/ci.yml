@@ -131,3 +131,19 @@ jobs:
         timeout-minutes: 10
         env: { PYTHONIOENCODING: utf-8, PYTHONUNBUFFERED: 1 }
         run: python tests/windows_service.py target/release
+
+  fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with: { tool: cargo-fuzz }
+      - working-directory: crates/screen
+        run: |
+          for target in program_output server_updates messages; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=90
+          done

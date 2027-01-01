@@ -272,6 +272,22 @@ mod tests {
     const OTHER: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
 
     #[test]
+    fn quoted_commands_preserve_restrictions() {
+        let key = KEY.parse().unwrap();
+        let client = "10.1.2.3".parse().unwrap();
+        for first in ["", " ", ",", "x", "日本語", "a\"b", "no-pty"] {
+            for second in ["", ",pty", " -n", "\"quoted\"", " ,agent-forwarding", "\t"] {
+                let command = format!("{first}{second}");
+                let quoted = command.replace('"', "\\\"");
+                let line = format!("restrict,command=\"{quoted}\" {KEY}");
+                let allowed = allows(&line, &key, client).unwrap();
+                assert_eq!(allowed.command, Some(command));
+                assert!(!allowed.terminal && !allowed.agent && allowed.ports == Ports::None);
+            }
+        }
+    }
+
+    #[test]
     fn restrictions_are_never_ignored() {
         let (key, client): (PublicKey, IpAddr) = (KEY.parse().unwrap(), "10.1.2.3".parse().unwrap());
         let all = Allowed { command: None, terminal: true, ports: Ports::All, agent: true };

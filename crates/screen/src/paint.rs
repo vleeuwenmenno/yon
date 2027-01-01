@@ -91,16 +91,19 @@ impl Painter {
         if !screen.meta.alt {
             self.scroll_to(screen.meta.scrolled, screen.meta.kept);
         }
-        self.started |= *screen != Screen::blank(screen.meta.cols, screen.meta.rows);
+        self.started = self.started || *screen != Screen::blank(screen.meta.cols, screen.meta.rows);
         let users = if screen.meta.alt { 0 } else { screen.meta.kept.saturating_sub(self.next_line.min(screen.meta.scrolled)) as usize };
         for y in users.min(height)..height {
-            let row = match note {
-                Some(note) if y == height - 1 => with_note(&view.rows[y], note),
-                _ => view.rows[y].clone(),
+            let annotated;
+            let row = if let Some(note) = note.filter(|_| y == height - 1) {
+                annotated = with_note(&view.rows[y], note);
+                &annotated
+            } else {
+                &view.rows[y]
             };
             // While connecting, leave alone what may be below the cursor.
-            if self.started || self.rows[y].is_some() || used(&row) > 0 {
-                self.draw_row(y, &row);
+            if self.started || self.rows[y].is_some() || used(row) > 0 {
+                self.draw_row(y, row);
             }
         }
         self.set_modes(screen.meta.modes, screen.meta.shape);
@@ -230,10 +233,10 @@ impl Painter {
 
     /// Makes row `y` show `new`.
     fn draw_row(&mut self, y: usize, new: &Row) {
-        let old = self.rows[y].replace(new.clone());
-        if old.as_ref().is_some_and(|old| Arc::ptr_eq(old, new)) {
+        if self.rows[y].as_ref().is_some_and(|old| Arc::ptr_eq(old, new)) {
             return;
         }
+        let old = self.rows[y].replace(new.clone());
         if old.is_none() {
             // Drawing over half a wide character, left by a resize, can damage what is next to it.
             let _ = write!(self.out, "\x1b[{};1H\x1b[0m\x1b[2K", y + 1);

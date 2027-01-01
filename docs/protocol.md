@@ -56,7 +56,7 @@ Both are kept only in the client's memory. A new connection replaces the old one
 
 - **Pace.** A program that keeps drawing gets three updates at once, and then one per round trip, but at least 10 and at most 30 a second. Answers to typing do not wait.
 - **Acknowledgements.** The client allows the server to wait 150 ms before it acknowledges, so that this can travel with something else.
-- **Building on what was sent.** An update builds on the last confirmed screen, which is a round trip old. If building on the last one *sent* saves more than 100 bytes, it does that instead. After the first sign of a loss it stops for 10 seconds, and longer if it happens again. The update says which older screens the client must still keep.
+- **Building on what was sent.** An update builds on the last confirmed screen, which is a round trip old. If building on the last one *sent* saves more than 100 bytes (48 after 24 consecutive in-order confirmations), it does that instead. After the first sign of a loss it stops for 10 seconds, and longer if it happens again. The update says which older screens the client must still keep.
 
 ## Channels
 
@@ -110,3 +110,13 @@ A session may be 8 messages and 4 batches of scrollback ahead of what went out. 
 ## Changing the protocol
 
 Until version 1.0 there is no compatibility. After it, an incompatible change gets a new protocol name, and a server supports the current and the previous one. Without a shared version, the client says which side is too old.
+
+## Revoking access
+
+Removing a login key prevents new logins with that key. A running session has its own return key. Restarting the network service preserves that session, even after the login key is removed. The default three-day timeout applies only while a session is abandoned.
+
+For immediate revocation, use a separate administrator connection or the local console. Ending a session interrupts its programs and may lose unsaved work.
+
+1. Stop the network service to prevent new connections. Remove the key from every configured key file, including the shared Windows administrator file if applicable.
+2. On Linux, use the process list to identify the affected account's `yon-session` processes. On Windows, use Task Manager's Details tab and check the user name and executable path. End those sessions and verify that they have exited. Check for detached programs separately.
+3. Restart the service. Confirm the old client cannot reconnect. If the machine itself may have been compromised, keep it isolated for investigation.
