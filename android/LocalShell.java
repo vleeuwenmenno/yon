@@ -9,6 +9,21 @@ import java.io.*;
 final class LocalShell {
     private LocalShell() {}
 
+    // A shell waiting on a foreground job defers its TERM trap. Release that job first.
+    static void stopForeground(int pid) {
+        try (BufferedReader stat = new BufferedReader(new FileReader("/proc/" + pid + "/stat"))) {
+            String line = stat.readLine();
+            if (line == null) return;
+            // Fields after the parenthesized name start at state, then ppid, pgrp, sid, tty, tpgid.
+            String[] fields = line.substring(line.lastIndexOf(')') + 2).split(" ");
+            int group = Integer.parseInt(fields[5]);
+            if (Integer.parseInt(fields[3]) == pid && group > 1 && group != pid)
+                Os.kill(-group, android.system.OsConstants.SIGHUP);
+        } catch (IOException | ErrnoException | IndexOutOfBoundsException | NumberFormatException ignored) {
+            // The session or foreground job may already have exited.
+        }
+    }
+
     static String[] prepare(Context app, String home) throws IOException {
         File bin = new File(home, "bin");
         File work = new File(home, "work");

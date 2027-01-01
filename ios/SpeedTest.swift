@@ -19,7 +19,7 @@ enum MobileSpeed {
 
     @MainActor
     static func run(_ report: @escaping @MainActor (String) -> Void) async throws {
-        report("Cloudflare · single stream · 30 MB + overhead")
+        report("Cloudflare · up to 31 MB + overhead")
         let generation = yon_reset_speed()
         var values: [Double] = []
         while true {

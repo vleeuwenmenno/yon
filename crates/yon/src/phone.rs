@@ -65,6 +65,7 @@ mod speed;
 
 #[cfg(target_os = "android")]
 pub fn speedtest(args: &[String]) -> Result<()> {
+    ensure!(args.is_empty() || args == ["--help"], "Usage: speedtest");
     println!("{} · Ctrl-C to stop", speed::TITLE);
     if args.is_empty() {
         let mut values = Vec::new();

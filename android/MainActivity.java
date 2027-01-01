@@ -728,10 +728,12 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             changed();
     }
     private void stopTab(Tab tab) {
-        if (tab.process.getPid() <= 0)
+        int pid = tab.process.getPid();
+        if (pid <= 0)
             return;
         // Let local shells run their job cleanup trap. An unresponsive shell may ignore TERM.
-        android.os.Process.sendSignal(tab.process.getPid(), 15);
+        if (tab.entry == null) LocalShell.stopForeground(pid);
+        android.os.Process.sendSignal(pid, 15);
         if (tab.entry == null)
             new android.os.Handler(getMainLooper()).postDelayed(tab.process::finishIfRunning, 750);
     }

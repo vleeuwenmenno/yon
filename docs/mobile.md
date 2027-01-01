@@ -29,7 +29,7 @@ Tap **Local shell** to run Android’s `/system/bin/sh` in a tab. Its home folde
 - `yon --profiles` lists active profiles. `yon "My laptop"` uses the address, user, port and identity saved in the app. Changes apply on the next invocation. Rename duplicate profiles to disambiguate them. For names like `stat` use `yon --profile stat`.
 - `yon user@host` uses the device key by default. The usual options, single commands and forwarding work here too.
 - `ping -c 3 example.com` uses Android’s ping when available. `dig example.com MX` queries Android’s configured DNS resolver. Without a type it requests A records.
-- `speedtest` measures five TCP connects to speed.cloudflare.com, then three 8 MB downloads and three 2 MB uploads over HTTPS. Budget 30 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. This measures a single stream to Cloudflare. Press Ctrl-C to stop.
+- `speedtest` measures five TCP connects to speed.cloudflare.com, then sizes three downloads and three uploads from two small probes. Budget up to 31 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. These short transfers include TCP slow start and can understate sustained speed on fast or distant links. Press Ctrl-C to stop.
 
 ### Tabs and screens
 

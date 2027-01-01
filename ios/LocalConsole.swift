@@ -85,7 +85,7 @@ final class Console: ObservableObject {
     private static let help = """
     yon --profiles      yon "My laptop"
     dig HOST            ping HOST [TCP port]
-    speedtest           Cloudflare · 30 MB + overhead
+    speedtest           Cloudflare · up to 31 MB + overhead
     clear               exit
     """
 
