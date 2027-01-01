@@ -70,6 +70,26 @@ Tap the grid at the end of the shortcut strip to open the tools. Tap the keyboar
 
 The app remembers saved profiles and the last connection details. Its Ed25519 private key is a file in app-private storage excluded from backup. It has no passphrase or hardware protection. Anyone with access to the unlocked app can use it. Remove the public key from the server to revoke new logins. Uninstalling or clearing app data loses the key and remembered host fingerprints. Android may kill background apps, which loses the in-memory session return key. Changing the system font or display size restarts the app screen and ends open sessions.
 
+### Sudo password
+
+This is off by default. Turn on **Fill from password manager** in the settings. The keypad of each remote shell then has a **Sudo** button. Tunnel tabs do not have it.
+
+1. Run sudo and wait for its prompt.
+2. Open the grid and tap **Sudo**. Check the account and server.
+3. Tap **Use password manager** and choose the entry. Android's autofill service fills the field. You can also type in it.
+4. Tap **Insert**. Then press Enter yourself.
+
+The local client must report a login that the server accepted after the host key check. The app reads this from the client's private [statistics socket](design.md#measuring). It never looks for a prompt to start from, and every use needs these steps again. The request ends without sending anything when:
+
+- the connection drops or reconnects, or the server has not answered for six seconds
+- the cursor's line or the line above it changes
+- you switch tabs or the session ends
+- two minutes pass
+
+**yon cannot verify the prompt.** The server tells the client whether echo is off, but the app cannot read that yet. A remote program can imitate sudo and turn echo off too. Use this only right after running sudo yourself. The account shown is the one you logged in with. Inside su, ssh or a container sudo may ask for another. If the connection fails just after **Insert**, the client delivers the text when the same session returns.
+
+yon does not save the password or log it, and asks Android not to offer saving it. Screenshots of the dialog are blocked. Java cannot guarantee that every copy in memory is erased. Your keyboard and autofill service see what they fill. A password starting with `~.` or `~~` is refused because the client reads those as its own [commands](../README.md). Type such a password in the terminal with one extra `~` in front.
+
 ### Build on x86-64 Linux
 
 Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0, NDK r28c, Git, curl and zip. Set `ANDROID_HOME` to the SDK root and `ANDROID_NDK_HOME` to the NDK directory. The script downloads the pinned terminal sources and AndroidX annotations. It builds with the workspace lockfile and signs the APK locally.
@@ -125,7 +145,3 @@ Select Xcode with the iPhone SDK installed. The build writes `target/packages/yo
 rustup target add aarch64-apple-ios
 ios/build.sh
 ```
-
-### Proposed sudo assistance
-
-An optional setting could offer a password-manager action when a sudo prompt appears and echo is off. Leave it off by default. A remote program can imitate both signals. Show the verified destination and account, require a fresh user action for each fill and cancel on reconnect or a changed prompt. Never send a password from prompt detection alone or store it in profiles, snippets or logs.

@@ -209,6 +209,8 @@ final class TerminalDeck extends LinearLayout {
         else
             button(actions, "Tunnel", KEY, app::startTunnel);
         button(actions, "Password", KEY, () -> editor(null, true));
+        if (app.sudoOffered())
+            button(actions, "Sudo", KEY, app::askSudo).setContentDescription("Fill sudo password");
         for (String[] names : ROWS) {
             LinearLayout row = line(body);
             for (String name : names) {

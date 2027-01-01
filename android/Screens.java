@@ -465,6 +465,7 @@ final class Screens {
                     .setImageTintList(ColorStateList.valueOf(MUTED));
             }
             item(keys, R.drawable.ic_add, "Import key", "OpenSSH Ed25519 private key file", app::askKey);
+            sudo();
             heading(body, "Profiles");
             LinearLayout files = card(body);
             item(files, R.drawable.ic_download, "Import profiles", "Add profiles from a yon JSON file",
@@ -474,6 +475,22 @@ final class Screens {
             gap(body, 24);
             TextView version = text(body, "yon " + app.version(), 12, MUTED);
             version.setGravity(Gravity.CENTER);
+        }
+        private void sudo() {
+            heading(body, "Sudo password");
+            Switch[] toggle = new Switch[1];
+            LinearLayout line = item(card(body), R.drawable.ic_key, "Fill from password manager",
+                "Adds Sudo to the keypad of remote sessions. You approve each use. yon stores no password and "
+                    + "cannot verify the prompt.",
+                () -> {
+                    toggle[0].toggle();
+                    app.setSudo(toggle[0].isChecked());
+                });
+            toggle[0] = new Switch(app);
+            toggle[0].setChecked(SudoAssist.on(app.prefs));
+            toggle[0].setClickable(false);
+            toggle[0].setFocusable(false);
+            line.addView(toggle[0]);
         }
         private void appearance() {
             heading(body, "Appearance");

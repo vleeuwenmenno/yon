@@ -66,6 +66,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private Tab active, origin;
     private Page page;
     private int homeScroll, stripScroll;
+    private SudoAssist sudo;
 
     @Override
     public void onCreate(Bundle state) {
@@ -511,6 +512,22 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         if (active != null && active.entry != null && active.process.isRunning())
             askTunnel(active.entry);
     }
+    /** Only a remote shell has a login the client can vouch for. A local shell has no entry. */
+    boolean sudoOffered() {
+        return SudoAssist.on(prefs) && active != null && active.entry != null && active.tunnel == null
+            && active.process.isRunning();
+    }
+    void askSudo() {
+        if (!sudoOffered() || sudo != null && sudo.active())
+            return;
+        Tab tab = active;
+        sudo = new SudoAssist(this, tab.entry, tab.process, new File(home),
+            () -> active == tab && sudoOffered(), tab.tools::clearModifiers);
+    }
+    void setSudo(boolean on) {
+        SudoAssist.set(prefs, on);
+        for (Tab t : tabs) t.tools.compact();
+    }
     void startSaved(Entry entry, Tunnel tunnel) {
         if (!available(entry.key)) {
             message("Choose and save a key in this profile first");
@@ -684,6 +701,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     }
     @Override
     public void onDestroy() {
+        if (sudo != null)
+            sudo.cancel();
         for (Tab t : tabs)
             if (t.process.isRunning())
                 stopTab(t);
