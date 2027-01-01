@@ -54,7 +54,7 @@ cargo audit                                            # known holes in librarie
 cd poc/out && ../feel.sh yon cmds "delay 133ms"      # typing over a simulated link; also: tab, nano, vim, outage, flood, password
 ```
 
-`tests/windows*.py` run on Windows only, in CI, in a real console: the client with a server in WSL, the server for one account, and the service with accounts that it makes. The last needs an administrator, and leaves two users behind.
+`tests/windows*.py` run on Windows only, in CI, in a real console: the client with a server in WSL, the server for one account, and the service with accounts that it makes. They change the machine, so they refuse to run anywhere but on a GitHub-hosted runner. There they use their own settings folders, end only their own processes, and remove what they made; the last needs an administrator, and refuses if yon is already installed. A job that is killed from outside cannot clean up, which is why the runner must be a throwaway one.
 
 CI runs everything except the simulated links and the fuzzing, and tries the packages on Debian, Ubuntu, Fedora and Arch.
 

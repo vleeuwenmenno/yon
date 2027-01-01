@@ -1,10 +1,13 @@
 """Runs a server on Windows and connects to it from the same machine: windows_server.py DIRECTORY
 The directory holds yon.exe, yond.exe, yond-login.exe and yon-session.exe. Needs pywinpty and pyte."""
-import faulthandler, hashlib, http.server, os, re, subprocess, sys, tempfile, threading, time, urllib.request
+import http.server, os, re, secrets, subprocess, sys, threading, time, urllib.request
+import windows_common as common
+
+common.only_in_hosted_ci()
 import pyte
 from winpty import PtyProcess
 
-faulthandler.dump_traceback_later(420, exit=True)  # tells where it hangs
+common.watch(420)
 at = os.path.abspath(sys.argv[1])
 yon, yond = os.path.join(at, "yon.exe"), os.path.join(at, "yond.exe")
 failed = False
@@ -17,10 +20,13 @@ def check(name, ok, detail=""):
     print(f"  {'ok   ' if ok else 'WRONG'} {name}  {detail if not ok else ''}", flush=True)
 
 
-tmp = tempfile.mkdtemp()
-home = os.path.expanduser("~")
-os.makedirs(os.path.join(home, ".ssh"), exist_ok=True)
-allowed = os.path.join(home, ".ssh", "authorized_keys")
+tmp = common.temporary()
+environment = common.own_settings(tmp, "APPDATA", "LOCALAPPDATA")
+allowed = os.path.join(tmp, "authorized_keys")  # besides the user's own, which we leave alone
+common.later(lambda: common.end(common.from_directory(at)))
+# Addresses of this run alone, by which we know our own pings.
+net = f"127.{secrets.randbelow(200) + 20}.{secrets.randbelow(200) + 20}"
+first_ping, later_ping = f"{net}.1", f"{net}.2"
 
 
 def key(name):
@@ -35,27 +41,26 @@ with open(allowed, "w") as f:
 
 
 def serve():
-    process = subprocess.Popen([yond, "--user", "--listen", HOST], stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    process = subprocess.Popen([yond, "--user", "--listen", HOST, "--authorized-keys", allowed], stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment)
     print(process.stderr.readline().strip(), flush=True)
     threading.Thread(target=lambda: [print("server:", line.strip(), flush=True) for line in process.stderr], daemon=True).start()
     return process
 
 
 server = serve()
-settings = os.path.join(os.environ["APPDATA"], "yon")
+settings = os.path.join(environment["APPDATA"], "yon")
 os.makedirs(settings, exist_ok=True)
 with open(os.path.join(settings, "known_hosts"), "a") as f:
-    f.write(f"[{HOST}]:4440 " + open(os.path.join(os.environ["LOCALAPPDATA"], "yon", "host_key.pub")).read())
+    f.write(f"[{HOST}]:4440 " + open(os.path.join(environment["LOCALAPPDATA"], "yon", "host_key.pub")).read())
 options = ["-p", "4440", "-l", os.environ["USERNAME"]]
 
 
 def run(*arguments, key=mine, **more):
-    return subprocess.run([yon, *options, "-i", key, *arguments], capture_output=True, timeout=60, **more)
+    return subprocess.run([yon, *options, "-i", key, *arguments], capture_output=True, timeout=60, env=environment, **more)
 
 
 def sessions():
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq yon-session.exe"], capture_output=True, text=True).stdout
-    return out.count("yon-session.exe")
+    return sum(name.startswith("yon-session") for _, name in common.from_directory(at))
 
 
 class Window:
@@ -64,7 +69,7 @@ class Window:
     def __init__(self, *arguments, cols=100, rows=30):
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.Stream(self.screen)
-        self.process = PtyProcess.spawn([yon, *arguments], dimensions=(rows, cols))
+        self.process = PtyProcess.spawn([yon, *arguments], dimensions=(rows, cols), env=environment)
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -123,7 +128,7 @@ w.screen.resize(25, 80)
 time.sleep(1.5)
 w.type("cls; $Host.UI.RawUI.WindowSize.Width\r")
 check("and a new size", w.wait(r"^80 *$"), w.text())
-w.type("ping -t 127.0.0.1\r")
+w.type(f"ping -t {first_ping}\r")
 w.wait("bytes=32|time<")
 w.type("\x03")
 time.sleep(1)
@@ -160,23 +165,26 @@ check("the status of the shell", w.ended() == 5, str(w.process.exitstatus))
 
 
 
-def pings():
-    return subprocess.run(["tasklist", "/FI", "IMAGENAME eq PING.EXE"], capture_output=True, text=True).stdout.count("PING.EXE")
+def pings(address=f"{net}."):
+    return common.processes(f"$_.Name -eq 'PING.EXE' -and $_.CommandLine -like '*{address}*'")
+
+
+common.later(lambda: common.end(pings()))
 
 
 # Several times, because it depends on what ends first. Windows gives programs some seconds to end.
 for n in range(6):
     leaving = Window(*options, "-i", mine, HOST)
     leaving.wait(r"^PS .*> *$")
-    leaving.type("ping -t 127.0.0.2\r")
-    leaving.wait("127.0.0.2")
+    leaving.type(f"ping -t {later_ping}\r")
+    leaving.wait(re.escape(later_ping))
     leaving.type("\r~.")
     leaving.ended()
     start = time.time()
     while (sessions() or pings()) and time.time() - start < 20:
         time.sleep(0.2)
     check(f"leaving ends what runs there, after {time.time() - start:.1f} s", not sessions() and not pings(), f"{sessions()} {pings()}")
-    subprocess.run(["taskkill", "/F", "/IM", "PING.EXE"], capture_output=True)
+    common.end(pings(later_ping))
 
 data = os.urandom(5_000_000)
 
@@ -194,16 +202,18 @@ class Files(http.server.BaseHTTPRequestHandler):
 
 web = http.server.ThreadingHTTPServer(("127.0.0.1", 4559), Files)
 threading.Thread(target=web.serve_forever, daemon=True).start()
-tunnel = subprocess.Popen([yon, *options, "-i", mine, "-N", "-L", "4560:localhost:4559", HOST], stderr=subprocess.DEVNULL)
+tunnel = subprocess.Popen([yon, *options, "-i", mine, "-N", "-L", "4560:localhost:4559", HOST], stderr=subprocess.DEVNULL, env=environment)
 time.sleep(3)
 got = [urllib.request.urlopen("http://127.0.0.1:4560/", timeout=30).read() for _ in range(3)]
 check("a tunnel", all(g == data for g in got))
 tunnel.kill()
 
+common.keep_agent_as_it_is()
 subprocess.run(["powershell", "-c", "Set-Service ssh-agent -StartupType Manual; Start-Service ssh-agent"], capture_output=True)
 ssh_add = os.path.join(os.environ["SystemRoot"], "System32", "OpenSSH", "ssh-add.exe")
 subprocess.run(["icacls", other, "/reset"], capture_output=True)
 subprocess.run(["icacls", other, "/inheritance:r", "/grant:r", os.environ["USERNAME"] + ":F"], capture_output=True)
+common.later(subprocess.run, [ssh_add, "-d", other + ".pub"])
 subprocess.run([ssh_add, other], capture_output=True)
 command = f"$env:SSH_AUTH_SOCK; & '{ssh_add}' -l; & '{ssh_add}' -D"
 done = run("-A", "-n", HOST, command)
@@ -211,6 +221,5 @@ check("lending an SSH agent", b"yon-agent" in done.stdout and b"other" in done.s
 check("but not for removing keys", b"other" in subprocess.run([ssh_add, "-l"], capture_output=True).stdout)
 time.sleep(2)  # to hear that the last ones left
 check("only the tunnel is left, whose client was killed and could come back", sessions() == 1, str(sessions()))
-subprocess.run(["taskkill", "/F", "/IM", "yon-session.exe"], capture_output=True)
 server.kill()
 sys.exit(failed)
