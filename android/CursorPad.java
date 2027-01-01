@@ -77,7 +77,9 @@ final class CursorPad extends View implements View.OnTouchListener {
                 sideways = direction % 2 == 0;
             next = sideways ? (dx > 0 ? 0 : 2) : (dy > 0 ? 1 : 3);
         }
-        delay = Math.max(42, 185 - (int) (distance * 1.6f));
+        int ms = Math.max(42, 185 - (int) (distance * 1.6f));
+        if (ms != delay) invalidate();
+        delay = ms;
         if (next != direction) {
             direction = next;
             invalidate();
@@ -108,8 +110,12 @@ final class CursorPad extends View implements View.OnTouchListener {
         ink.setStrokeCap(Paint.Cap.ROUND);
         ink.setStrokeWidth(2.6f);
         for (int i = 0; i < 4; i++) {
-            ink.setColor(i == direction ? 0xff72bcff : 0xff989ba3);
+            ink.setColor(0xff989ba3);
             c.drawLine(51, 38, 65, 38, ink);
+            if (i == direction) {
+                ink.setColor(0xff72bcff);
+                c.drawLine(51, 38, 51 + 14 * (185 - delay) / 143f, 38, ink);
+            }
             ink.setColor(i == direction ? Color.WHITE : 0xff989ba3);
             c.drawLine(60, 33, 65, 38, ink);
             c.drawLine(60, 43, 65, 38, ink);

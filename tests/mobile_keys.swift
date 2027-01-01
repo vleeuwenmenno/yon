@@ -3,6 +3,7 @@ import Foundation
 @main
 struct KeyTests {
     static func main() throws {
+        try checkControls()
         // Compare with the Android deck rather than keeping a third copy of its layout.
         let source = try String(contentsOfFile: "android/TerminalDeck.java", encoding: .utf8)
         func labels(_ start: String) -> [String] {
@@ -27,5 +28,23 @@ struct KeyTests {
         precondition(key("F1") == "\u{1b}OP" && key("F12", alt: true) == "\u{1b}[24;3~")
         precondition(key("PgDn") == "\u{1b}[6~" && key("Del") == "\u{1b}[3~")
         precondition(Keys.paste("a\u{1b}b\nc") == "ab\rc")
+    }
+}
+
+private func checkControls() throws {
+    let android = try String(contentsOfFile: "android/MainActivity.java", encoding: .utf8)
+    let iphone = try String(contentsOfFile: "ios/Yon.swift", encoding: .utf8)
+    for label in ["Session ended", "Connect again", "Back to profiles", "Show terminal output",
+                  "Trust and connect", "Do not connect"] {
+        let host = try String(contentsOfFile: "android/HostCheck.java", encoding: .utf8)
+        precondition((android.contains(label) || host.contains(label)) && iphone.contains(label), label)
+    }
+    let data = try Data(contentsOf: URL(fileURLWithPath: "assets/quick.json"))
+    let icons = try JSONDecoder().decode([String: [[Double]]].self, from: data)
+    let menu = try String(contentsOfFile: "android/RadialMenu.java", encoding: .utf8)
+    let swift = try String(contentsOfFile: "ios/Quick.swift", encoding: .utf8)
+    for (name, lines) in icons {
+        precondition(menu.contains("\"\(name)\"") && swift.contains("\"\(name)\""), name)
+        precondition(!lines.isEmpty && lines.allSatisfy { $0.count >= 4 && $0.count % 2 == 0 })
     }
 }

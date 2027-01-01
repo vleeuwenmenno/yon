@@ -45,6 +45,9 @@ enum Palette: String, CaseIterable {
 struct SettingsView: View {
     @ObservedObject var store: Store
     @ObservedObject var session: Session
+    let openProfiles: Bool
+    @State private var started = false
+    @State private var localKey: URL?
 
     @State private var document: ProfileDocument?
     @State private var exporting = false
@@ -64,44 +67,69 @@ struct SettingsView: View {
                     Color.clear.frame(height: 1).id("top")
                     if reading { ProgressView("Opening file…") }
                     if !notice.isEmpty { Text(notice).foregroundColor(Theme.accent) }
-                    if !review.isEmpty { pendingProfiles }
-                    Text("Profiles").font(.headline)
-                    VStack(spacing: 12) {
-                        action("Import profiles", "square.and.arrow.down") { picker = .profiles }
-                        Divider()
-                        action("Export profiles", "square.and.arrow.up") {
-                            do { document = try ProfileDocument(store.profiles); exporting = true }
-                            catch { problem = error.localizedDescription }
-                        }.disabled(store.profiles.isEmpty)
-                        Text("Share names, addresses, saved tunnels and archive status. Keys and host fingerprints stay here.")
-                            .font(.footnote).foregroundColor(Theme.muted)
-                    }.card()
-                    Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
-                    if showFiles { LocalImports { url, kind in read(url, kind, temporary: false) } }
-                    QuickSettings()
-                    TerminalAppearance()
-                    Text("Device key").font(.headline)
-                    KeyPanel(store: store).card()
-                    Text("Imported keys").font(.headline)
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(store.identities.keys.sorted(), id: \.self) { id in
-                            HStack {
-                                Text(store.identities[id] ?? "").font(.caption.monospaced())
-                                if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
-                                Spacer()
-                                Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
-                                    .disabled(session.running && session.target?.identity == id)
+                    if !review.isEmpty { pendingProfiles } else {
+                        TerminalAppearance()
+                        Text("Device key").font(.headline)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Add this public key to ~/.ssh/authorized_keys on each server.").font(.footnote).foregroundColor(Theme.muted)
+                            KeyPanel(store: store)
+                        }.card()
+                        Text("Imported keys").font(.headline)
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(store.identities.keys.sorted(), id: \.self) { id in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(store.identities[id] ?? "").font(.caption.monospaced())
+                                        let count = store.profiles.filter { $0.identity == id }.count
+                                        Text(count == 0 ? "Not used by a profile" : count == 1 ? "1 profile" : "\(count) profiles")
+                                            .font(.caption).foregroundColor(Theme.muted)
+                                    }
+                                    if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
+                                    Spacer()
+                                    Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
+                                        .disabled(session.running && session.target?.identity == id)
+                                }
+                            }
+                            ImportKeyButton(store: store) { _ in
+                                notice = "Key imported. Choose it in a profile to use it."
+                                reader.scrollTo("top", anchor: .top)
+                            }
+                        }.card()
+                        QuickSettings()
+                        Text("Profiles").font(.headline)
+                        VStack(spacing: 12) {
+                            action("Import profiles", "square.and.arrow.down", "Add profiles from a yon JSON file") { picker = .profiles }
+                            Divider()
+                            action("Export profiles", "square.and.arrow.up", "Includes tunnels and archive status, never keys") {
+                                do { document = try ProfileDocument(store.profiles); exporting = true }
+                                catch { problem = error.localizedDescription }
+                            }.disabled(store.profiles.isEmpty)
+                        }.card()
+                        Button(showFiles ? "Hide local files" : "Picker stuck? Import from yon folder") { showFiles.toggle() }
+                        if showFiles {
+                            LocalImports { url, kind in
+                                if kind == .key { localKey = url }
+                                else { read(url, kind, temporary: false) }
                             }
                         }
-                        action("Import key", "key") { picker = .key }
-                        Text("Copies an OpenSSH Ed25519 private key into this app. Use an encrypted key for passphrase protection.")
-                            .font(.footnote).foregroundColor(Theme.muted)
-                    }.card()
+                        Text("yon " + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                            + " · build " + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))
+                            .font(.caption).foregroundColor(Theme.muted).frame(maxWidth: .infinity)
+                    }
                 }.padding(16)
             }
+            .onChange(of: review.isEmpty) { _ in reader.scrollTo("top", anchor: .top) }
             .onChange(of: reading) { _ in reader.scrollTo("top", anchor: .top) }
         }
         .page("Settings")
+        .onAppear {
+            if openProfiles && !started { started = true; picker = .profiles }
+        }
+        .alert("Import OpenSSH Ed25519 key?", isPresented: Binding(get: { localKey != nil },
+               set: { if !$0 { localKey = nil } }), presenting: localKey) { url in
+            Button("Import key") { read(url, .key, temporary: false) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text(ImportKeyButton.warningText) }
         .disabled(reading)
         .sheet(item: $picker) { kind in
             CopyPicker { url in
@@ -134,15 +162,7 @@ struct SettingsView: View {
         Task { @MainActor in
             defer { reading = false }
             do {
-                let data = try await Task.detached {
-                    defer {
-                        let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
-                        if temporary && url.resolvingSymlinksInPath().path.hasPrefix(tmp + "/") {
-                            try? FileManager.default.removeItem(at: url)
-                        }
-                    }
-                    return try ImportFile.read(url, limit: kind.limit)
-                }.value
+                let data = try await ImportFile.load(url, kind, temporary: temporary)
                 if kind == .key {
                     try store.importKey(data)
                     notice = "Key imported. Choose it in a profile."
@@ -161,6 +181,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review profiles").font(.headline)
             Text("Existing profiles stay unchanged. Only use a shared key if all these servers are yours.").font(.footnote)
+            Text("Key for new profiles").font(.subheadline)
             Picker("Key for new profiles", selection: $reviewKey) {
                 Text("Choose later").tag("")
                 Text("Device key").tag("device_key")
@@ -168,16 +189,17 @@ struct SettingsView: View {
                     Text(store.identities[id] ?? "").tag(id)
                 }
             }
+            .labelsHidden()
             ForEach(review) { p in
                 Divider()
                 Text(p.title + (p.archived == true ? " (archived)" : "")).bold()
-                Text(p.address).font(.subheadline)
+                Text(p.user + "@" + p.host + " · port " + String(p.port)).font(.subheadline)
                 ForEach(p.tunnels ?? [], id: \.self) { Text($0.route).font(.caption) }
             }
             HStack {
                 Button("Cancel") { review = [] }
                 Spacer()
-                Button("Add \(review.count) profiles") {
+                Button(review.count == 1 ? "Add 1 profile" : "Add \(review.count) profiles") {
                     for index in review.indices { review[index].identity = reviewKey }
                     store.append(review)
                     notice = "Added \(review.count)." + (reviewKey.isEmpty ? " Choose a key in each profile." : "")
@@ -187,8 +209,8 @@ struct SettingsView: View {
         }.card()
     }
 
-    private func action(_ title: String, _ symbol: String, _ tap: @escaping () -> Void) -> some View {
-        Button(action: tap) { Label(title, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading) }
+    private func action(_ title: String, _ symbol: String, _ detail: String, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) { ImportRow(title: title, symbol: symbol, detail: detail) }
     }
 
 }
@@ -225,7 +247,75 @@ struct TerminalAppearance: View {
 }
 
 // Coordinate provider downloads off the UI thread, holding access through the last read.
+struct ImportRow: View {
+    let title, symbol, detail: String
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).frame(width: 32, height: 32).background(Theme.tint, in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).foregroundColor(Theme.light)
+                Text(detail).font(.footnote).foregroundColor(Theme.muted)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").foregroundColor(Theme.muted)
+        }.multilineTextAlignment(.leading).frame(minHeight: 48).contentShape(Rectangle())
+    }
+}
+
+struct ImportKeyButton: View {
+    static let warningText = "yon keeps a private copy on this phone. A key without a passphrase remains unencrypted. Use only a trusted file."
+    @ObservedObject var store: Store
+    let imported: (String) -> Void
+    @State private var warning = false
+    @State private var picking = false
+    @State private var reading = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack {
+            Button { warning = true } label: {
+                ImportRow(title: "Import key", symbol: "plus", detail: "OpenSSH Ed25519 private key file")
+            }.disabled(reading)
+            if reading { ProgressView("Opening file…") }
+            if let problem { Text(problem).foregroundColor(Theme.danger) }
+        }
+        .alert("Import OpenSSH Ed25519 key?", isPresented: $warning) {
+            Button("Choose file") { picking = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.warningText)
+        }
+        .sheet(isPresented: $picking) {
+            CopyPicker { url in
+                picking = false
+                guard let url else { return }
+                reading = true
+                problem = nil
+                Task { @MainActor in
+                    defer { reading = false }
+                    do {
+                        let data = try await ImportFile.load(url, .key, temporary: true)
+                        imported(try store.importKey(data))
+                    } catch { problem = error.localizedDescription }
+                }
+            }.ignoresSafeArea()
+        }
+    }
+}
+
 private enum ImportFile {
+    static func load(_ url: URL, _ kind: ImportKind, temporary: Bool) async throws -> Data {
+        try await Task.detached {
+            defer {
+                let tmp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+                if temporary && url.resolvingSymlinksInPath().path.hasPrefix(tmp + "/") {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+            return try ImportFile.read(url, limit: kind.limit)
+        }.value
+    }
+
     static func read(_ url: URL, limit: Int) throws -> Data {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }

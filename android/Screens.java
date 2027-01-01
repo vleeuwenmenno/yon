@@ -496,10 +496,7 @@ final class Screens {
             toggle[0].setClickable(false);
             toggle[0].setFocusable(false);
             line.addView(toggle[0]);
-            TextView[] detail = new TextView[1];
-            LinearLayout actions = item(card, R.drawable.ic_edit, "Customize shortcuts", RadialMenu.summary(app.prefs),
-                () -> RadialMenu.customize(app, () -> detail[0].setText(RadialMenu.summary(app.prefs))));
-            detail[0] = (TextView) ((LinearLayout) actions.getChildAt(2)).getChildAt(1);
+            RadialMenu.settings(card, app);
         }
         private void sudo() {
             heading(body, "Sudo password");

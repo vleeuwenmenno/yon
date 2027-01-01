@@ -131,7 +131,8 @@ final class Store: ObservableObject {
         }
     }
 
-    func importKey(_ data: Data) throws {
+    @discardableResult
+    func importKey(_ data: Data) throws -> String {
         let id = UUID().uuidString
         guard let text = String(data: data, encoding: .utf8),
               let fingerprint = try Bridge.call("import", ["id": id, "text": text]).key else {
@@ -139,6 +140,7 @@ final class Store: ObservableObject {
         }
         identities[id] = fingerprint
         defaults.set(identities, forKey: "identities")
+        return id
     }
 
     func removeKey(_ id: String) throws {
@@ -396,13 +398,13 @@ final class GridView: UIView, UIKeyInput {
         isAccessibilityElement = true
         accessibilityLabel = "Terminal"
         addSubview(pad)
-        pad.send = { [weak self] arrow in self?.session?.move(arrow) }
+        pad.send = { [weak self] arrow in self?.session?.press(arrow) }
         let single = UITapGestureRecognizer(target: self, action: #selector(tapped))
         single.require(toFail: doubleTap)
         addGestureRecognizer(doubleTap)
         addGestureRecognizer(single)
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
-        hold.minimumPressDuration = 0.35
+        hold.minimumPressDuration = 0.5
         addGestureRecognizer(hold)
     }
 
@@ -581,8 +583,15 @@ final class GridView: UIView, UIKeyInput {
         switch gesture.state {
         case .began where live:
             // Shown away from the finger. The joystick itself is anchored where the hold began.
-            let low = point.y < bounds.height / 2
-            pad.center = CGPoint(x: bounds.midX, y: low ? max(50, bounds.height - 50) : 50)
+            let col = Int((point.x - inset) / cell.width), row = Int((point.y - inset) / cell.height)
+            if let run = screen?.runs.first(where: { $0.y == row && col >= $0.x && col < $0.x + $0.width }),
+               let piece = run.pieces.first(where: { col >= $0.x && col < $0.x + $0.width }) {
+                let index = col - piece.x
+                if piece.width == piece.text.count {
+                    guard piece.text.dropFirst(index).first?.isWhitespace == true else { return }
+                } else if !piece.text.allSatisfy({ $0.isWhitespace }) { return }
+            }
+            pad.frame.origin = CGPoint(x: max(0, bounds.width - 98), y: 14)
             pad.start(at: point)
         case .changed:
             pad.drag(to: point)
@@ -599,26 +608,38 @@ final class CursorPad: UIView {
     private var direction: Arrow?
     private var delay = 0.185
     private var loop: Task<Void, Never>?
-    private var icons: [Arrow: UIImageView] = [:]
+    private var pull: CGFloat = 0
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 76, height: 76))
         isHidden = true
         isUserInteractionEnabled = false
-        backgroundColor = UIColor(rgb: Theme.raisedRGB).withAlphaComponent(0.95)
-        layer.cornerRadius = 16
-        layer.borderWidth = 1
-        layer.borderColor = UIColor(rgb: Theme.mutedRGB).withAlphaComponent(0.5).cgColor
-        let places: [(Arrow, String, CGFloat, CGFloat)] = [
-            (.up, "chevron.up", 38, 16), (.down, "chevron.down", 38, 60),
-            (.left, "chevron.left", 16, 38), (.right, "chevron.right", 60, 38),
-        ]
-        for (arrow, name, x, y) in places {
-            let icon = UIImageView(image: UIImage(systemName: name))
-            icon.contentMode = .scaleAspectFit
-            icon.frame = CGRect(x: x - 9, y: y - 9, width: 18, height: 18)
-            addSubview(icon)
-            icons[arrow] = icon
+        isOpaque = false
+        backgroundColor = .clear
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let c = UIGraphicsGetCurrentContext() else { return }
+        let frame = UIBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), cornerRadius: 13)
+        UIColor(rgb: 0x2b2d35).withAlphaComponent(240.0 / 255).setFill()
+        frame.fill()
+        UIColor(rgb: 0x686972).setStroke()
+        frame.stroke()
+        c.setLineCap(.round)
+        c.setLineWidth(2.6)
+        c.translateBy(x: 38, y: 38)
+        for arrow in [Arrow.right, .down, .left, .up] {
+            let active = direction == arrow
+            UIColor(rgb: 0x989ba3).setStroke()
+            c.strokeLineSegments(between: [CGPoint(x: 13, y: 0), CGPoint(x: 27, y: 0)])
+            if active {
+                UIColor(rgb: 0x72bcff).setStroke()
+                c.strokeLineSegments(between: [CGPoint(x: 13, y: 0), CGPoint(x: 13 + 14 * pull, y: 0)])
+                UIColor.white.setStroke()
+            }
+            c.strokeLineSegments(between: [CGPoint(x: 22, y: -5), CGPoint(x: 27, y: 0),
+                                           CGPoint(x: 22, y: 5), CGPoint(x: 27, y: 0)])
+            c.rotate(by: .pi / 2)
         }
     }
 
@@ -649,7 +670,10 @@ final class CursorPad: UIView {
             }
             next = sideways ? (dx > 0 ? .right : .left) : (dy > 0 ? .down : .up)
         }
-        delay = max(0.042, 0.185 - Double(distance) * 0.0016)
+        let ms = max(42, 185 - Int(distance * 1.6))
+        delay = Double(ms) / 1000
+        pull = CGFloat(185 - ms) / 143
+        setNeedsDisplay()
         if next != direction { turn(next) }
     }
 
@@ -657,9 +681,7 @@ final class CursorPad: UIView {
         direction = next
         loop?.cancel()
         loop = nil
-        for (arrow, icon) in icons {
-            icon.tintColor = UIColor(rgb: arrow == next ? Theme.accentRGB : Theme.mutedRGB)
-        }
+        setNeedsDisplay()
         guard let next = next else { return }
         send?(next)
         let first = max(0.145, delay + 0.08)
@@ -935,7 +957,7 @@ struct YonApp: App {
 }
 
 enum Route: Hashable {
-    case new, edit(Profile), settings
+    case new, edit(Profile), settings, importProfiles
 }
 
 @MainActor
@@ -991,7 +1013,7 @@ struct RootView: View {
                         switch route {
                         case .new: EditorView(store: store, original: nil, connect: connect)
                         case .edit(let profile): EditorView(store: store, original: profile, connect: connect)
-                        case .settings: SettingsView(store: store, session: session)
+                        case .settings, .importProfiles: SettingsView(store: store, session: session, openProfiles: route == .importProfiles)
                         }
                     }
             }
@@ -1158,7 +1180,7 @@ struct HomeView: View {
                 .foregroundColor(Theme.muted)
             KeyPanel(store: store)
             Button("New connection") { path.append(.new) }.buttonStyle(WideButton(primary: true))
-            Button("Import profiles") { path.append(.settings) }.buttonStyle(WideButton())
+            Button("Import profiles") { path.append(.importProfiles) }.buttonStyle(WideButton())
         }
         .card()
     }
@@ -1324,6 +1346,10 @@ struct EditorView: View {
                         Text(store.identities[id] ?? "").tag(id)
                     }
                 }.pickerStyle(.menu).card()
+                ImportKeyButton(store: store) { id in
+                    identity = id
+                    problem = nil
+                }.card()
                 TunnelList(items: $tunnels) { submit(save: false, tunnel: $0) }
                 if let problem = problem {
                     Label(problem, systemImage: "exclamationmark.circle").foregroundColor(Theme.danger)
@@ -1386,6 +1412,7 @@ private struct TunnelBrowser: UIViewControllerRepresentable {
 
 @MainActor
 struct TerminalView: View {
+    @State private var outputVisible = false
     @State private var browsing = false
     @State private var wheel: CGPoint?
     @State private var password: PasswordPrompt?
@@ -1429,16 +1456,22 @@ struct TerminalView: View {
             }
             TerminalGrid(quick: { wheel = $0 }, session: session, fontSize: fontSize)
                 .overlay {
-                    if !session.live { cover }
+                    if !session.live && !(session.ended && outputVisible) { cover }
                     else if let wheel { QuickCircle(point: wheel, choose: perform) }
                 }
                 .onChange(of: session.live) { if !$0 { wheel = nil; password = nil; paste = nil } }
                 .sheet(item: $password, onDismiss: { session.passwordOpen = false }) { prompt in
                     PasswordSheet(prompt: prompt, session: session).presentationDetents([.medium, .large])
                 }
-            keys
+            if session.ended {
+                if outputVisible {
+                    Button("Show session options") { outputVisible = false }
+                        .frame(maxWidth: .infinity, minHeight: 44).background(Theme.card)
+                }
+            } else { keys }
         }
         .background(Theme.background.ignoresSafeArea())
+        .onChange(of: session.ended) { _ in outputVisible = false }
         .alert("Turn on sudo fill?", isPresented: $enableSudo) {
             Button("Turn on") { assist = true; showPassword() }
             Button("Cancel", role: .cancel) {}
@@ -1530,6 +1563,11 @@ struct TerminalView: View {
                         Button("Connect again") { if let target = session.target { session.start(target) } }
                             .buttonStyle(WideButton(primary: true))
                         Button("Back to profiles") { session.close() }.buttonStyle(WideButton())
+                        if session.screen != nil {
+                            Button("Show terminal output") { outputVisible = true }
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
+                        }
                     } else {
                         HStack(spacing: 14) {
                             ProgressView().tint(Theme.accent)

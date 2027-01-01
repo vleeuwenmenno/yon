@@ -108,9 +108,6 @@ jobs:
         run: |
           swiftc -parse-as-library ios/Keys.swift tests/mobile_keys.swift -o "$RUNNER_TEMP/keys"
           "$RUNNER_TEMP/keys"
-      - run: xcrun --sdk macosx swift ios/icon/render.swift "$RUNNER_TEMP/yon.png"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: original-icon, path: "${{ runner.temp }}/yon.png", if-no-files-found: error, retention-days: 1 }
       - run: ios/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ios-unsigned, path: "target/packages/*.ipa", if-no-files-found: error, retention-days: 14 }

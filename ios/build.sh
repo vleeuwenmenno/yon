@@ -12,12 +12,11 @@ out=$(mktemp -d "$PWD/target/ios.XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 app=$out/Payload/yon.app
 mkdir -p "$app" target/packages
-cp ios/Info.plist LICENSE "$app/"
+cp ios/Info.plist LICENSE assets/quick.json "$app/"
 icons="$out/Assets.xcassets/AppIcon.appiconset"
 mkdir -p "$icons"
 cp ios/icon/Contents.json "$icons/"
-env -u IPHONEOS_DEPLOYMENT_TARGET SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" \
-    xcrun --sdk macosx swift ios/icon/render.swift "$icons/yon.png"
+cp assets/yon.png "$icons/yon.png"
 xcrun actool "$out/Assets.xcassets" --compile "$app" --app-icon AppIcon \
     --platform iphoneos --target-device iphone --minimum-deployment-target "$minimum" \
     --output-partial-info-plist "$out/icon.plist"

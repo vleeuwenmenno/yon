@@ -402,25 +402,54 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             message("No profiles or too many (100 maximum)");
             return;
         }
-        StringBuilder text = new StringBuilder("Review destinations. Choose a key before connecting.\n");
-        for (Entry e : items)
-            text.append("\n")
-                .append(e.name)
-                .append(e.archived ? " (archived)" : "")
-                .append(" · ")
-                .append(e.user)
-                .append("@")
-                .append(e.host)
-                .append(" · ")
-                .append(e.port)
-                .append(e.tunnels.isEmpty() ? "" : " · " + e.tunnels.size() + (e.tunnels.size() == 1 ? " tunnel" : " tunnels"));
-        confirm(this, items.size() == 1 ? "Add 1 profile?" : "Add " + items.size() + " profiles?",
-            text.toString(), "Add", false, () -> {
-                profiles.entries.addAll(items);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = column(this);
+        scroll.addView(body);
+        int inset = dp(body, 20);
+        body.setPadding(inset, inset, inset, inset);
+        text(body, "Existing profiles stay unchanged. Only use a shared key if all these servers are yours.", 14, MUTED);
+        gap(body, 14);
+        List<String> ids = importedKeys();
+        if (available(DEVICE)) ids.add(0, DEVICE);
+        ids.add(0, "");
+        int[] selected = {0};
+        TextView pick = button(body, "Key for new profiles · Choose later", false, () -> {});
+        pick.setOnClickListener(v -> {
+            String[] labels = ids.stream().map(id -> id.isEmpty() ? "Choose later" : keyName(id)).toArray(String[]::new);
+            new AlertDialog.Builder(this).setTitle("Key for new profiles")
+                .setSingleChoiceItems(labels, selected[0], (dialog, index) -> {
+                    selected[0] = index;
+                    pick.setText("Key for new profiles · " + labels[index]);
+                    dialog.dismiss();
+                }).show();
+        });
+        for (Entry e : items) {
+            gap(body, 14);
+            strong(body, e.name + (e.archived ? " (archived)" : ""), 16);
+            text(body, e.user + "@" + e.host + " · port " + e.port, 14, LIGHT);
+            for (Tunnel tunnel : e.tunnels) text(body, tunnel.route(), 13, MUTED);
+        }
+        new AlertDialog.Builder(this).setTitle("Review profiles").setView(scroll).setNegativeButton("Cancel", null)
+            .setPositiveButton(items.size() == 1 ? "Add 1 profile" : "Add " + items.size() + " profiles", (dialog, which) -> {
+                String id = ids.get(selected[0]);
+                if (!id.isEmpty() && !available(id)) {
+                    message("Choose an available key");
+                    return;
+                }
+                if (items.size() + profiles.entries.size() > LIMIT) {
+                    message("Up to 100 profiles");
+                    return;
+                }
+                for (Entry e : items) {
+                    Entry copy = new Entry(e.name, e.host, e.user, e.port, id);
+                    copy.archived = e.archived;
+                    copy.tunnels.addAll(e.tunnels);
+                    profiles.entries.add(copy);
+                }
                 profiles.save();
                 refresh();
                 message("Profiles added");
-            });
+            }).show();
     }
     private void bar() {
         HorizontalScrollView old = header.findViewById(android.R.id.tabs);
@@ -603,10 +632,17 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             return;
         closeMenu();
         boolean remote = tab.entry != null && tab.tunnel == null;
-        menu = new RadialMenu(this, root, tap, remote, action -> {
+        menu = new RadialMenu(this, tap, remote, action -> {
             if (active != tab || tab.card != null || !tab.process.isRunning())
                 return;
-            if (!action.equals("Sudo"))
+            if (action.equals("Copy") && tab.view.mEmulator != null) {
+                TerminalEmulator emulator = tab.view.mEmulator;
+                onCopyTextToClipboard(tab.process, emulator.getScreen().getSelectedText(0, 0, emulator.mColumns - 1, emulator.mRows - 1));
+            } else if (action.equals("Keyboard")) {
+                if (android.os.Build.VERSION.SDK_INT >= 30 && root.getRootWindowInsets().isVisible(WindowInsets.Type.ime()))
+                    getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+                else keyboard();
+            } else if (!action.equals("Sudo"))
                 tab.tools.run(action);
             else if (!remote)
                 message("Sudo fill works in remote shells only");
@@ -619,13 +655,13 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                         askSudo();
                 });
         }, this::closeMenu);
-        ((ViewGroup) root.getParent()).addView(menu, -1, -1);
+        ((ViewGroup) tab.view.getParent()).addView(menu, -1, -1);
         root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
     private void closeMenu() {
         if (menu == null)
             return;
-        ((ViewGroup) root.getParent()).removeView(menu);
+        if (menu.getParent() instanceof ViewGroup) ((ViewGroup) menu.getParent()).removeView(menu);
         menu = null;
     }
     void setSudo(boolean on) {

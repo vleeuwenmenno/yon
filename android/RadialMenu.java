@@ -4,8 +4,9 @@ import static sh.yon.terminal.Ui.*;
 
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
-import android.graphics.Color;
+import android.graphics.*;
+import org.json.*;
+import java.io.*;
 import android.graphics.drawable.*;
 import android.os.SystemClock;
 import android.util.TypedValue;
@@ -18,22 +19,16 @@ import java.util.function.Consumer;
 /** Actions around a double tap on the terminal. It covers the app without moving focus or the keyboard. */
 final class RadialMenu extends ViewGroup {
     private static final String ON = "radial", ITEMS = "radialItems";
-    /** Stored id, label in the ring, name in the settings. */
-    private static final String[][] ACTIONS = {{"Sudo", "Sudo", "Fill sudo password"},
-        {"Paste", "Paste", "Paste"}, {"^C", "Ctrl-C", "Ctrl-C, interrupt"}, {"Esc", "Esc", "Escape"},
-        {"Tab", "Tab", "Tab"}, {"⇧Tab", "⇧Tab", "Shift-Tab"}, {"↑", "↑", "Up, previous command"},
-        {"↓", "↓", "Down, next command"}, {"^D", "Ctrl D", "Ctrl-D, end of input"},
-        {"^Z", "Ctrl Z", "Ctrl-Z, suspend"}, {"^L", "Ctrl L", "Ctrl-L, redraw"},
-        {"^R", "Ctrl R", "Ctrl-R, search history"}, {"Password", "Hidden", "Send hidden input"},
-        {"Snippets", "Snippets", "Snippets"}, {"Keypad", "Keypad", "Keypad"},
-        {"Keyboard", "Keyboard", "Show keyboard"}};
-    private static final String DEFAULTS = "Sudo,Paste,Esc,^C";
-    private static final int MOST = 8, ITEM = 64, STEP = 72, EDGE = 6, SETTLE_MS = 250;
-
+    private static final String[] ACTIONS = {"Sudo", "Paste", "Esc", "Ctrl-C", "Tab", "Keyboard", "Copy", "Ctrl-D"};
+    private static final String[] POSITIONS = {"Top", "Right", "Bottom", "Left"};
+    private static final String[] DEFAULTS = {"Sudo", "Paste", "Ctrl-C", "Esc"};
+    private static final int SETTLE_MS = 250;
     private final int tapX, tapY;
     private final Runnable close;
     private final long opened = SystemClock.uptimeMillis();
-    private int top, bottom, left, right;
+    private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private float radius, cx, cy;
+    private boolean ring;
 
     static boolean on(SharedPreferences prefs) {
         return prefs.getBoolean(ON, true);
@@ -41,51 +36,44 @@ final class RadialMenu extends ViewGroup {
     static void set(SharedPreferences prefs, boolean on) {
         prefs.edit().putBoolean(ON, on).apply();
     }
-    private static List<String[]> chosen(SharedPreferences prefs) {
-        List<String> ids = Arrays.asList(prefs.getString(ITEMS, DEFAULTS).split(","));
-        List<String[]> found = new ArrayList<>();
-        for (String[] action : ACTIONS)
-            if (ids.contains(action[0]) && found.size() < MOST)
-                found.add(action);
-        return found;
-    }
-    static String summary(SharedPreferences prefs) {
-        StringJoiner names = new StringJoiner(", ");
-        for (String[] action : chosen(prefs)) names.add(action[1]);
-        return names.toString();
-    }
-    static void customize(MainActivity app, Runnable changed) {
-        String[] names = new String[ACTIONS.length];
-        boolean[] on = new boolean[ACTIONS.length];
-        List<String[]> chosen = chosen(app.prefs);
-        for (int i = 0; i < names.length; i++) {
-            names[i] = ACTIONS[i][2];
-            on[i] = chosen.contains(ACTIONS[i]);
+    private static String[] chosen(SharedPreferences prefs) {
+        String[] result = DEFAULTS.clone();
+        String old = prefs.getString(ITEMS, "");
+        if (!old.isEmpty() && !old.equals("Sudo,Paste,Esc,^C")) {
+            int n = 0;
+            for (String value : old.split(",")) {
+                String name = value.equals("^C") ? "Ctrl-C" : value.equals("^D") ? "Ctrl-D" : value;
+                if (Arrays.asList(ACTIONS).contains(name) && n < 4) result[n++] = name;
+            }
         }
-        AlertDialog dialog =
-            new AlertDialog.Builder(app)
-                .setTitle("Menu actions (1 to " + MOST + ")")
-                .setMultiChoiceItems(names, on, (d, n, checked) -> {
-                    int count = 0;
-                    for (boolean b : on) count += b ? 1 : 0;
-                    ((AlertDialog) d).getButton(AlertDialog.BUTTON_POSITIVE)
-                        .setEnabled(count > 0 && count <= MOST);
-                })
-                .setNeutralButton("Reset", (d, w) -> {
-                    app.prefs.edit().remove(ITEMS).apply();
-                    changed.run();
-                })
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (d, w) -> {
-                    StringJoiner ids = new StringJoiner(",");
-                    for (int i = 0; i < on.length; i++)
-                        if (on[i])
-                            ids.add(ACTIONS[i][0]);
-                    app.prefs.edit().putString(ITEMS, ids.toString()).apply();
-                    changed.run();
-                })
-                .create();
-        dialog.show();
+        for (int i = 0; i < 4; i++) result[i] = prefs.getString("quick." + POSITIONS[i], result[i]);
+        return result;
+    }
+
+    static void settings(LinearLayout card, MainActivity app) {
+        LinearLayout slots = column(app);
+        TextView header = button(card, "Customize shortcuts  ▾", false, () -> {
+            slots.setVisibility(slots.getVisibility() == GONE ? VISIBLE : GONE);
+        });
+        header.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        slots.setPadding(dp(card, 14), 0, dp(card, 14), dp(card, 6));
+        slots.setVisibility(GONE);
+        card.addView(slots, -1, -2);
+        String[] names = chosen(app.prefs);
+        for (int i = 0; i < 4; i++) {
+            int slot = i;
+            LinearLayout row = row(slots);
+            fill(text(row, POSITIONS[i], 15, LIGHT));
+            TextView value = text(row, names[i] + "  ▾", 15, ACCENT);
+            row.setMinimumHeight(dp(card, 48));
+            row.setOnClickListener(v -> new AlertDialog.Builder(app).setTitle(POSITIONS[slot])
+                .setSingleChoiceItems(ACTIONS, Arrays.asList(ACTIONS).indexOf(names[slot]), (dialog, index) -> {
+                    names[slot] = ACTIONS[index];
+                    app.prefs.edit().putString("quick." + POSITIONS[slot], names[slot]).apply();
+                    value.setText(names[slot] + "  ▾");
+                    dialog.dismiss();
+                }).show());
+        }
     }
 
     /**
@@ -133,47 +121,78 @@ final class RadialMenu extends ViewGroup {
         };
     }
 
-    /** Insets are the parts of the window under system bars and the keyboard. */
-    RadialMenu(MainActivity app, View insets, MotionEvent tap, boolean sudo, Consumer<String> run, Runnable close) {
+    private static JSONObject icons;
+    private static Drawable icon(MainActivity app, String name, int color) {
+        int size = dp(app.getWindow().getDecorView(), 20);
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.scale(size / 24f, size / 24f);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(color);
+        paint.setStrokeWidth(2.04f);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        try {
+            if (icons == null) {
+                try (BufferedReader in = new BufferedReader(new InputStreamReader(app.getAssets().open("quick.json")))) {
+                    StringBuilder data = new StringBuilder();
+                    for (String s; (s = in.readLine()) != null;) data.append(s);
+                    icons = new JSONObject(data.toString());
+                }
+            }
+            JSONArray lines = icons.getJSONArray(name);
+            Path path = new Path();
+            for (int j = 0; j < lines.length(); j++) {
+                JSONArray line = lines.getJSONArray(j);
+                path.moveTo(line.getInt(0), line.getInt(1));
+                for (int i = 2; i < line.length(); i += 2) path.lineTo(line.getInt(i), line.getInt(i+1));
+            }
+            canvas.drawPath(path, paint);
+        } catch (IOException | JSONException e) {
+            return null;
+        }
+        Drawable image = new BitmapDrawable(app.getResources(), bitmap);
+        image.setBounds(0, 0, size, size);
+        return image;
+    }
+
+    RadialMenu(MainActivity app, MotionEvent tap, boolean remote, Consumer<String> run, Runnable close) {
         super(app);
         this.close = close;
-        int[] at = new int[2];
-        insets.getLocationOnScreen(at);
-        tapX = Math.round(tap.getRawX()) - at[0];
-        tapY = Math.round(tap.getRawY()) - at[1];
-        left = insets.getPaddingLeft();
-        top = insets.getPaddingTop();
-        right = insets.getPaddingRight();
-        bottom = insets.getPaddingBottom();
-        setBackgroundColor(0x80000000);
+        tapX = Math.round(tap.getX());
+        tapY = Math.round(tap.getY());
+        setBackgroundColor(0x40000000);
         setOnClickListener(v -> close.run());
-        setContentDescription("Close menu");
-        if (android.os.Build.VERSION.SDK_INT >= 28)
-            setAccessibilityPaneTitle("Terminal actions");
+        if (android.os.Build.VERSION.SDK_INT >= 28) setAccessibilityPaneTitle("Terminal actions");
         ImageView hub = new ImageView(app);
-        hub.setImageResource(R.drawable.ic_close);
-        hub.setImageTintList(ColorStateList.valueOf(MUTED));
         hub.setScaleType(ImageView.ScaleType.CENTER);
-        hub.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        hub.setImageDrawable(icon(app, "Dismiss", LIGHT));
+        hub.setBackground(shape(hub, RAISED, 22, 0));
+        hub.setContentDescription("Dismiss");
+        hub.setOnClickListener(v -> close.run());
         addView(hub);
-        for (String[] action : chosen(app.prefs)) {
-            boolean usable = sudo || !action[0].equals("Sudo");
+        for (String name : chosen(app.prefs)) {
+            boolean usable = remote || !name.equals("Sudo");
+            int color = name.equals("Ctrl-C") ? DANGER : ACCENT;
             TextView t = new TextView(app);
-            t.setText(action[1]);
-            t.setContentDescription(usable ? action[2] : action[2] + ", remote shells only");
-            t.setTextColor(usable ? LIGHT : MUTED);
+            t.setText(name);
+            t.setTextColor(color);
             t.setTypeface(MEDIUM);
             t.setGravity(Gravity.CENTER);
             t.setMaxLines(1);
-            t.setPadding(dp(t, 6), 0, dp(t, 6), 0);
-            t.setAutoSizeTextTypeUniformWithConfiguration(8, 15, 1, TypedValue.COMPLEX_UNIT_SP);
-            t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40ffffff),
-                shape(t, usable ? RAISED : CARD, ITEM / 2, usable ? ACCENT : LINE), shape(t, Color.WHITE, ITEM / 2, 0)));
+            t.setIncludeFontPadding(false);
+            t.setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_DIP);
+            t.setCompoundDrawables(null, icon(app, name, color), null, null);
+            t.setCompoundDrawablePadding(dp(t, 3));
+            t.setPadding(0, dp(t, 9), 0, dp(t, 9));
             t.setFocusable(true);
             t.setOnClickListener(v -> {
                 close.run();
-                run.accept(action[0]);
+                run.accept(name.equals("Ctrl-C") ? "^C" : name.equals("Ctrl-D") ? "^D" : name);
             });
+            t.setEnabled(usable);
+            if (!usable) t.setAlpha(.4f);
             addView(t);
         }
     }
@@ -190,40 +209,52 @@ final class RadialMenu extends ViewGroup {
     }
     @Override
     protected void onMeasure(int w, int h) {
-        int size = MeasureSpec.makeMeasureSpec(dp(this, ITEM), MeasureSpec.EXACTLY);
-        for (int i = 0; i < getChildCount(); i++) getChildAt(i).measure(size, size);
+        for (int i = 0; i < getChildCount(); i++)
+            getChildAt(i).measure(MeasureSpec.makeMeasureSpec(dp(this, i == 0 ? 44 : 60), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(dp(this, i == 0 ? 44 : 56), MeasureSpec.EXACTLY));
         setMeasuredDimension(MeasureSpec.getSize(w), MeasureSpec.getSize(h));
     }
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        int n = getChildCount() - 1, half = dp(this, ITEM) / 2, step = dp(this, STEP);
-        double radius = Math.max(dp(this, 84), n < 2 ? 0 : step / (2 * Math.sin(Math.PI / n)));
-        int reach = (int) Math.ceil(radius) + half + dp(this, EDGE);
-        int width = getWidth() - left - right, height = getHeight() - top - bottom;
-        View hub = getChildAt(0);
-        boolean ring = width >= 2 * reach && height >= 2 * reach;
-        hub.setVisibility(ring ? VISIBLE : INVISIBLE);
+        int w = getWidth(), h = getHeight();
+        radius = Math.min(dp(this, 106), Math.min(w, h) / 2f);
+        ring = radius >= dp(this, 82);
+        cx = ring ? Math.max(radius, Math.min(w - radius, tapX)) : w / 2f;
+        cy = ring ? Math.max(radius, Math.min(h - radius, tapY)) : h / 2f;
+        getChildAt(0).setVisibility(ring ? VISIBLE : INVISIBLE);
+        place(0, cx, cy);
+        float d = radius - dp(this, 32);
         if (ring) {
-            int x = Math.max(left + reach, Math.min(getWidth() - right - reach, tapX));
-            int y = Math.max(top + reach, Math.min(getHeight() - bottom - reach, tapY));
-            place(hub, x, y, half);
-            for (int i = 0; i < n; i++) {
-                double angle = 2 * Math.PI * i / n - Math.PI / 2;
-                place(getChildAt(i + 1), x + (int) Math.round(radius * Math.cos(angle)),
-                    y + (int) Math.round(radius * Math.sin(angle)), half);
-            }
-            return;
-        }
-        // No room for a ring, such as in landscape above the keyboard. Use centered rows.
-        int columns = Math.max(1, Math.min(n, width / step)), rows = (n + columns - 1) / columns;
-        for (int i = 0; i < n; i++) {
-            int row = i / columns, count = Math.min(columns, n - row * columns);
-            place(getChildAt(i + 1), left + width / 2 + (2 * (i % columns) - count + 1) * step / 2,
-                top + height / 2 + (2 * row - rows + 1) * step / 2, half);
+            place(1, cx, cy - d);
+            place(2, cx + d, cy);
+            place(3, cx, cy + d);
+            place(4, cx - d, cy);
+        } else {
+            int[] order = {4, 1, 2, 3};
+            for (int i = 0; i < 4; i++) place(order[i], cx + (i - 1.5f) * dp(this, 60), cy);
         }
     }
-    private static void place(View v, int x, int y, int half) {
-        v.layout(x - half, y - half, x + half, y + half);
+    private void place(int index, float x, float y) {
+        View v = getChildAt(index);
+        int w = v.getMeasuredWidth(), h = v.getMeasuredHeight();
+        int a = Math.round(x - w/2f), b = Math.round(y - h/2f);
+        v.layout(a, b, a + w, b + h);
+    }
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        ink.setStyle(Paint.Style.FILL);
+        ink.setColor(CARD);
+        if (ring) {
+            canvas.drawCircle(cx, cy, radius, ink);
+            ink.setColor(LINE);
+            ink.setStyle(Paint.Style.STROKE);
+            ink.setStrokeWidth(dp(this, 1));
+            canvas.drawCircle(cx, cy, radius, ink);
+        } else {
+            int x = dp(this, 120), y = dp(this, 28);
+            canvas.drawRoundRect(cx - x, cy - y, cx + x, cy + y, y, y, ink);
+        }
+        super.dispatchDraw(canvas);
     }
     /** The keyboard or the window changed, so the ring no longer belongs to the tap. */
     @Override

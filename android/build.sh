@@ -40,7 +40,11 @@ cp android/shell.rc "$out/assets/"
 "$cc" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 "$out/terminal-emulator/src/main/jni/termux.c" -o "$lib/libtermux.so"
 cp LICENSE "$out/assets/LICENSE"
 cp "$out/LICENSE.md" "$out/assets/TERMUX.md"
-"$tools/aapt2" compile --dir android/res -o "$out/app.zip"
+cp assets/quick.json "$out/assets/"
+cp -R android/res "$out/res"
+mkdir -p "$out/res/drawable-nodpi"
+cp assets/yon.png "$out/res/drawable-nodpi/icon.png"
+"$tools/aapt2" compile --dir "$out/res" -o "$out/app.zip"
 "$tools/aapt2" compile --dir "$out/terminal-view/src/main/res" -o "$out/term.zip"
 package=()
 if [[ ${YON_ANDROID_CI:-} == 1 ]]; then

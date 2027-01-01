@@ -123,6 +123,7 @@ struct TerminalDeck: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(RepeatKey(enabled: ["←", "↑", "↓", "→", "PgUp", "PgDn", "Del"].contains(name)))
         .accessibilityLabel(name == "⇧Tab" ? "Shift Tab" : name)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -211,5 +212,13 @@ struct TerminalDeck: View {
                     .disabled(!valid(item.element))
             }
         }
+    }
+}
+
+private struct RepeatKey: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 17, *), enabled { content.buttonRepeatBehavior(.enabled) }
+        else { content }
     }
 }
