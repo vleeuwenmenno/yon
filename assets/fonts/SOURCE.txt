@@ -1,0 +1,6 @@
+Hack Nerd Font Mono regular and bold, Nerd Fonts v3.4.0
+https://github.com/ryanoasis/nerd-fonts/releases/download/v3.4.0/Hack.tar.xz
+Archive SHA-256 1d00a1435638084174516975840854368a45ac30bb0bad2c0c49db713b5925f0
+Unmodified TTF files and LICENSE.md from that archive.
+NERD-LICENSE from https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/LICENSE
+Glyph sources and terms https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/license-audit.md

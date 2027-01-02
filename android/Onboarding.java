@@ -40,6 +40,15 @@ final class Onboarding extends Page {
         heading(body, "Help");
         item(card(body), R.drawable.ic_prompt, "Welcome guide", "Server setup, restoring and how yon compares with SSH",
             () -> app.visit(new Onboarding(app, true)));
+        item(card(body), R.drawable.ic_prompt, "Privacy policy", "What stays on this phone and what leaves it", () -> {
+            try (java.io.InputStream input = app.getAssets().open("privacy.md");
+                 java.util.Scanner reader = new java.util.Scanner(input, "UTF-8")) {
+                new android.app.AlertDialog.Builder(app).setTitle("Privacy policy")
+                    .setMessage(reader.useDelimiter("\\A").next()).setPositiveButton("Close", null).show();
+            } catch (java.io.IOException e) {
+                app.message("Privacy policy unavailable");
+            }
+        });
     }
 
     Onboarding(MainActivity app, boolean replay) {

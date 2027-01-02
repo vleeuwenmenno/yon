@@ -41,6 +41,18 @@ final class TerminalDeck extends LinearLayout {
     private ScrollView scroll;
     private int size, theme = -1;
     private Boolean bold;
+    private static Typeface normalFace, boldFace;
+
+    private Typeface terminalFace(boolean heavy) {
+        if (heavy) {
+            if (boldFace == null)
+                boldFace = Typeface.createFromAsset(app.getAssets(), "fonts/HackNerdFontMono-Bold.ttf");
+            return boldFace;
+        }
+        if (normalFace == null)
+            normalFace = Typeface.createFromAsset(app.getAssets(), "fonts/HackNerdFontMono-Regular.ttf");
+        return normalFace;
+    }
 
     TerminalDeck(MainActivity app, TerminalView term, SharedPreferences prefs, boolean local) {
         super(app);
@@ -407,7 +419,7 @@ final class TerminalDeck extends LinearLayout {
         TextView t = button(line(body), text, PANEL, click);
         t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         t.setPadding(dp(12), 0, dp(8), 0);
-        t.setTypeface(Typeface.MONOSPACE);
+        t.setTypeface(terminalFace(Appearance.bold(prefs)));
         t.setSingleLine();
         t.setEllipsize(TextUtils.TruncateAt.END);
         return t;
@@ -474,7 +486,7 @@ final class TerminalDeck extends LinearLayout {
         }
         if (bold == null || bold != Appearance.bold(prefs)) {
             bold = Appearance.bold(prefs);
-            term.setTypeface(Typeface.create(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL));
+            term.setTypeface(terminalFace(bold));
         }
     }
     private void themes(LinearLayout body) {

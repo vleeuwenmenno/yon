@@ -27,6 +27,14 @@ struct GuideLink: View {
         NavigationLink(value: Route.guide(.welcome)) {
             ImportRow(title: "Welcome guide", symbol: "terminal", detail: "Server setup, restoring and how yon compares with SSH").card()
         }
+        NavigationLink {
+            ScrollView {
+                Text(Bundle.main.url(forResource: "privacy", withExtension: "md").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "Privacy policy unavailable.")
+                    .frame(maxWidth: .infinity, alignment: .leading).padding().textSelection(.enabled)
+            }.navigationTitle("Privacy policy")
+        } label: {
+            ImportRow(title: "Privacy policy", symbol: "hand.raised", detail: "What stays on this phone and what leaves it").card()
+        }
     }
 }
 

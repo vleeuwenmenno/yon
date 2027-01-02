@@ -12,7 +12,9 @@ out=$(mktemp -d "$PWD/target/ios.XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 app=$out/Payload/yon.app
 mkdir -p "$app" target/packages
-cp ios/Info.plist LICENSE assets/quick.json "$app/"
+cp -R assets/fonts "$app/"
+plutil -lint ios/PrivacyInfo.xcprivacy
+cp ios/Info.plist ios/PrivacyInfo.xcprivacy docs/privacy.md LICENSE assets/quick.json "$app/"
 icons="$out/Assets.xcassets/AppIcon.appiconset"
 mkdir -p "$icons"
 cp ios/icon/Contents.json "$icons/"

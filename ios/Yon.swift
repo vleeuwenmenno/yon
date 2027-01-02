@@ -748,7 +748,7 @@ enum Theme {
     private static func color(_ rgb: Int) -> Color { Color(uiColor: UIColor(rgb: rgb)) }
 
     static func mono(_ size: CGFloat, bold: Bool) -> UIFont {
-        UIFont(name: bold ? "Menlo-Bold" : "Menlo-Regular", size: size)
+        UIFont(name: bold ? "HackNFM-Bold" : "HackNFM-Regular", size: size)
             ?? .monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
     }
 }
@@ -955,6 +955,8 @@ struct TextSizeButtons: View {
 @main
 @MainActor
 struct YonApp: App {
+    static let started = ContinuousClock.now
+    init() { _ = Self.started }
     @StateObject private var store = Store()
     @StateObject private var session = Session()
     @StateObject private var console = Console()

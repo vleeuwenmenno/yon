@@ -81,6 +81,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android && rustup default stable
       - if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python3 tests/mobile_fonts.py
       - name: Build and verify the ARM64 preview with a disposable signing key
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
@@ -96,6 +97,17 @@ jobs:
         with: { name: android-unsigned, path: "target/packages/*-unsigned.apk", if-no-files-found: error, retention-days: 14 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: android-arm64, path: "target/packages/*-ci.apk", if-no-files-found: error, retention-days: 14 }
+
+  store-archive:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios && rustup default stable
+      - run: brew install xcodegen
+      - run: ios/store.sh check
 
   ipa:
     runs-on: macos-15

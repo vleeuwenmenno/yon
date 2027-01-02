@@ -1,0 +1,30 @@
+name: TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        description: Validate only, or validate and submit to App Store Connect
+        required: true
+        default: validate
+        options: [validate, upload]
+permissions:
+  contents: read
+jobs:
+  distribute:
+    if: github.ref == 'refs/heads/main'
+    environment: testflight
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios && rustup default stable
+      - run: brew install xcodegen
+      - run: ios/store.sh "$OPERATION"
+        env:
+          OPERATION: ${{ inputs.operation }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}

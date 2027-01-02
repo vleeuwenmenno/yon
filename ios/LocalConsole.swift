@@ -97,7 +97,7 @@ final class Console: ObservableObject {
           CPU        arm64 · \(info.activeProcessorCount) cores
           Memory     \(info.physicalMemory >> 20) MiB
           Storage    \(free >> 30) GiB free
-          Uptime     \(Int(info.systemUptime) / 60) min
+          App uptime \(YonApp.started.duration(to: .now).components.seconds / 60) min
         """
     }
 
