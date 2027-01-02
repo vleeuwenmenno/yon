@@ -163,7 +163,7 @@ fn console(action: &str, line: String, names: Vec<String>, device: String) -> Re
         }
         "poll" => {
             let (output, done) = job.poll();
-            Ok(json!({"status":output,"ended":done}))
+            Ok(json!({"status":output,"ended":done,"dashboard":job.dashboard()}))
         }
         "cancel" => {
             job.cancel();

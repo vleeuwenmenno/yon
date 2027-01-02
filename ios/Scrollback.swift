@@ -65,6 +65,7 @@ struct Reply: Decodable {
     let screen: Screen?
     let history: [Past]?
     let choices: [String]?
+    let dashboard: String?
 }
 
 struct Past: Decodable {

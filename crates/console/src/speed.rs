@@ -1,4 +1,4 @@
-//! Each step fits one mobile worker request. No server, URL or payload comes from the terminal.
+//! Short test and shared HTTPS transfers for both mobile commands.
 use anyhow::{Context, Result, ensure};
 use attohttpc::body::{Body, BodyKind};
 use std::io::{self, Read, Write};
@@ -23,7 +23,7 @@ fn median(values: &[f64]) -> f64 {
     sorted[sorted.len() / 2]
 }
 
-fn jitter(times: &[f64]) -> f64 {
+pub(super) fn jitter(times: &[f64]) -> f64 {
     times.windows(2).map(|p| (p[1] - p[0]).abs()).sum::<f64>() / (times.len() - 1) as f64
 }
 
@@ -38,10 +38,10 @@ fn latency() -> Result<f64> {
 }
 
 // Start after TLS negotiation. Count through the server's acknowledgement, not local buffering.
-struct Upload<'a>(&'a mut Option<Instant>, &'a dyn Fn() -> bool, u64);
+struct Upload<'a>(&'a mut Option<Instant>, &'a dyn Fn() -> bool, u64, &'a dyn Fn(u64));
 
 // Check cancellation between network reads and writes, including during a slow transfer.
-fn transfer(mut source: impl Read, mut target: impl Write, cancelled: &dyn Fn() -> bool) -> io::Result<u64> {
+fn transfer(mut source: impl Read, mut target: impl Write, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> io::Result<u64> {
     let mut buffer = [0; 32768];
     let mut total = 0;
     loop {
@@ -54,6 +54,7 @@ fn transfer(mut source: impl Read, mut target: impl Write, cancelled: &dyn Fn() 
         }
         target.write_all(&buffer[..count])?;
         total += count as u64;
+        progress(count as u64);
     }
 }
 
@@ -63,16 +64,18 @@ impl Body for Upload<'_> {
     }
     fn write<W: Write>(&mut self, writer: W) -> io::Result<()> {
         *self.0 = Some(Instant::now());
-        transfer(io::repeat(0).take(self.2), writer, self.1)?;
+        transfer(io::repeat(0).take(self.2), writer, self.1, self.3)?;
         Ok(())
     }
 }
 
-fn upload(bytes: u64, cancelled: &dyn Fn() -> bool) -> Result<f64> {
+pub(super) fn upload(bytes: u64, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<f64> {
     let mut start = None;
     let response = attohttpc::post("https://speed.cloudflare.com/__up")
-        .body(Upload(&mut start, cancelled, bytes))
+        .body(Upload(&mut start, cancelled, bytes, progress))
         .follow_redirects(false)
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(8))
         .timeout(LIMIT)
         .send()?
         .error_for_status()?;
@@ -80,29 +83,31 @@ fn upload(bytes: u64, cancelled: &dyn Fn() -> bool) -> Result<f64> {
     Ok(bytes as f64 * 8e-6 / start.context("Upload did not start")?.elapsed().as_secs_f64())
 }
 
-fn download(bytes: u64, cancelled: &dyn Fn() -> bool) -> Result<f64> {
+pub(super) fn download(bytes: u64, cancelled: &dyn Fn() -> bool, progress: &dyn Fn(u64)) -> Result<f64> {
     let response = attohttpc::get(format!("https://speed.cloudflare.com/__down?bytes={bytes}"))
         .header("Accept-Encoding", "identity")
         .follow_redirects(false)
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(8))
         .timeout(LIMIT)
         .send()?
         .error_for_status()?;
     ensure!(response.is_success(), "Download refused");
     let start = Instant::now();
-    let n = transfer(response.take(bytes + 1), io::sink(), cancelled)?;
+    let n = transfer(response.take(bytes + 1), io::sink(), cancelled, progress)?;
     ensure!(n == bytes, "Unexpected download size ({n} bytes)");
     Ok(bytes as f64 * 8e-6 / start.elapsed().as_secs_f64())
 }
 
-pub fn step(values: &mut Vec<f64>, cancelled: &dyn Fn() -> bool) -> Result<String> {
+fn step(values: &mut Vec<f64>, cancelled: &dyn Fn() -> bool) -> Result<String> {
     ensure!(!cancelled(), "Speed test stopped");
     let index = values.len();
     let value = match index {
         0..=4 => latency()?,
-        5 => download(128_000, cancelled).context("Download probe failed")?,
-        6..=8 => download(sample_size(values[5], DOWN), cancelled).context("Download failed")?,
-        9 => upload(64_000, cancelled).context("Upload probe failed")?,
-        10..=12 => upload(sample_size(values[9], UP), cancelled).context("Upload failed")?,
+        5 => download(128_000, cancelled, &|_| {}).context("Download probe failed")?,
+        6..=8 => download(sample_size(values[5], DOWN), cancelled, &|_| {}).context("Download failed")?,
+        9 => upload(64_000, cancelled, &|_| {}).context("Upload probe failed")?,
+        10..=12 => upload(sample_size(values[9], UP), cancelled, &|_| {}).context("Upload failed")?,
         _ => anyhow::bail!("Speed test complete"),
     };
     ensure!(value.is_finite() && value > 0., "Invalid measurement");
@@ -117,7 +122,7 @@ pub fn step(values: &mut Vec<f64>, cancelled: &dyn Fn() -> bool) -> Result<Strin
     })
 }
 
-pub fn summary(values: &[f64]) -> String {
+fn summary(values: &[f64]) -> String {
     let varies = [&values[6..9], &values[10..13]].into_iter().any(|rates| {
         let low = rates.iter().copied().fold(f64::INFINITY, f64::min);
         rates.iter().any(|r| *r > 2. * low)
@@ -132,6 +137,31 @@ pub fn summary(values: &[f64]) -> String {
     )
 }
 
+pub fn quick(args: &[String], cancelled: &dyn Fn() -> bool, emit: &mut dyn FnMut(&str)) -> Result<()> {
+    if args == ["--help"] || args == ["-h"] {
+        emit("Usage: fast [--json]\nQuick TCP, download and upload test. Cloudflare · up to 31 MB plus overhead.");
+        return Ok(());
+    }
+    ensure!(args.is_empty() || args == ["--json"], "Usage: fast [--json]");
+    let json = !args.is_empty();
+    if !json {
+        emit(TITLE);
+    }
+    let mut values = Vec::new();
+    for _ in 0..STEPS {
+        let line = step(&mut values, cancelled)?;
+        if !json {
+            emit(&line);
+        }
+    }
+    if json {
+        emit(&serde_json::json!({"server":"Cloudflare","downloadSpeed":median(&values[6..9]),"uploadSpeed":median(&values[10..13]),"downloadUnit":"Mbps","uploadUnit":"Mbps","latencyMs":median(&values[..5]),"jitterMs":jitter(&values[..5]),"downloadedBytes":128_000+3*sample_size(values[5],DOWN),"uploadedBytes":64_000+3*sample_size(values[9],UP)}).to_string());
+    } else {
+        emit(&summary(&values));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,7 +174,7 @@ mod tests {
     fn stop_mid_transfer() {
         let polls = std::cell::Cell::new(0);
         let mut bytes = vec![];
-        assert!(transfer(io::repeat(0).take(128_000), &mut bytes, &|| polls.replace(1) == 1).is_err());
+        assert!(transfer(io::repeat(0).take(128_000), &mut bytes, &|| polls.replace(1) == 1, &|_| {}).is_err());
         assert_eq!(bytes.len(), 32768);
     }
     #[test]

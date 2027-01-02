@@ -1,8 +1,7 @@
-//! `curl`, `wget` and `fast` for the local console on both phones. They are small versions of the real tools, not ports.
+//! `curl` and `wget` for the local console on both phones. They are small versions of the real tools, not ports.
 //! They read no files, settings, cookies, proxies or saved logins. They write only new files with plain names, directly in the
 //! directory the caller passes. That must be a directory for downloads, never the one that holds keys and host trust.
 //!
-//! `fast` downloads from Cloudflare. Netflix offers no public FAST.com API: its endpoint needs a token taken from the site's script.
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use attohttpc::header::{
     ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, LOCATION, RANGE, REFERER, USER_AGENT,
@@ -17,10 +16,6 @@ use std::time::{Duration, Instant};
 const SCREEN_LIMIT: u64 = 1 << 20;
 const FILE_LIMIT: u64 = 100 << 20;
 const CHUNK: usize = 16384;
-const FAST: &str = "https://speed.cloudflare.com/__down";
-const FAST_PROBE: u64 = 200_000;
-const FAST_MAX: u64 = 25_000_000;
-
 const CURL_HELP: &str = "\
 Usage: curl [options] URL
   -o FILE           Save as a new file (- for screen)
@@ -68,15 +63,6 @@ An existing name gets .1, .2 and so on.
 Limits: 1 MiB on screen, 100 MiB in a file, 1 hour.
 ";
 
-const FAST_HELP: &str = "\
-Usage: fast [--json]
-A quick download test against Cloudflare, not Netflix.
-FAST.com has no public API, so results can differ.
-Uses up to 25.2 MB plus overhead. One connection, so
-it can understate fast links. speedtest also measures
-upload and latency.
-";
-
 /// Runs one command. `args[0]` is `curl`, `wget` or `fast`. `emit` receives pieces of text with their own newlines, and a piece
 /// can end mid-line. Everything emitted or returned as an error is safe to print. `cancelled` is polled about 20 times a second.
 pub fn run(args: &[String], cwd: &Path, cancelled: &dyn Fn() -> bool, emit: &mut dyn FnMut(&str)) -> Result<()> {
@@ -84,7 +70,6 @@ pub fn run(args: &[String], cwd: &Path, cancelled: &dyn Fn() -> bool, emit: &mut
     let result = match command.as_str() {
         "curl" => curl(rest, cwd, cancelled, emit),
         "wget" => wget(rest, cwd, cancelled, emit),
-        "fast" => fast(rest, FAST, cancelled, emit),
         _ => Err(anyhow!("Unknown command {command}")),
     };
     // A server or URL can put escape sequences in an error too.
@@ -545,6 +530,8 @@ fn curl(args: &[String], cwd: &Path, cancelled: &dyn Fn() -> bool, emit: &mut dy
         return Ok(());
     }
     let mut request = one_url(&found)?;
+    // Sites such as ifconfig.co select their plain-text response by client family.
+    request.set(USER_AGENT, HeaderValue::from_static(concat!("curl/", env!("CARGO_PKG_VERSION"), " (yon)")));
     let mut options = Options { output: Output::Screen, headers: false, body: true, fail: false, saved: true, format: String::new() };
     let (mut follow, mut hops, mut explicit, mut data, mut kind) = (false, 10, None, None::<String>, "application/x-www-form-urlencoded");
     let mut headers = Vec::new();
@@ -694,50 +681,6 @@ fn wget(args: &[String], cwd: &Path, cancelled: &dyn Fn() -> bool, emit: &mut dy
     Ok(())
 }
 
-/// Downloads `bytes` and returns the speed in Mbps. The clock starts at the response headers, after TLS.
-fn measure(endpoint: &str, bytes: u64, cancelled: &dyn Fn() -> bool) -> Result<f64> {
-    let mut request = Request::new(&format!("{endpoint}?bytes={bytes}"))?;
-    request.total = Duration::from_secs(30);
-    let events = Transfer::start(&request, cancelled)?;
-    let Event::Head(head) = events.next()? else { bail!("Unexpected data") };
-    ensure!(head.status.is_success(), "The test server answered HTTP {}", head.status);
-    let (start, mut total) = (Instant::now(), 0);
-    while let Event::Data(data) = events.next()? {
-        total += data.len() as u64;
-        ensure!(total <= bytes, "The test server sent too much data");
-    }
-    ensure!(total == bytes, "The test server sent {total} of {bytes} bytes");
-    Ok(bytes as f64 * 8e-6 / start.elapsed().as_secs_f64().max(1e-6))
-}
-
-fn fast(args: &[String], endpoint: &str, cancelled: &dyn Fn() -> bool, emit: &mut dyn FnMut(&str)) -> Result<()> {
-    let found = parse(args, &[('h', "help", false), ('\0', "json", false)])?;
-    ensure!(found.iter().all(|o| !o.0.is_empty()), "Usage: fast [--json]");
-    if found.iter().any(|o| o.0 == "help") {
-        emit(FAST_HELP);
-        return Ok(());
-    }
-    let json = !found.is_empty();
-    if !json {
-        emit("Cloudflare download test (not FAST.com) · up to 25.2 MB\n");
-    }
-    let probe = measure(endpoint, FAST_PROBE, cancelled).context("Probe failed")?;
-    // About five seconds at the speed of the probe.
-    let bytes = ((probe * 625_000.) as u64).clamp(FAST_PROBE, FAST_MAX);
-    if !json {
-        emit(&format!("Downloading {:.1} MB\n", bytes as f64 / 1e6));
-    }
-    let mbps = measure(endpoint, bytes, cancelled).context("Download failed")?;
-    if json {
-        let (speed, used) = ((mbps * 100.).round() / 100., bytes + FAST_PROBE);
-        let result = serde_json::json!({ "server": "Cloudflare", "downloadSpeed": speed, "downloadUnit": "Mbps", "downloadedBytes": used });
-        emit(&format!("{result}\n"));
-    } else {
-        emit(&format!("Download {mbps:.2} Mbps\n"));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,6 +759,20 @@ mod tests {
         assert!(out.contains("x-evil") && out.ends_with("\u{fffd}[31mred") && !out.contains(['\u{1b}', '\u{9b}', '\u{202e}']), "{out:?}");
         server.join().unwrap();
         assert!(!f.fails(&["curl", "--\u{1b}[2J"]).contains('\u{1b}'));
+    }
+
+    #[test]
+    fn curl_identifies_itself_unless_overridden() {
+        let f = Folder::new();
+        let (address, server) = serve(vec![ok(b""); 3]);
+        f.run(&["curl", &address]).0.unwrap();
+        f.run(&["curl", "-A", "custom", &address]).0.unwrap();
+        f.run(&["curl", "-H", "User-Agent: explicit", &address]).0.unwrap();
+        let seen = server.join().unwrap();
+        for (request, expected) in seen.iter().zip([concat!("curl/", env!("CARGO_PKG_VERSION"), " (yon)"), "custom", "explicit"]) {
+            let agents = request.lines().filter_map(|line| line.strip_prefix("user-agent: ")).collect::<Vec<_>>();
+            assert_eq!(agents, [expected]);
+        }
     }
 
     #[test]
@@ -907,12 +864,11 @@ mod tests {
             &["curl", "a", "b"],
             &["curl"],
             &["wget", "-i", "list"],
-            &["fast", "now"],
             &["other"],
         ] {
             f.fails(args);
         }
-        for command in ["curl", "wget", "fast"] {
+        for command in ["curl", "wget"] {
             let (result, out) = f.run(&[command, "--help"]);
             assert!(result.is_ok() && out.starts_with(&format!("Usage: {command}")));
         }
@@ -929,16 +885,5 @@ mod tests {
         assert!(stopped.unwrap_err().to_string().contains("Stopped"));
         assert!(!f.fails(&["curl", "-m", "0.2", &url]).is_empty());
         assert!(start.elapsed() < Duration::from_secs(3) && f.files() == 0);
-    }
-
-    #[test]
-    fn fast_measures_a_probe_and_one_download() {
-        // Loopback always reaches the largest size.
-        let (address, server) = serve(vec![ok(&vec![0; FAST_PROBE as usize]), ok(&vec![0; FAST_MAX as usize])]);
-        let mut out = String::new();
-        fast(&["--json".into()], &address, &|| false, &mut |s| out += s).unwrap();
-        let result: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert!(result["server"] == "Cloudflare" && result["downloadSpeed"].as_f64().unwrap() > 0., "{out}");
-        assert!(server.join().unwrap()[1].starts_with("GET /?bytes=25000000 "));
     }
 }

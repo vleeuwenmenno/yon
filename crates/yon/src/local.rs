@@ -34,6 +34,7 @@ struct Editor {
     utf: Vec<u8>,
     job: Job,
     busy: bool,
+    showing: bool,
 }
 impl Editor {
     fn set(&mut self, s: String) {
@@ -93,8 +94,48 @@ impl Editor {
         }
         Ok(false)
     }
+    fn restore(&mut self) {
+        if self.showing {
+            write("\x1b[0m\x1b[?25h\x1b[?1049l");
+            self.showing = false;
+        }
+    }
+    fn dashboard(&mut self, frame: &str) {
+        if !self.showing {
+            write("\x1b[?1049h\x1b[?25l");
+            self.showing = true;
+        }
+        let mut output = String::from("\x1b[H");
+        let (cols, rows) = terminal::size();
+        let mut lines: Vec<_> = frame.lines().collect();
+        if lines.len() > rows as usize {
+            lines.retain(|line| !line.is_empty());
+            let first = lines
+                .iter()
+                .position(|line| line.ends_with("Mbps live") || line.starts_with("Up to ") || line.starts_with("IDLE LATENCY") || line.starts_with("Resolving"))
+                .unwrap_or(0);
+            lines.rotate_left(first);
+        }
+        for (i, line) in lines.into_iter().take(rows as usize).enumerate() {
+            let line: String = line.chars().take(usize::from(cols.saturating_sub(1))).collect();
+            if i > 0 {
+                output.push_str("\r\n");
+            }
+            let color = if i == 0 {
+                147
+            } else if line.contains("Mbps") || line.starts_with('━') {
+                84
+            } else {
+                252
+            };
+            output.push_str(&format!("\x1b[38;5;{color}m{}\x1b[K", clean(&line)));
+        }
+        output.push_str("\x1b[0m\x1b[J");
+        write(&output);
+    }
     fn key(&mut self, mut b: u8) -> Result<bool> {
         if b == 3 {
+            self.restore();
             self.job.cancel();
             self.busy = false;
             self.esc.clear();
@@ -219,6 +260,11 @@ pub fn run() -> Result<()> {
     loop {
         let keys = if editor.busy {
             let (out, done) = editor.job.poll();
+            if done || !out.is_empty() {
+                editor.restore();
+            } else if let Some(frame) = editor.job.dashboard() {
+                editor.dashboard(&frame);
+            }
             print(&out);
             if done {
                 editor.busy = false;

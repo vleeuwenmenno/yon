@@ -14,8 +14,18 @@ Open **Local shell**. Both apps use the same Rust command interpreter and the sa
 - `yon --profiles` lists active profiles. `yon "My laptop"` opens a remote tab using its saved identity. Rename duplicate profiles first. `yon user@host` starts a new connection using the device key. Check new server fingerprints in the app. Use the profile controls for tunnels.
 - `fastfetch` shows device information. Try `dig example.com MX`, `nslookup example.com`, `ip addr`, `whois example.com` and `nc -vz example.com 443`. DNS uses the system resolver unless you specify a server. Android before 10 has limited record support. The iPhone resolver may report missing names and missing records alike.
 - `ping -c 3 example.com` uses ICMP where allowed and labels its TCP fallback. Use `ping -T 443 example.com` to request TCP. `traceroute example.com` requires ICMP and shows numeric addresses. VPNs and routers may hide hops.
-- `curl -I https://example.com` prints headers. `wget -O page https://example.com` saves a new file. Type `curl --help` or `wget --help` for supported options. Downloads are limited to 100 MiB per file and text reads to 1 MiB. `fast` measures a Cloudflare download of up to 25.2 MB, independent of FAST.com.
-- `speedtest` measures five TCP connects to speed.cloudflare.com, then sizes three downloads and three uploads from two small probes. Budget up to 31 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. These short transfers include TCP slow start and can understate sustained speed on fast or distant links. Press Ctrl-C to stop.
+- `curl -I https://example.com` prints headers. `wget -O page https://example.com` saves a new file. Type `curl --help` or `wget --help` for supported options. Downloads are limited to 100 MiB per file and text reads to 1 MiB. The built-in curl identifies itself as a curl client with the yon version. Use `-A` to change it.
+- `fast` or `fast --json` measures five TCP connects to speed.cloudflare.com, then sizes three downloads and three uploads from two small probes. Budget up to 31 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. These short transfers include TCP slow start and can understate sustained speed on fast or distant links. Press Ctrl-C to stop.
+
+### Sustained speed test
+
+Run `speedtest` for a live Cloudflare test. Each direction targets 15 seconds or 250 MB, whichever comes first. The default can use **500 MB plus overhead**. Press Ctrl-C during the three-second countdown or while running. Try `speedtest --mb 10` on mobile data or `speedtest --seconds 30 --mb 1000` for a longer run. The latter can use 2 GB. Both limits apply per direction. Use `--seconds` from 3 to 60 and `--mb` from 1 to 2000.
+
+Three workers share a byte budget and adapt request sizes. The graph samples the combined transfer rate about twice a second. Live upload readings can include buffered writes. Final Mbps adds the three stream rates. Each counts completed HTTPS payloads over its own active time, including connection setup and upload acknowledgements. This keeps a slow last request from adding idle time to the other streams. In-flight requests finish after the timer. A cap marker means the data budget ran out. On fast connections that can happen early.
+
+TCP figures measure new connections to Cloudflare before and during transfers. The display shows median and 95th percentile of successful probes. Jitter is the average absolute change between consecutive idle probes. These measurements depend on the route and test server. Neither command uses FAST.com.
+
+### Files and filters
 
 Try `echo hello | tee greeting | grep hello`, then `cat greeting`. Use up to eight stages. The flat workspace persists between sessions. Only plain filenames are accepted. New files never replace existing ones. Filters implement common options only. For example, `less` prints to scrollback, `awk` supports printing a field, and `tar` creates and lists archives.
 
@@ -114,7 +124,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview13-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview14-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.

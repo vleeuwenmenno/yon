@@ -117,6 +117,7 @@ final class Console: ObservableObject {
     @Published private(set) var busy = false
     @Published var visible = false
     private(set) var output: [(text: String, ink: Ink)] = []
+    private(set) var dashboard: String?
     var line = LineEditor()
     weak var view: ConsoleText?
     weak var store: Store?
@@ -145,6 +146,7 @@ final class Console: ObservableObject {
     }
 
     private func stop() {
+        dashboard = nil
         job += 1
         work?.cancel()
         work = nil
@@ -253,7 +255,12 @@ final class Console: ObservableObject {
                 while !Task.isCancelled {
                     guard let self = self, self.job == id else { return }
                     let reply = try Bridge.call("console", ["action":"poll"])
+                    if let frame = reply.dashboard, reply.ended != true {
+                        self.dashboard = frame
+                        self.view?.refresh(follow: false)
+                    }
                     if let text = reply.status, !text.isEmpty {
+                        self.dashboard = nil
                         let prefix = continued && !self.output.isEmpty ? self.output.removeLast().text : ""
                         continued = !text.hasSuffix("\n")
                         self.print(prefix + String(text.dropLast(continued ? 0 : 1)))
@@ -263,6 +270,7 @@ final class Console: ObservableObject {
                 }
             } catch { problem = error.localizedDescription }
             guard let self = self, self.job == id else { return }
+            self.dashboard = nil
             self.work = nil
             self.busy = false
             if let problem = problem { self.print(problem, .problem) } else { self.view?.refresh(follow: false) }
@@ -341,10 +349,17 @@ final class ConsoleText: UITextView {
         guard let console = console, console.open, size > 0 else { return }
         if follow { following = true }
         let all = NSMutableAttributedString()
-        for part in console.output {
-            let from = all.length
-            all.append(NSAttributedString(string: part.text + "\n", attributes: attributes(part.ink)))
-            if part.ink == .input { color(all, from) }
+        if let frame = console.dashboard {
+            for (index, line) in frame.components(separatedBy: "\n").enumerated() {
+                let emphasis = index == 0 || line.contains("Mbps") || line.hasPrefix("━")
+                all.append(NSAttributedString(string: line + "\n", attributes: attributes(emphasis ? .title : .plain)))
+            }
+        } else {
+            for part in console.output {
+                let from = all.length
+                all.append(NSAttributedString(string: part.text + "\n", attributes: attributes(part.ink)))
+                if part.ink == .input { color(all, from) }
+            }
         }
         if !console.busy {
             let from = all.length

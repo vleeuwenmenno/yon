@@ -6,6 +6,7 @@ pub use job::Job;
 mod mobile_http;
 mod mobile_net;
 mod speed;
+mod sustained;
 mod text;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -89,7 +90,14 @@ pub fn destination(input: &str) -> Result<String> {
     }
 }
 
-pub fn run(input: &str, cwd: &Path, device: &str, cancelled: &dyn Fn() -> bool, emit: &mut dyn FnMut(&str)) -> Result<()> {
+fn run(
+    input: &str,
+    cwd: &Path,
+    device: &str,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    display: &mut dyn FnMut(String),
+    emit: &mut dyn FnMut(&str),
+) -> Result<()> {
     let parts = stages(input)?;
     let mut pipe: Option<String> = None;
     for (i, args) in parts.iter().enumerate() {
@@ -115,17 +123,8 @@ pub fn run(input: &str, cwd: &Path, device: &str, cancelled: &dyn Fn() -> bool, 
         let cmd = args[0].as_str();
         match cmd {
             "help" => write(HELP),
-            "speedtest" if i == 0 && last => {
-                ensure!(args.len() == 1 || args[1..] == ["--help"], "Usage: speedtest");
-                write(speed::TITLE);
-                if args.len() == 1 {
-                    let mut values = Vec::new();
-                    for _ in 0..speed::STEPS {
-                        write(&speed::step(&mut values, cancelled)?);
-                    }
-                    write(&speed::summary(&values));
-                }
-            }
+            "fast" if i == 0 => speed::quick(&args[1..], cancelled, &mut write)?,
+            "speedtest" if i == 0 && last => sustained::run(&args[1..], cancelled, display, &mut write)?,
             "tee" => {
                 ensure!(args.len() == 2, "Usage: COMMAND | tee FILE");
                 let input = pipe.take().context("Supply pipe input")?;
@@ -136,7 +135,7 @@ pub fn run(input: &str, cwd: &Path, device: &str, cancelled: &dyn Fn() -> bool, 
             "fastfetch" => {
                 write(&format!("  >_   yon  {}\n  ───────────────────\n{device}\n  Shell      yon\n  Terminal   yon mobile", env!("CARGO_PKG_VERSION")))
             }
-            "curl" | "wget" | "fast" if i == 0 => {
+            "curl" | "wget" if i == 0 => {
                 let mut output = String::new();
                 let result = mobile_http::run(args, cwd, cancelled, &mut |part| {
                     output.push_str(part);
@@ -178,7 +177,7 @@ mod tests {
     #[test]
     fn filters_and_quotes() {
         let mut output = String::new();
-        run(r#"echo '{"x":"a|b"}' | jq -r .x | sed 's/b/c/' | grep c"#, Path::new("."), "", &|| false, &mut |s| output.push_str(s)).unwrap();
+        run(r#"echo '{"x":"a|b"}' | jq -r .x | sed 's/b/c/' | grep c"#, Path::new("."), "", &|| false, &mut |_| {}, &mut |s| output.push_str(s)).unwrap();
         assert_eq!(output.trim(), "a|c");
         assert_eq!(clean("ok\x1b\x07\r"), "ok");
     }

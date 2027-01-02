@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, TryRecvError},
 };
@@ -13,6 +13,7 @@ pub struct Job {
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
     output: Option<Receiver<String>>,
+    display: Arc<Mutex<Option<String>>>,
     stopping: Option<std::thread::JoinHandle<()>>,
 }
 impl Drop for Job {
@@ -21,6 +22,10 @@ impl Drop for Job {
     }
 }
 impl Job {
+    /// Only the latest dashboard is useful. Ordinary command output never enters this channel.
+    pub fn dashboard(&self) -> Option<String> {
+        self.display.lock().unwrap().take()
+    }
     pub fn cancel(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.output = None;
@@ -35,18 +40,21 @@ impl Job {
             ensure!(self.stopping.as_ref().is_none_or(|t| t.is_finished()), "Previous commands are still stopping. Try again shortly.");
             self.stopping = self.worker.take();
         }
+        self.display = Arc::default();
+        let display = self.display.clone();
         self.worker = Some(std::thread::Builder::new().name("console".into()).spawn(move || {
-            let result = super::run(&line, &dir, &device, &|| cancelled.load(Ordering::Relaxed), &mut |text| {
-                let mut part = text;
-                while part.len() > 8192 {
-                    let end = part.floor_char_boundary(8192);
-                    if send.send(part[..end].to_owned()).is_err() {
-                        return;
+            let result =
+                super::run(&line, &dir, &device, &|| cancelled.load(Ordering::Relaxed), &mut |frame| *display.lock().unwrap() = Some(frame), &mut |text| {
+                    let mut part = text;
+                    while part.len() > 8192 {
+                        let end = part.floor_char_boundary(8192);
+                        if send.send(part[..end].to_owned()).is_err() {
+                            return;
+                        }
+                        part = &part[end..];
                     }
-                    part = &part[end..];
-                }
-                let _ = send.send(if part.ends_with('\n') { part.to_owned() } else { format!("{part}\n") });
-            });
+                    let _ = send.send(if part.ends_with('\n') { part.to_owned() } else { format!("{part}\n") });
+                });
             if let Err(e) = result {
                 let _ = send.send(format!("{}\n", super::clean(&e.to_string())));
             }
