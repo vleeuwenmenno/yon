@@ -29,6 +29,11 @@ xcrun --sdk iphoneos swiftc -parse-as-library -O -target "arm64-apple-ios$minimu
     -framework Security -framework SystemConfiguration -lc++ -lz -o "$app/yon"
 plutil -lint "$app/Info.plist"
 xcrun lipo "$app/yon" -verify_arch arm64
-(cd "$out" && zip -qr yon.ipa Payload)
+(cd "$out" && zip -Xqr yon.ipa Payload)
 unzip -t "$out/yon.ipa"
+# Check that a signer can seal the extracted bundle. Keep the download unsigned.
+unzip -q "$out/yon.ipa" -d "$out/check"
+copy="$out/check/Payload/yon.app"
+codesign --force --sign - --timestamp=none "$copy"
+codesign --verify --strict --verbose "$copy"
 mv "$out/yon.ipa" target/packages/yon-ios-unsigned.ipa
