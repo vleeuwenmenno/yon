@@ -41,20 +41,22 @@ One [package update and install](docs/research.md#fewer-bytes) used **60 KB** wi
 
 ## Install
 
-Linux or Windows on the server, Linux, macOS or Windows on your side. You can [download a release](https://github.com/vleeuwenmenno/yon/releases) or build Linux packages with `packaging/build.sh`, which needs Docker and writes to `target/packages`.
+Run the server on Linux or Windows. Connect from Linux, macOS, Windows, Android or iPhone. You can [download a release](https://github.com/vleeuwenmenno/yon/releases) or build Linux packages with `packaging/build.sh`, which needs Docker and writes to `target/packages`.
+
+**Android and iPhone previews** — Get the [signed ARM64 APK or unsigned IPA](https://github.com/vleeuwenmenno/yon/releases/tag/v0.6.0). See [mobile installation and upgrades](docs/mobile.md) before sideloading.
 
 **Linux** — Download the package for your distribution and processor, plus `provenance.json` from the same release. From 0.5.0 onward, use the [GitHub CLI](https://cli.github.com) to check the package before installing. This example uses Debian or Ubuntu on amd64. Substitute the exact filename and release tag you chose.
 
 ```sh
-gh attestation verify ./yon_0.5.0-1_amd64.deb --bundle provenance.json --repo vleeuwenmenno/yon --deny-self-hosted-runners --cert-identity "https://github.com/vleeuwenmenno/yon/.github/workflows/release.yml@refs/tags/v0.5.0"
+gh attestation verify ./yon_0.6.0-1_amd64.deb --bundle provenance.json --repo vleeuwenmenno/yon --deny-self-hosted-runners --cert-identity "https://github.com/vleeuwenmenno/yon/.github/workflows/release.yml@refs/tags/v0.6.0"
 ```
 
 Only after verification succeeds, install that same file. Choose one command and adjust the filename for your processor.
 
 ```sh
-sudo apt install ./yon_0.5.0-1_amd64.deb         # Debian 12, Ubuntu 24.04 or later
-sudo dnf install ./yon-0.5.0-1.x86_64.rpm        # Fedora, SELinux untested
-sudo pacman -U ./yon-0.5.0-1-x86_64.pkg.tar.zst  # Arch
+sudo apt install ./yon_0.6.0-1_amd64.deb         # Debian 12, Ubuntu 24.04 or later
+sudo dnf install ./yon-0.6.0-1.x86_64.rpm        # Fedora, SELinux untested
+sudo pacman -U ./yon-0.6.0-1-x86_64.pkg.tar.zst  # Arch
 ```
 
 Upgrades preserve sessions. Removing the Linux package ends active system-service sessions. Save your work first and remove yon from another login or the local console.
@@ -74,14 +76,14 @@ winget install --id GitHub.cli --exact
 Download the installer, check it, and run it only if it is ours:
 
 ```powershell
-$version = '0.5.0'
+$version = '0.6.0'
 $release = "https://github.com/vleeuwenmenno/yon/releases/download/v$version"
 irm "$release/install.ps1" -OutFile install.ps1
 irm "$release/provenance.json" -OutFile provenance.json
 gh attestation verify install.ps1 --bundle provenance.json --repo vleeuwenmenno/yon --deny-self-hosted-runners --cert-identity "https://github.com/vleeuwenmenno/yon/.github/workflows/release.yml@refs/tags/v$version"; if ($?) { powershell -ExecutionPolicy Bypass -File install.ps1 }
 ```
 
-It installs the newest version for you alone, after the same check on the programs. Keep `install.ps1`, and run that last command (`powershell …`) again to update. For a certain version, add `-Version 0.5.0`. Versions before 0.5.0 have no signed provenance, so it refuses them.
+It installs the newest version for you alone, after the same check on the programs. Keep `install.ps1`, and run that last command (`powershell …`) again to update. For a certain version, add `-Version 0.6.0`. Versions before 0.5.0 have no signed provenance, so it refuses them.
 
 The check proves that our release workflow on GitHub made the files from that tag. It does not prove that the code is safe. The programs have no Windows signature, so Windows may still warn about them.
 

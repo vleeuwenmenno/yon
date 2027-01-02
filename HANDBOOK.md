@@ -60,7 +60,7 @@ CI runs the workspace tests and tries packages on Debian, Ubuntu, Fedora and Arc
 
 ## Releasing
 
-Change the version in `Cargo.toml` and the Linux and Windows installation examples in `README.md`, commit, and push a tag such as `v0.1.0`. CI builds everything, tries the client on a Mac, and makes a draft release. Look at it, then publish.
+Update Cargo.toml, both workspace and fuzz lockfiles, packaging/arch/PKGBUILD, android/AndroidManifest.xml, android/build.sh, ios/Info.plist, README.md, docs/mobile.md and packaging/release-notes.md. Increment both mobile build numbers together. Commit and push a signed version tag. CI builds everything, tries the client on a Mac, and makes a draft release. Download the candidate and android-unsigned artifacts of that run into one directory. From there run `packaging/sign-android.sh VERSION` by absolute path with the version number without v. It verifies provenance before using the offline release key. Attach the signed APK and its .sha256 file to the draft. Keep the release keystore and passphrase backed up privately. Verify the draft before publishing.
 
 ## Decisions
 

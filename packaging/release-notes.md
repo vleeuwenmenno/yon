@@ -1,4 +1,8 @@
-Windows now has a system service. Sessions survive server restarts, and administrators can [use a separate key for elevated logins](https://github.com/vleeuwenmenno/yon#install). Linux reserves capacity for reconnects and ends service sessions on package removal. Both clients limit queued input on slow links.
+yon now runs on Android and iPhone. The mobile previews include saved profiles, tunnels, a local shell with network diagnostics, and touch controls. Double-tap for quick actions or hold blank space and drag to move the cursor. Secret insertion requires confirmation. A remote program can imitate a password prompt.
+
+- **Android preview** — Install the signed ARM64 APK. It installs alongside earlier test builds. Transfer your profiles and keys before removing them.
+- **iPhone preview** — Sign the unsigned IPA before sideloading. One remote session at a time.
+- [Mobile setup and signing details](https://github.com/vleeuwenmenno/yon/blob/v0.6.0/docs/mobile.md). The signed APK has a separate checksum. GitHub attests the unsigned Android input, IPA and desktop files.
 
 An early version, for trying out. **Nobody outside the project has reviewed its security yet**, so let the server listen only on a private network or VPN.
 
@@ -6,6 +10,4 @@ An early version, for trying out. **Nobody outside the project has reviewed its 
 - **Client, macOS:** `brew install vleeuwenmenno/tap/yon`
 - **Client and server, Windows:** [verify and run the PowerShell installer](https://github.com/vleeuwenmenno/yon#install). GitHub attests to the origin of the files. Windows may still warn because the executables have no Windows signature.
 
-[How to set it up](https://github.com/vleeuwenmenno/yon#install). Both ends need the same version for now. `SHA256SUMS` has the checksums.
-
-Upgrade both ends to protect hidden input in raw terminal mode. Restart older clients for them to appear in `yon stat`. Its JSON now uses numbers for `kind` and `port` and omits hostnames and destinations.
+[How to set it up](https://github.com/vleeuwenmenno/yon#install). Both ends need the same version for now. `SHA256SUMS` covers the desktop files and IPA.

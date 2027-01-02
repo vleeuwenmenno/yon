@@ -79,7 +79,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build and verify the ARM64 preview with a disposable signing key
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
@@ -89,6 +90,10 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
           export YON_ANDROID_KEYSTORE="$RUNNER_TEMP/preview.p12"
           YON_ANDROID_CI=1 android/build.sh
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then YON_ANDROID_RELEASE=1 android/build.sh; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with: { name: android-unsigned, path: "target/packages/*-unsigned.apk", if-no-files-found: error, retention-days: 14 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: android-arm64, path: "target/packages/*-ci.apk", if-no-files-found: error, retention-days: 14 }
 
@@ -99,7 +104,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: rustup toolchain install stable --profile minimal --target aarch64-apple-ios && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check Android profile exchange and upgrade from the first iPhone preview
         run: |
           swiftc -parse-as-library ios/Profiles.swift tests/mobile_profiles.swift -o "$RUNNER_TEMP/profiles"

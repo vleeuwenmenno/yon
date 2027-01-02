@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "yon"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2858,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "yon-console"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "attohttpc",
@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "yon-ios"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "yon-local"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",
@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "yon-screen"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "alacritty_terminal",
  "flate2",
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "yon-session"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crossterm_winapi",
  "getrandom 0.3.4",
@@ -2932,7 +2932,7 @@ dependencies = [
 
 [[package]]
 name = "yon-wire"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "postcard",
@@ -2949,7 +2949,7 @@ dependencies = [
 
 [[package]]
 name = "yond"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2967,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "yond-login"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "getrandom 0.3.4",

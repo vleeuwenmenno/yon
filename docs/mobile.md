@@ -1,8 +1,17 @@
 # Mobile clients
 
+## Release downloads
+
+Get the [mobile previews for 0.6.0](https://github.com/vleeuwenmenno/yon/releases/tag/v0.6.0). Both are clients. Use a private network or VPN.
+
+- Android 8 or later on ARM64. Install the signed APK. The release app (sh.yon.terminal.mobile) installs alongside local and CI previews. Export profiles from the old app and import them in the new one. Authorize the new device key or transfer the old key separately before removing the preview. Future release APKs use the same signing identity.
+- iOS 16 or later. Sign the unsigned IPA with your own identity before sideloading. Keep your team and bundle identifier consistent for updates.
+
+The release APK is signed locally after checking GitHub provenance for the unsigned input. Check the installed signer with `apksigner verify --print-certs FILE.apk`. Its certificate SHA-256 is `d992e2361dfaea2ea491bc2f145022dd43fe051050b5370dc875c8f944f6fdbe`. The signed APK has its own checksum. GitHub provenance covers the unsigned IPA and desktop files directly.
+
 ## CI downloads
 
-Open a CI run in GitHub Actions and download the artifact from its summary. The two mobile builds stay there for 14 days. They are excluded from desktop releases.
+Open a CI run in GitHub Actions and download the artifact from its summary. The two mobile builds stay there for 14 days.
 
 - **android-arm64** contains the Android client. Each run signs with a fresh disposable key. The CI app installs alongside the local preview with separate data. To replace a previous CI build, uninstall that CI app first. This deletes its device key and requires authorizing a new one. Use the local build below to keep the same key across updates.
 - **ios-unsigned** contains the [iPhone preview](#iphone-preview) for iOS 16 or later. Sign it before installation.
@@ -33,7 +42,7 @@ Preview 12 replaces Android’s system shell. Old files remain in the previous p
 
 ## Android preview
 
-The [Android app](../android/) runs the actual Rust client inside a private pseudoterminal. The terminal view and emulator come from [Termux](https://github.com/termux/termux-app/tree/e61a5bec9cb0a4b69476c35d08381a3ab94c6c4d). The APK contains the client, the terminal and their licenses. No separate Termux installation or desktop relay is needed. This is a local preview for 0.5.0 servers.
+The [Android app](../android/) runs the actual Rust client inside a private pseudoterminal. The terminal view and emulator come from [Termux](https://github.com/termux/termux-app/tree/e61a5bec9cb0a4b69476c35d08381a3ab94c6c4d). The APK contains the client, the terminal and their licenses. No separate Termux installation or desktop relay is needed. This is a local preview for 0.6.0 servers.
 
 1. Connect the phone to the server's VPN. Install the ARM64 APK on Android 8 or later.
 2. Open yon and tap **Copy public key**. Later it is in the settings. Append that one line to the intended account's `~/.ssh/authorized_keys` on the server. Keep the existing lines.
@@ -124,7 +133,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview14-arm64-v8a.apk
+adb install -r target/packages/yon-0.6.0-preview15-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
