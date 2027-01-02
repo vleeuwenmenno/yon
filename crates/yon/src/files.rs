@@ -3,7 +3,7 @@
 use crate::system::{config_dir, make_private_dir, private_file, state_dir};
 use anyhow::{Context, Result};
 use std::fs::Metadata;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use yon_wire::proof::HostKey;
 
@@ -61,25 +61,39 @@ fn check_hosts_file(file: &Path) -> Result<()> {
 /// Compares a server's key with the one in the file: lines of a name and a key.
 pub fn check_host(file: &Path, name: &str, key: &HostKey) -> Result<Known> {
     check_hosts_file(file)?;
-    let (key, mut seen) = (key.to_openssh(), false);
-    for line in read(file)?.lines() {
+    Ok(compare(&read(file)?, name, key))
+}
+
+fn compare(text: &str, name: &str, key: &HostKey) -> Known {
+    let key = key.to_openssh();
+    let mut result = Known::No;
+    for line in text.lines() {
         let Some((n, known)) = line.split_once(' ') else { continue };
         if n == name {
-            if known.trim() == key {
-                return Ok(Known::Yes);
+            if known.trim() != key {
+                return Known::Changed;
             }
-            seen = true;
+            result = Known::Yes;
         }
     }
-    Ok(if seen { Known::Changed } else { Known::No })
+    result
 }
 
 pub fn remember_host(file: &Path, name: &str, key: &HostKey) -> Result<()> {
     make_dir(file)?;
     check_hosts_file(file)?;
-    let mut out = private_file().append(true).create(true).open(file).with_context(|| file.display().to_string())?;
-    // A file edited by hand may lack its last line break.
-    let gap = if read(file)?.is_empty() || read(file)?.ends_with('\n') { "" } else { "\n" };
+    let mut out = private_file().read(true).append(true).create(true).open(file).with_context(|| file.display().to_string())?;
+    // Another tab or process may have approved a different key while the card was open.
+    // Read through the locked handle, including on Windows where locks are mandatory.
+    out.lock().context("Cannot lock known hosts")?;
+    let mut text = String::new();
+    out.read_to_string(&mut text)?;
+    match compare(&text, name, key) {
+        Known::Changed => anyhow::bail!("The key of {name} changed while awaiting approval. Connection refused."),
+        Known::Yes => return Ok(()),
+        Known::No => {}
+    }
+    let gap = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
     out.write_all(format!("{gap}{name} {}\n", key.to_openssh()).as_bytes())?;
     Ok(())
 }
@@ -121,6 +135,35 @@ fn make_dir(file: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_approvals_accept_only_one_host_key() {
+        let file = std::env::temp_dir().join(format!("yon-approve-{}/known_hosts", std::process::id()));
+        let barrier = std::sync::Barrier::new(2);
+        let approve = |key| {
+            assert_eq!(check_host(&file, "server", &key).unwrap(), Known::No);
+            barrier.wait();
+            remember_host(&file, "server", &key).is_ok()
+        };
+        let a = HostKey([1; 32]);
+        let b = HostKey([2; 32]);
+        let first = std::thread::scope(|scope| {
+            let other = scope.spawn(|| approve(b));
+            let accepted = approve(a);
+            assert_ne!(accepted, other.join().unwrap());
+            accepted
+        });
+        let (winner, other) = if first { (a, b) } else { (b, a) };
+        remember_host(&file, "server", &winner).unwrap();
+        assert_eq!(read(&file).unwrap().lines().count(), 1);
+        assert!(remember_host(&file, "server", &other).is_err());
+        assert_eq!(check_host(&file, "server", &other).unwrap(), Known::Changed);
+        std::fs::write(&file, format!("server {}\nserver {}\n", a.to_openssh(), b.to_openssh())).unwrap();
+        for key in [a, b] {
+            assert_eq!(check_host(&file, "server", &key).unwrap(), Known::Changed);
+        }
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn hosts_are_remembered_and_changes_noticed() {
