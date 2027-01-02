@@ -59,14 +59,20 @@ struct SettingsView: View {
     @State private var review: [Profile] = []
     @State private var problem: String?
     @State private var removing: String?
+    @State private var protecting: ProtectedKey?
 
     private func keyRow(_ id: String) -> some View {
         let count = store.profiles.filter { $0.identity == id }.count
         let detail = count == 0 ? "Not used by a profile" : count == 1 ? "1 profile" : "\(count) profiles"
         return HStack {
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(store.identities[id] ?? "").font(.caption.monospaced())
                 Text(detail).font(.caption).foregroundColor(Theme.muted)
+                if store.hasKey(id) {
+                    Button { protecting = ProtectedKey(id: id, title: store.identities[id] ?? "") } label: {
+                        Label("Key protection", systemImage: "lock").frame(minHeight: 44)
+                    }
+                }
             }
             if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
             Spacer()
@@ -80,6 +86,11 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add this public key to ~/.ssh/authorized_keys on each server.").font(.footnote).foregroundColor(Theme.muted)
             KeyPanel(store: store)
+            Button { protecting = ProtectedKey(id: "device_key", title: "Device key") } label: {
+                Label("Key protection", systemImage: "lock")
+            }
+            .buttonStyle(WideButton())
+            .disabled(store.key.isEmpty)
         }.card()
         Text("Imported keys").font(.headline)
         VStack(alignment: .leading, spacing: 14) {
@@ -159,6 +170,7 @@ struct SettingsView: View {
                 if let url { read(url, kind, temporary: true) }
             }.ignoresSafeArea()
         }
+        .sheet(item: $protecting) { KeyProtectionView(key: $0, session: session) }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "yon-profiles") {
             if case .failure(let error) = $0 { problem = error.localizedDescription }
         }
@@ -285,7 +297,7 @@ struct ImportRow: View {
 }
 
 struct ImportKeyButton: View {
-    static let warningText = "yon keeps a private copy on this phone. A key without a passphrase remains unencrypted. Use only a trusted file."
+    static let warningText = "yon keeps a private copy on this phone. A key without a passphrase remains unencrypted until you add one under Key protection. Use only a trusted file."
     @ObservedObject var store: Store
     let imported: (String) -> Void
     @State private var warning = false

@@ -16,6 +16,11 @@ enum Bridge {
             attributes.isExcludedFromBackup = true
             try dir.setResourceValues(attributes)
         }
+        return try exchange(op, values)
+    }
+
+    /// For operations that do not use the session, on any thread. The library keeps one reply per thread.
+    static func exchange(_ op: String, _ values: [String: Any]) throws -> Reply {
         var request = values
         request["op"] = op
         let data = try JSONSerialization.data(withJSONObject: request)
@@ -81,6 +86,7 @@ final class Store: ObservableObject {
     }
 
     func removeKey(_ id: String) throws {
+        try SavedPassphrase.forget(id)
         try Bridge.call("remove", ["id": id])
         identities[id] = nil
         defaults.set(identities, forKey: "identities")
@@ -139,6 +145,8 @@ final class Session: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var ended = false
     @Published private(set) var question: String?
+    /// Identifies the current passphrase question, so a late answer cannot reach another one.
+    @Published private(set) var locked: UUID?
     @Published var notice: String?
     @Published var hidden = false
     @Published private(set) var prompt: UInt64?
@@ -175,6 +183,7 @@ final class Session: ObservableObject {
         ready = false
         ended = false
         question = nil
+        locked = nil
         notice = nil
         ctrl = false
         alt = false
@@ -216,7 +225,10 @@ final class Session: ObservableObject {
             if let value = reply.fresh, value != fresh { fresh = value }
             concealed = reply.concealed == true
             if reply.prompt != prompt { prompt = reply.prompt }
-            if reply.question != question { question = reply.question }
+            if reply.question != question {
+                question = reply.question
+                locked = question != nil && hidden ? UUID() : nil
+            }
             if let lines = reply.history {
                 history.append(lines)
                 grid?.setNeedsDisplay()
@@ -240,6 +252,7 @@ final class Session: ObservableObject {
         prompt = nil
         ready = false
         question = nil
+        locked = nil
         _ = try? Bridge.call("close")
     }
 
@@ -251,11 +264,20 @@ final class Session: ObservableObject {
         visible = false
     }
 
-    func unlock(_ value: String) {
-        guard hidden, question != nil else { return }
+    /// Checks the passphrase against the key file first, so only one that opens it is saved.
+    func unlock(_ value: String, prompt: UUID, save: Bool) async throws {
+        guard !value.isEmpty, locked == prompt, let key = target?.keyID else { throw CancellationError() }
+        try await KeyProtection.verify(key, value)
+        // The user may have cancelled or started another connection meanwhile.
+        try Task.checkCancellation()
+        guard locked == prompt else { throw CancellationError() }
         question = nil
+        locked = nil
         do { try Bridge.call("unlock", ["passphrase": value]) }
-        catch { status = error.localizedDescription; finish() }
+        catch { status = error.localizedDescription; finish(); return }
+        guard save else { return }
+        do { try await SavedPassphrase.save(key, value) }
+        catch { if running, target?.keyID == key { notice = "Passphrase not saved: " + error.localizedDescription } }
     }
 
     func trust(_ accept: Bool) {
@@ -1410,7 +1432,6 @@ struct TerminalView: View {
     @ObservedObject var session: Session
     let desk: Desk
     @AppStorage("fontSize") private var fontSize = 13.0
-    @State private var passphrase = ""
     @State private var paste: String?
 
     private var pasting: Binding<Bool> {
@@ -1534,11 +1555,8 @@ struct TerminalView: View {
             Theme.background.opacity(session.question == nil ? 0.8 : 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if session.hidden && session.question != nil {
-                        Text("Unlock private key").font(.headline)
-                        SecureField("Passphrase", text: $passphrase).textFieldStyle(.roundedBorder)
-                        Button("Unlock") { session.unlock(passphrase); passphrase = "" }.buttonStyle(WideButton(primary: true))
-                        Button("Cancel") { passphrase = ""; session.close() }.buttonStyle(WideButton())
+                    if let prompt = session.locked, let key = session.target?.keyID {
+                        UnlockCard(session: session, prompt: prompt, key: key).id(prompt)
                     } else if let question = session.question {
                         Label("Check this server", systemImage: "lock.shield")
                             .font(.title3.bold()).foregroundColor(Theme.light)

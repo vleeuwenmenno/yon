@@ -13,6 +13,7 @@
     <key>MinimumOSVersion</key><string>16.0</string>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>Connect to yon servers on your local network.</string>
+    <key>NSFaceIDUsageDescription</key><string>Unlock private keys with a passphrase you chose to save on this iPhone.</string>
     <key>UIFileSharingEnabled</key><true/>
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>UILaunchScreen</key><dict/>
