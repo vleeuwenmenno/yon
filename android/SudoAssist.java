@@ -42,7 +42,7 @@ final class SudoAssist {
     private long seen, heard = started, connections, packets = -1;
     private int moved;
     private volatile boolean done;
-    private AlertDialog dialog;
+    private AlertDialog checking, dialog;
     private EditText field;
 
     static boolean on(SharedPreferences prefs) {
@@ -62,6 +62,15 @@ final class SudoAssist {
         this.before = before;
         pid = session.getPid();
         prompt = screen();
+        checking = new AlertDialog.Builder(app)
+            .setTitle("Sudo password")
+            .setMessage("Checking the connection and hidden input…")
+            .setNegativeButton("Cancel", (d, which) -> cancel())
+            .setOnCancelListener(d -> cancel())
+            .create();
+        checking.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+        checking.setCanceledOnTouchOutside(false);
+        checking.show();
         File socket = new File(runtime, "yon/" + pid);
         new Thread(() -> watch(socket.getPath()), "SudoAssist").start();
     }
@@ -105,8 +114,8 @@ final class SudoAssist {
             JSONObject o = new JSONObject(json);
             boolean live = o.getInt("kind") == 0 && o.getInt("pid") == pid && o.getBoolean("connected")
                 && o.getLong("connections") > 0 && o.getDouble("first_screen_ms") > 0
-                && o.getBoolean("echo_suppressed") && o.getLong("waiting_ms") < SILENT_MS;
-            return live ? new long[] {o.getLong("connections"), o.getLong("packets_received")} : null;
+                && o.getLong("waiting_ms") < SILENT_MS;
+            return live ? new long[] {o.getLong("connections"), o.getLong("packets_received"), o.getBoolean("echo_suppressed") ? 1 : 0} : null;
         } catch (JSONException e) {
             return null;
         }
@@ -118,7 +127,10 @@ final class SudoAssist {
             stop("Wait for a connected session with hidden input. Nothing was sent.");
             return;
         }
-        if (packets < 0) {
+        // The socket delivers a cached report first. Bind to its connection,
+        // but require a new report and server traffic before offering a field.
+        boolean first = packets < 0;
+        if (first) {
             connections = report[0];
             packets = report[1];
         }
@@ -131,6 +143,12 @@ final class SudoAssist {
             stop("Timed out. Nothing was sent.");
             return;
         }
+        if (first)
+            return;
+        if (report[2] == 0) {
+            stop("The server hasn't confirmed hidden input. Wait for the password prompt and try again. Nothing was sent.");
+            return;
+        }
         seen = now;
         boolean answered = report[1] > packets;
         if (answered) {
@@ -140,17 +158,13 @@ final class SudoAssist {
             stop("The server does not answer. Nothing was sent.");
             return;
         }
-        if (dialog == null) {
-            if (!prompt.equals(screen()))
-                stop(CHANGED);
-            else if (answered)
-                show();
-            return;
-        }
-        // Showing the keyboard redraws the terminal, so give it a moment. Sending never waits for that.
+        // A keyboard resize may briefly move the prompt during either dialog.
+        // Never show a field or insert while the prompt differs.
         moved = prompt.equals(screen()) ? 0 : moved + 1;
         if (moved > 2)
             stop(CHANGED);
+        else if (dialog == null && moved == 0 && answered)
+            show();
     }
     private boolean current() {
         return !app.isDestroyed() && front.getAsBoolean() && session.isRunning();
@@ -166,6 +180,7 @@ final class SudoAssist {
     }
 
     private void show() {
+        checking.dismiss();
         LinearLayout body = column(app);
         body.setPadding(dp(body, 24), dp(body, 12), dp(body, 24), 0);
         fact(body, "Account", entry.user);
@@ -212,6 +227,7 @@ final class SudoAssist {
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnDismissListener(d -> stop(null));
         dialog.show();
+        field.requestFocus();
         if (autofill != null && autofill.isEnabled())
             offer(autofill);
         Button insert = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -299,9 +315,11 @@ final class SudoAssist {
         }
         if (app.isDestroyed())
             return;
+        checking.dismiss();
         if (dialog != null)
             dialog.dismiss();
-        if (why != null)
-            app.message(why);
+        if (why != null && !app.isFinishing() && front.getAsBoolean())
+            new AlertDialog.Builder(app).setTitle("Sudo password unavailable")
+                .setMessage(why).setPositiveButton("OK", null).show();
     }
 }

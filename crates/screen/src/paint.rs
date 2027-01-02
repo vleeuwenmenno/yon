@@ -29,6 +29,8 @@ pub struct Painter {
     next_line: u64,
     lines: VecDeque<(u64, Row)>,
     received: u64,
+    /// Rows the terminal itself pushed into history when it shrank.
+    pushed: VecDeque<(u64, Row)>,
 }
 
 impl Painter {
@@ -47,16 +49,58 @@ impl Painter {
             next_line: 0,
             lines: VecDeque::new(),
             received: 0,
+            pushed: VecDeque::new(),
         }
     }
 
-    /// The user's terminal changed size, and may have moved everything.
+    /// On a height change, the local terminal may move rows across the
+    /// scrollback boundary on its own. Only the normal screen has history.
+    pub fn measure_resize(&self, cols: u16, rows: u16) -> bool {
+        self.started && self.normal.is_none() && self.cursor.is_some() && usize::from(cols) == self.cols && usize::from(rows) != self.rows.len()
+    }
+
+    /// Resize without a cursor report.
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.resize_at(cols, rows, None);
+    }
+
+    /// The cursor report measures the actual shift, including terminals with
+    /// less history than the number of new rows.
+    pub fn resize_at(&mut self, cols: u16, rows: u16, position: Option<(u16, u16)>) {
         let (cols, rows) = clamp_size(cols, rows);
+        let height = usize::from(rows);
+        let mut pulled = 0;
+        let mut cursor = None;
+        if self.measure_resize(cols, rows)
+            && let Some((y, x)) = self.cursor
+            && let Some((row, col)) = position
+            && usize::from(col) == x
+            && row < rows
+        {
+            let row = usize::from(row);
+            pulled = row.saturating_sub(y).min(height.saturating_sub(self.rows.len()));
+            let pushed = y.saturating_sub(row).min(self.rows.len().saturating_sub(height));
+            if pushed > 0 {
+                self.pushed.clear();
+                for (n, line) in self.rows.iter().take(pushed).enumerate() {
+                    let Some(line) = line else { break };
+                    self.pushed.push_back((self.next_line + n as u64, line.clone()));
+                }
+            }
+            cursor = Some((row - pulled, x));
+        }
         self.cols = cols.into();
-        self.rows = vec![None; rows.into()];
-        self.normal = self.normal.as_ref().map(|_| vec![None; rows.into()]);
-        self.cursor = None;
+        self.rows = vec![None; height];
+        self.normal = self.normal.as_ref().map(|_| vec![None; height]);
+        self.cursor = cursor;
+        if let Some((y, x)) = cursor
+            && pulled > 0
+        {
+            self.scroll(pulled);
+            self.rows.fill(None);
+            // Keep the prompt in place even before the next server frame.
+            let _ = write!(self.out, "\x1b[{};{}H", y + 1, x + 1);
+        }
     }
 
     /// Scrollback from the server.
@@ -90,6 +134,9 @@ impl Painter {
         self.switch(screen.meta.alt);
         if !screen.meta.alt {
             self.scroll_to(screen.meta.scrolled, screen.meta.kept);
+        }
+        if self.next_line >= screen.meta.scrolled {
+            self.pushed.clear();
         }
         self.started = self.started || *screen != Screen::blank(screen.meta.cols, screen.meta.rows);
         let users = if screen.meta.alt { 0 } else { screen.meta.kept.saturating_sub(self.next_line.min(screen.meta.scrolled)) as usize };
@@ -168,6 +215,12 @@ impl Painter {
                 while self.lines.pop_front_if(|(n, _)| *n < next_line).is_some() {}
                 let Some((number, row)) = self.lines.pop_front_if(|(n, _)| *n < scrolled) else { break };
                 self.next_line = number + 1;
+                if let Some((n, shown)) = self.pushed.pop_front() {
+                    if n == number && shown == fitted(&row, self.cols) {
+                        continue;
+                    }
+                    self.pushed.clear();
+                }
                 batch.push(Some(row));
             }
             if batch.is_empty() {

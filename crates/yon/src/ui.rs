@@ -55,6 +55,8 @@ struct Ui {
     question: Option<Question>,
     /// Questions are on the screen, so nothing may be drawn over them until the session starts.
     asked: bool,
+    /// Do not issue another query or forward a late response as keystrokes.
+    awaiting_cursor: bool,
     /// The connection in use, and its number.
     link: Option<(u64, Link)>,
     /// What we are waiting for, and since when, until the first login.
@@ -137,7 +139,7 @@ pub async fn run(target: Target, options: Options, forward: Forward) -> Result<i
                 end
             }
             () = outbound::room(full) => None,
-            _ = resized.recv() => { ui.resize(); None }
+            _ = resized.recv() => ui.resize(&mut keyboard).await,
             _ = terminated.recv() => Some(End::Leave(143)),
             _ = hung_up.recv() => Some(End::Leave(129)),
             _ = tick.tick() => {
@@ -201,6 +203,7 @@ impl Ui {
             escape: Escape::new(),
             question: None,
             asked: false,
+            awaiting_cursor: false,
             link: None,
             status: Some(("connecting".into(), started)),
             down: None,
@@ -217,7 +220,10 @@ impl Ui {
     }
 
     /// Handles keys. Returns something if the user wants to leave.
-    fn typed(&mut self, keys: Vec<u8>) -> Option<End> {
+    fn typed(&mut self, mut keys: Vec<u8>) -> Option<End> {
+        if self.awaiting_cursor && terminal::take_report(&mut keys).is_some() {
+            self.awaiting_cursor = false;
+        }
         if keys.is_empty() {
             return None;
         }
@@ -352,13 +358,33 @@ impl Ui {
         None
     }
 
-    fn resize(&mut self) {
-        let (cols, rows) = terminal::size();
-        self.painter.resize(cols, rows);
+    async fn resize(&mut self, keyboard: &mut mpsc::Receiver<Vec<u8>>) -> Option<End> {
+        let mut size = terminal::size();
+        let mut early = Vec::new();
+        let mut position = None;
+        if !self.asked && !self.awaiting_cursor && self.painter.measure_resize(size.0, size.1) {
+            for _ in 0..3 {
+                let report = terminal::position(keyboard, &mut early, Duration::from_millis(250)).await;
+                if report.is_none() {
+                    self.awaiting_cursor = true;
+                    size = terminal::size();
+                    break;
+                }
+                let latest = terminal::size();
+                if latest == size {
+                    position = report;
+                    break;
+                }
+                size = latest;
+            }
+        }
+        let (cols, rows) = size;
+        self.painter.resize_at(cols, rows, position);
         self.outbox.size = Some((cols, rows));
         if self.link.is_none() && self.first_screen.is_none() {
             self.screen = starting_screen(self.screen.meta.cy);
         }
+        self.typed(early)
     }
 
     /// How long the server has owed us an answer.

@@ -33,7 +33,10 @@ def play(command, steps):
         tmux("send-keys", line, "Enter")
         time.sleep(1)
     for step in steps:
-        if isinstance(step, (int, float)):
+        if isinstance(step, tuple):
+            tmux("resize-window", "-y", str(step[0]))
+            time.sleep(0.6)
+        elif isinstance(step, (int, float)):
             time.sleep(step)
         else:
             tmux("send-keys", "-l", step)
@@ -48,6 +51,7 @@ def play(command, steps):
 
 CASES = {
     "simple": ["echo hello"],
+    "height changes": ["seq 1 200", (12,), (24,), (48,), (24,), (48,), (24,)],
     "long output": ["seq 1 500", 1, "echo done"],
     "colours and wide": [r"printf '\e[31mred\e[0m \e[1;44mblue\e[0m \e[38;2;1;200;3mrgb\e[0m 日本語 é ok\n'", "ls --color=always /usr | head -5"],
     "full-screen program": ["seq 1 30", "vim -u NONE -N -n", "ihello", "\x1b:q!", "echo after"],

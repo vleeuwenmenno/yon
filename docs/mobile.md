@@ -87,7 +87,7 @@ On a new server, compare the fingerprint with the one from the server before tap
 This is off by default. Turn on **Fill from password manager** in the settings. The keypad of each remote shell then has a **Sudo** button. Tunnel tabs do not have it.
 
 1. Run sudo and wait for its prompt.
-2. Double-tap the terminal and choose **Sudo**, or use the keypad. Check the account and server.
+2. Double-tap the terminal and choose **Sudo**, or use the keypad. Android shows a connection check immediately. Wait for the password field and check the account and server. If the check fails, the dialog explains why.
 3. Choose the entry when prompted, or tap **Use password manager**. Android's autofill service fills the field. You can also type in it.
 4. Tap **Insert**. Then press Enter yourself.
 
@@ -109,12 +109,12 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview10-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview11-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
 
-For an x86-64 emulator add the `x86_64-linux-android` target and run `android/build.sh x86_64`. Test with a disposable user-mode server listening on loopback. Use `10.0.2.2` from the emulator. Verify first contact, rejection of a different host key, an unchanged shell PID across server restart, reconnection after an app update and cleanup on disconnect.
+For an x86-64 emulator add the `x86_64-linux-android` target and run `android/build.sh x86_64`. Test with a disposable user-mode server listening on loopback. Use `10.0.2.2` from the emulator. Run `seq 1 200` with the keyboard open. Close and reopen it twice, scroll back and check for missing or repeated numbers. Repeat starting with the keyboard closed. Verify first contact, rejection of a different host key, an unchanged shell PID across server restart, reconnection after an app update and cleanup on disconnect.
 
 ## iPhone preview
 

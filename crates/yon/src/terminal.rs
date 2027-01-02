@@ -56,23 +56,7 @@ fn pass_keys(mut read: impl FnMut() -> Option<Vec<u8>>, send: &mpsc::Sender<Vec<
 /// The row the cursor is on, moving to an empty row if needed. What was typed in the meantime is
 /// added to `typed`.
 pub async fn cursor_row(keyboard: &mut mpsc::Receiver<Vec<u8>>, typed: &mut Vec<u8>) -> u16 {
-    write("\x1b[6n");
-    let mut bytes = Vec::new();
-    let answer = tokio::time::timeout(CURSOR_PATIENCE, async {
-        while let Some(more) = keyboard.recv().await {
-            bytes.extend(more);
-            if let Some(report) = take_report(&mut bytes) {
-                return Some(report);
-            }
-            // The answer comes at once, unless something writes without end: do not keep all that.
-            if bytes.len() > MAX_WAITING_INPUT / 4 {
-                break;
-            }
-        }
-        None
-    });
-    let answer = answer.await.ok().flatten();
-    typed.append(&mut bytes);
+    let answer = position(keyboard, typed, CURSOR_PATIENCE).await;
     let last = size().1 - 1;
     match answer {
         Some((row, 0)) => row.min(last),
@@ -88,8 +72,30 @@ pub async fn cursor_row(keyboard: &mut mpsc::Receiver<Vec<u8>>, typed: &mut Vec<
     }
 }
 
+/// Ask without moving the cursor. Preserve any interleaved keystrokes.
+pub async fn position(keyboard: &mut mpsc::Receiver<Vec<u8>>, typed: &mut Vec<u8>, patience: Duration) -> Option<(u16, u16)> {
+    write("\x1b[6n");
+    let mut bytes = Vec::new();
+    let answer = tokio::time::timeout(patience, async {
+        while let Some(more) = keyboard.recv().await {
+            bytes.extend(more);
+            if let Some(report) = take_report(&mut bytes) {
+                return Some(report);
+            }
+            // The answer comes at once, unless something writes without end: do not keep all that.
+            if bytes.len() > MAX_WAITING_INPUT / 4 {
+                break;
+            }
+        }
+        None
+    });
+    let answer = answer.await.ok().flatten();
+    typed.append(&mut bytes);
+    answer
+}
+
 /// Finds and removes the answer `ESC [ row ; column R`, counted from 1. Returns it counted from 0.
-fn take_report(bytes: &mut Vec<u8>) -> Option<(u16, u16)> {
+pub fn take_report(bytes: &mut Vec<u8>) -> Option<(u16, u16)> {
     for start in 0..bytes.len() {
         let Some(rest) = bytes[start..].strip_prefix(b"\x1b[") else { continue };
         let Some(end) = rest.iter().position(|b| !b.is_ascii_digit() && *b != b';').filter(|i| rest[*i] == b'R') else { continue };
