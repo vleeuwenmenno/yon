@@ -1,7 +1,7 @@
 //! Saved Android destinations are data, never shell commands.
 use crate::target::Options;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-use anyhow::{Context, bail};
+use anyhow::Context;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::path::Path;
@@ -48,7 +48,7 @@ pub fn profiles(name: Option<&str>, options: &mut Options, explicit: bool) -> Re
             return Ok(true);
         }
         if explicit {
-            bail!("No active profile named {name}")
+            anyhow::bail!("No active profile named {name}")
         }
         options.key.get_or_insert_with(|| home.join("device_key"));
     } else {
@@ -59,30 +59,40 @@ pub fn profiles(name: Option<&str>, options: &mut Options, explicit: bool) -> Re
     Ok(false)
 }
 
-/// Asks the app about a server that is not known yet. The app shows the question outside the
-/// terminal. Only an answer to this very question, from the process that started us, is a yes.
+/// A private, one-use exchange with the parent app. Never send replies through the PTY.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+async fn ask_app(app: &Path, parent: Option<rustix::process::Pid>, mut request: serde_json::Value) -> Result<zeroize::Zeroizing<String>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut socket = tokio::net::UnixStream::connect(app).await?;
+    let (peer, parent) = (socket.peer_cred()?, parent.map(|p| p.as_raw_nonzero().get()));
+    ensure!(peer.uid() == rustix::process::geteuid().as_raw() && parent.is_some() && peer.pid() == parent, "another program answers");
+    let mut number = [0; 16];
+    aws_lc_rs::rand::fill(&mut number).ok().context("the system has no random numbers")?;
+    let question = format!("{:032x}", u128::from_ne_bytes(number));
+    request["question"] = serde_json::Value::String(question.clone());
+    socket.write_all(format!("{request}\n").as_bytes()).await?;
+    let mut answer = zeroize::Zeroizing::new(String::new());
+    socket.take(65537).read_to_string(&mut answer).await?;
+    ensure!(answer.len() <= 65536 && answer.starts_with(&question) && answer.as_bytes().get(32) == Some(&b' '), "no answer");
+    answer.drain(..33);
+    Ok(answer)
+}
+
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 pub async fn check_host(app: &Path, parent: Option<rustix::process::Pid>, server: &str, fingerprint: &str) -> Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let ask = async {
-        let mut socket = tokio::net::UnixStream::connect(app).await?;
-        let (peer, parent) = (socket.peer_cred()?, parent.map(|p| p.as_raw_nonzero().get()));
-        ensure!(peer.uid() == rustix::process::geteuid().as_raw() && parent.is_some() && peer.pid() == parent, "another program answers");
-        let mut number = [0; 16];
-        aws_lc_rs::rand::fill(&mut number).ok().context("the system has no random numbers")?;
-        let question = format!("{:032x}", u128::from_ne_bytes(number));
-        let text = serde_json::json!({ "question": question, "server": server, "fingerprint": fingerprint });
-        socket.write_all(format!("{text}\n").as_bytes()).await?;
-        let mut answer = String::new();
-        socket.take(64).read_to_string(&mut answer).await?;
-        match answer.strip_prefix(&question) {
-            Some(" trust") => Ok(true),
-            Some(" refuse") => Ok(false),
-            _ => bail!("no answer"),
-        }
-    };
-    ensure!(ask.await.context("not connected: yon could not ask you about the server's key")?, "not connected: the server's key was not accepted");
+    let answer = ask_app(app, parent, serde_json::json!({"server":server,"fingerprint":fingerprint}))
+        .await
+        .context("not connected: yon could not ask you about the server's key")?;
+    ensure!(answer.as_str() == "trust", "not connected: the server's key was not accepted");
     Ok(())
+}
+
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub async fn unlock_key(app: &Path, parent: Option<rustix::process::Pid>, file: &Path, fingerprint: &str) -> Result<zeroize::Zeroizing<String>> {
+    let id = file.file_name().and_then(|v| v.to_str()).context("Missing key name")?;
+    let answer = ask_app(app, parent, serde_json::json!({"id":id,"fingerprint":fingerprint})).await.context("Key unlock cancelled")?;
+    ensure!(!answer.is_empty() && !answer.chars().any(char::is_control), "Invalid passphrase");
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -110,6 +120,28 @@ mod tests {
         p[0].key = "../other".into();
         assert!(find(&p, &mut Options::default()).is_err());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unlock_is_bound_to_question_and_never_a_host_answer() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let path = std::env::temp_dir().join(format!("yon-unlock-{}", std::process::id()));
+        let app = tokio::net::UnixListener::bind(&path).unwrap();
+        for answer in ["QUESTION test password", "stale test password", "", "QUESTION bad\n"] {
+            let reply = async {
+                let mut stream = BufReader::new(app.accept().await.unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["id"], "device_key");
+                assert!(request.get("server").is_none());
+                stream.write_all(answer.replace("QUESTION", request["question"].as_str().unwrap()).as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(unlock_key(&path, Some(rustix::process::getpid()), Path::new("/private/device_key"), "SHA256:test"), reply);
+            assert_eq!(result.is_ok(), answer == "QUESTION test password");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(target_os = "linux")]

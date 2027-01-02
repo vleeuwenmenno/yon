@@ -15,6 +15,8 @@ mod network;
 mod outbound;
 #[cfg(any(test, target_os = "android"))]
 mod phone;
+#[cfg(any(test, target_os = "android"))]
+mod protection;
 mod stats;
 mod style;
 mod system;
@@ -124,6 +126,12 @@ fn run() -> Result<i32> {
     #[cfg(target_os = "android")]
     if std::env::args().nth(1).as_deref() == Some("--device-key") {
         device_key()?;
+        return Ok(0);
+    }
+    #[cfg(target_os = "android")]
+    if std::env::args().nth(1).as_deref() == Some("--key-protection") {
+        let id = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("Missing key"))?;
+        println!("{}", export::command(&system::home(), &id, std::io::stdin().lock())?);
         return Ok(0);
     }
     // The passphrase comes through a pipe, because other processes can see arguments.

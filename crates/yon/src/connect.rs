@@ -402,7 +402,14 @@ impl Connector {
                 if let Some(file) = key.locked().map(|f| f.display().to_string()) {
                     let mut question = format!("Passphrase of {file}: ");
                     for _ in 0..3 {
-                        let passphrase = self.ask(question, true).await?;
+                        #[cfg(target_os = "android")]
+                        let passphrase = if let Some(app) = std::env::var_os("YON_KEY_UNLOCK") {
+                            crate::phone::unlock_key(app.as_ref(), rustix::process::getppid(), std::path::Path::new(&file), &key.fingerprint()).await?
+                        } else {
+                            zeroize::Zeroizing::new(self.ask(question, true).await?)
+                        };
+                        #[cfg(not(target_os = "android"))]
+                        let passphrase = zeroize::Zeroizing::new(self.ask(question, true).await?);
                         if passphrase.is_empty() || tokio::task::block_in_place(|| key.unlock(&passphrase)) {
                             break;
                         }

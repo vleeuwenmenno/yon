@@ -16,6 +16,7 @@ yon-wire = { path = "../crates/wire" }
 [target.'cfg(unix)'.dependencies]
 yon-console = { path = "../crates/console" }
 anyhow = "1"
+zeroize = "1"
 aws-lc-rs = "1"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 serde = { version = "1", features = ["derive"] }

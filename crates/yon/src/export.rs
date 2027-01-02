@@ -1,41 +1,54 @@
 //! The Android app's own key, for use on another device. It leaves the app only with a passphrase.
 
 use anyhow::{Context, Result, ensure};
-use ssh_key::{Algorithm, Cipher, Kdf, LineEnding, PrivateKey};
+use ssh_key::LineEnding;
 use std::io::{Read, Write};
 use std::path::Path;
 
-/// What the app asks for too. Whoever gets the file can guess without limit.
-const SHORTEST: usize = 12;
-const LONGEST: u64 = 1024;
-/// As ssh-keygen does now. Each step makes guessing slower, and unlocking too.
-const ROUNDS: u32 = 24;
-
-/// Reads the passphrase from `input`, all of it, and writes the encrypted OpenSSH file to `output`.
-/// Nothing else is stored, and no error repeats the passphrase.
+/// The optional current passphrase precedes the new export passphrase, separated by NUL.
 pub fn device_key(path: &Path, input: impl Read, mut output: impl Write) -> Result<()> {
-    let mut passphrase = String::new();
-    let length = input.take(LONGEST + 1).read_to_string(&mut passphrase).ok().context("cannot read the passphrase")?;
-    ensure!(length as u64 <= LONGEST, "the passphrase is too long");
-    ensure!(passphrase.chars().count() >= SHORTEST, "the passphrase needs at least {SHORTEST} characters");
-    // It has to fit on one line wherever it is asked for.
-    ensure!(!passphrase.chars().any(char::is_control), "the passphrase has a character that cannot be typed");
-
-    let key = PrivateKey::read_openssh_file(path).context("cannot open the device key")?;
-    ensure!(key.algorithm() == Algorithm::Ed25519, "expected Ed25519");
-    let (mut salt, mut check) = (vec![0; 16], [0; 4]);
-    for random in [&mut salt[..], &mut check[..]] {
-        aws_lc_rs::rand::fill(random).ok().context("the system has no random numbers")?;
-    }
-    let locked = key.encrypt_with(Cipher::Aes256Ctr, Kdf::Bcrypt { salt, rounds: ROUNDS }, u32::from_ne_bytes(check), &passphrase)?;
+    let mut data = zeroize::Zeroizing::new(String::new());
+    let length = input.take(65537).read_to_string(&mut data).ok().context("Cannot read passphrase")?;
+    ensure!(length <= 65536, "Passphrase too long");
+    let (current, new) = data.split_once('\0').unwrap_or(("", &data));
+    let key = crate::protection::open(path, current)?;
+    let locked = crate::protection::lock(&key, new)?;
     output.write_all(locked.to_openssh(LineEnding::LF)?.as_bytes())?;
     Ok(output.flush()?)
+}
+
+pub fn command(home: &Path, id: &str, input: impl std::io::Read) -> Result<serde_json::Value> {
+    use crate::protection::{change, encrypted, verify};
+    use serde_json::json;
+    use std::io::Read;
+    use zeroize::Zeroizing;
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "op", rename_all = "lowercase")]
+    enum Action {
+        Protection,
+        VerifyKey { current: String },
+        Protect { current: String, new: String },
+    }
+    ensure!(
+        id == "device_key" || id.strip_prefix("identity-").is_some_and(|s| s.len() == 36 && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')),
+        "Invalid key"
+    );
+    let path = home.join(id);
+    let mut data = Zeroizing::new(Vec::new());
+    input.take(65537).read_to_end(&mut data)?;
+    ensure!(data.len() <= 65536, "Request too large");
+    match serde_json::from_slice(&data).ok().context("Invalid key request")? {
+        Action::Protection => return Ok(json!({"encrypted":encrypted(&path)?})),
+        Action::VerifyKey { current } => verify(&path, &Zeroizing::new(current))?,
+        Action::Protect { current, new } => change(&path, &Zeroizing::new(current), &Zeroizing::new(new))?,
+    }
+    Ok(json!({}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ssh_key::private::Ed25519Keypair;
+    use ssh_key::{Algorithm, PrivateKey, private::Ed25519Keypair};
 
     /// A device key as the app makes it, in a directory that goes away.
     struct Device(std::path::PathBuf, PrivateKey);
@@ -59,6 +72,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn mobile_key_lifecycle_preserves_identity() {
+        use serde_json::json;
+        let device = Device::new("lifecycle");
+        let path = device.0.join("device_key");
+        let call = |request: serde_json::Value| command(&device.0, "device_key", request.to_string().as_bytes());
+        let status = || call(json!({"op":"protection"})).unwrap()["encrypted"].as_bool().unwrap();
+        let change = |current: &str, new: &str| call(json!({"op":"protect","current":current,"new":new}));
+        let first = "first trial é phrase";
+        let second = "a different password";
+        assert!(!status());
+        assert!(change("", "short").is_err());
+        assert!(command(&device.0, "../device_key", br#"{"op":"protection"}"#.as_slice()).is_err());
+        change("", first).unwrap();
+        assert!(status());
+        let before = std::fs::read(&path).unwrap();
+        assert!(change("incorrect", "").is_err());
+        assert!(change("", second).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        call(json!({"op":"verifykey","current":first})).unwrap();
+        change(first, second).unwrap();
+        assert!(call(json!({"op":"verifykey","current":first})).is_err());
+        assert!(device.export(first.as_bytes()).is_err());
+        let export = device.export(format!("{second}\0{first}").as_bytes()).unwrap();
+        let copy = PrivateKey::from_openssh(export).unwrap().decrypt(first).unwrap();
+        assert_eq!(copy.key_data(), device.1.key_data());
+        change(second, "").unwrap();
+        assert!(!status());
+        assert_eq!(PrivateKey::read_openssh_file(&path).unwrap().key_data(), device.1.key_data());
+        assert_eq!(std::fs::read_dir(&device.0).unwrap().count(), 1);
     }
 
     #[test]

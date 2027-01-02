@@ -2854,6 +2854,7 @@ dependencies = [
  "yon-console",
  "yon-screen",
  "yon-wire",
+ "zeroize",
 ]
 
 [[package]]
@@ -2887,6 +2888,7 @@ dependencies = [
  "yon-console",
  "yon-screen",
  "yon-wire",
+ "zeroize",
 ]
 
 [[package]]

@@ -23,6 +23,8 @@ mod network;
 #[allow(dead_code)]
 #[path = "../crates/yon/src/outbound.rs"]
 mod outbound;
+#[path = "../crates/yon/src/protection.rs"]
+mod protection;
 #[allow(dead_code)]
 #[path = "../crates/yon/src/style.rs"]
 mod style;
@@ -70,6 +72,9 @@ fn key() -> Result<String> {
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Request {
     Key,
+    Protection { id: String },
+    VerifyKey { id: String, current: String },
+    Protect { id: String, current: String, new: String },
     Import { id: String, text: String },
     Remove { id: String },
     Unlock { passphrase: String },
@@ -141,6 +146,10 @@ struct Tunnel {
     server: u16,
 }
 
+fn key_path(id: &str) -> Result<std::path::PathBuf> {
+    if id == "device_key" { Ok(system::config_dir().join("device_key")) } else { imported(id) }
+}
+
 fn imported(id: &str) -> Result<std::path::PathBuf> {
     ensure!(id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'), "Invalid key identifier");
     Ok(system::config_dir().join(format!("identity-{id}")))
@@ -175,6 +184,9 @@ fn console(action: &str, line: String, names: Vec<String>, device: String) -> Re
 
 fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
     match request {
+        Request::Protection { id } => return Ok(json!({"encrypted":protection::encrypted(&key_path(&id)?)?})),
+        Request::VerifyKey { id, current } => protection::verify(&key_path(&id)?, &zeroize::Zeroizing::new(current))?,
+        Request::Protect { id, current, new } => protection::change(&key_path(&id)?, &zeroize::Zeroizing::new(current), &zeroize::Zeroizing::new(new))?,
         Request::Key => return Ok(json!({"key":key()?})),
         Request::Console { action, line, names, device } => {
             return console(&action, line.unwrap_or_default(), names.unwrap_or_default(), device.unwrap_or_default());
