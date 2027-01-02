@@ -62,7 +62,7 @@ struct TerminalDeck: View {
         .onChange(of: panel) { tab in
             searching = false
             query = ""
-            lines = tab == "History" ? (session.screen?.text ?? "").components(separatedBy: "\n").reversed().compactMap {
+            lines = tab == "History" ? (session.screen.map { session.history.text(with: $0) } ?? "").components(separatedBy: "\n").reversed().compactMap {
                 let line = $0.trimmingCharacters(in: .whitespaces)
                 return line.isEmpty ? nil : line
             } : []
@@ -78,7 +78,7 @@ struct TerminalDeck: View {
             }
         }
         .sheet(isPresented: $customize) { shortcutEditor }
-        .alert("Insert screen text?", isPresented: $confirming) {
+        .alert("Insert terminal text?", isPresented: $confirming) {
             Button("Insert") { insert(pending) }
             Button("Cancel", role: .cancel) {}
         } message: { Text(pending) }
@@ -205,7 +205,7 @@ struct TerminalDeck: View {
                 Button("Next") { session.press(.down) }
                 Button("Ctrl-R") { session.release(); session.send("\u{12}"); keyboard() }
             }.buttonStyle(.bordered)
-            TextField("Search visible screen", text: $query).focused($searching).textFieldStyle(.roundedBorder)
+            TextField("Search terminal output", text: $query).focused($searching).textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit { searching = false }
             ForEach(Array(lines.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }.prefix(50).enumerated()), id: \.offset) { item in
                 Button { pending = item.element; confirming = true } label: { row(item.element) }

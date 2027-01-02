@@ -103,6 +103,7 @@ struct View {
     ended: bool,
     question: Option<(String, oneshot::Sender<String>)>,
     screen: Option<Arc<Screen>>,
+    history: grid::Scrollback,
     frame: u64,
     concealed: bool,
     inserted: bool,
@@ -232,8 +233,12 @@ fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
             match other {
                 Request::Poll => {
                     let screen = v.screen.take();
+                    let history = v.history.take();
                     let mut reply = json!({"prompt":v.prompt(),"status":v.status,"hidden":v.hidden,"ready":v.ready,"ended":v.ended,"question":v.question.as_ref().map(|q|&q.0)});
                     drop(v);
+                    if !history.is_empty() {
+                        reply["history"] = json!(history);
+                    }
                     reply["screen"] = screen.as_deref().map(grid::render).unwrap_or_default();
                     return Ok(reply);
                 }
@@ -397,7 +402,7 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
                     }
                 }
                 Event::Lines(n, batch, _) if current == Some(n) => {
-                    lines = batch.first + batch.lines.len() as u64;
+                    lines = view.lock().unwrap().history.add(&batch);
                     out.lines = Some(lines);
                 }
                 Event::Message(n, ToClient::Exit(_)) if current == Some(n) => break true,

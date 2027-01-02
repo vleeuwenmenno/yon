@@ -5,69 +5,6 @@ import CoreText
 
 // MARK: - Model
 
-struct Run: Decodable, Equatable {
-    let x, y: Int
-    let text: String
-    let fg, bg: Int
-    let bold: Bool
-    let width: Int
-
-    /// Pieces that can be drawn at a cell boundary. A glyph from a fallback font never shifts the next one.
-    var pieces: [(text: String, x: Int, width: Int)] {
-        if text.utf8.allSatisfy({ $0 < 128 }) { return [(text, x, width)] }
-        let characters = Array(text)
-        let uniform = characters.count == width ? 1 : characters.count * 2 == width ? 2 : 0
-        var column = x
-        return characters.map { character in
-            let cells = uniform > 0 ? uniform : Run.isWide(character) ? 2 : 1
-            defer { column += cells }
-            return (String(character), column, cells)
-        }
-    }
-
-    private static func isWide(_ character: Character) -> Bool {
-        guard let first = character.unicodeScalars.first else { return false }
-        if first.properties.isEmojiPresentation || character.unicodeScalars.contains(where: { $0.value == 0xfe0f }) {
-            return true
-        }
-        switch first.value {
-        case 0x1100...0x115f, 0x2e80...0x303e, 0x3041...0xa4cf, 0xac00...0xd7a3, 0xf900...0xfaff,
-             0xfe30...0xfe6f, 0xff00...0xff60, 0xffe0...0xffe6, 0x20000...0x3fffd:
-            return true
-        default:
-            return false
-        }
-    }
-}
-
-struct Screen: Decodable, Equatable {
-    let cols, rows, cx, cy: Int
-    let cursor, app_cursor: Bool
-    let runs: [Run]
-
-    var text: String {
-        var lines: [Int: [Run]] = [:]
-        for run in runs { lines[run.y, default: []].append(run) }
-        let all = (0..<max(0, rows)).map { y -> String in
-            var line = "", column = 0
-            for run in (lines[y] ?? []).sorted(by: { $0.x < $1.x }) {
-                line += String(repeating: " ", count: max(0, run.x - column)) + run.text
-                column = run.x + run.width
-            }
-            while line.last == " " { line.removeLast() }
-            return line
-        }
-        return all.joined(separator: "\n").trimmingCharacters(in: .newlines)
-    }
-}
-
-struct Reply: Decodable {
-    let error, key, status, question: String?
-    let ready, ended, hidden: Bool?
-    let prompt: UInt64?
-    let screen: Screen?
-}
-
 enum Bridge {
     @MainActor @discardableResult
     static func call(_ op: String, _ values: [String: Any] = [:]) throws -> Reply {
@@ -212,6 +149,7 @@ final class Session: ObservableObject {
     @Published var pending: Profile?
 
     private(set) var screen: Screen?
+    private(set) var history = Scrollback()
     weak var grid: GridView?
     /// Set by the grid's layout. The next tick sends it, so a keyboard animation costs few resizes.
     var size: GridSize?
@@ -241,6 +179,7 @@ final class Session: ObservableObject {
         pending = nil
         sent = nil
         screen = nil
+        history = Scrollback()
         grid?.show(nil)
         visible = true
         loop = Task { [weak self] in
@@ -274,6 +213,10 @@ final class Session: ObservableObject {
             if let value = reply.hidden, hidden != value { hidden = value }
             if reply.prompt != prompt { prompt = reply.prompt }
             if reply.question != question { question = reply.question }
+            if let lines = reply.history {
+                history.append(lines)
+                grid?.setNeedsDisplay()
+            }
             if let value = reply.screen {
                 screen = value
                 grid?.show(value)
@@ -300,6 +243,7 @@ final class Session: ObservableObject {
         if running { finish() }
         target = nil
         screen = nil
+        history = Scrollback()
         visible = false
     }
 
@@ -323,6 +267,7 @@ final class Session: ObservableObject {
 
     func send(_ text: String) {
         guard live, !text.isEmpty else { return }
+        grid?.follow()
         do {
             try Bridge.call("input", ["text": text])
             if notice != nil { notice = nil }
@@ -406,6 +351,9 @@ final class GridView: UIView, UIKeyInput {
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
         hold.minimumPressDuration = 0.5
         addGestureRecognizer(hold)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(scrollHistory(_:)))
+        pan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pan)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -417,6 +365,7 @@ final class GridView: UIView, UIKeyInput {
 
     func show(_ screen: Screen?) {
         self.screen = screen
+        if screen == nil || screen?.alternate == true { follow() }
         setNeedsDisplay()
     }
 
@@ -459,11 +408,35 @@ final class GridView: UIView, UIKeyInput {
         context.setFillColor(UIColor(rgb: palette.colors[0]).cgColor)
         context.fill(bounds)
         guard let screen = screen else { return }
-        for run in screen.runs where run.bg != Theme.backgroundRGB {
+        if let top = topLine, let session = session {
+            let history = session.history.visible(before: screen)
+            let start = history.firstIndex { $0.number >= top } ?? history.endIndex
+            let count = history.endIndex - start
+            for row in history[start...].prefix(screen.rows) {
+                drawRuns(row.runs, context)
+                context.translateBy(x: 0, y: cell.height)
+            }
+            if count >= screen.rows { return }
+        }
+        drawRuns(screen.runs, context)
+        if screen.cursor && topLine == nil {
+            let cursor = box(screen.cx, screen.cy, 1), accent = UIColor(rgb: Theme.accentRGB)
+            if isFirstResponder {
+                context.setFillColor(accent.withAlphaComponent(0.6).cgColor)
+                context.fill(cursor)
+            } else {
+                context.setStrokeColor(accent.cgColor)
+                context.stroke(cursor.insetBy(dx: 0.5, dy: 0.5), width: 1)
+            }
+        }
+    }
+
+    private func drawRuns(_ runs: [Run], _ context: CGContext) {
+        for run in runs where run.bg != Theme.backgroundRGB {
             context.setFillColor(UIColor(rgb: palette.rgb(run.bg)).cgColor)
             context.fill(box(run.x, run.y, run.width))
         }
-        for run in screen.runs {
+        for run in runs {
             let font = run.bold || heavy ? bold : regular
             for piece in run.pieces where piece.text.contains(where: { $0 != " " }) {
                 let line = self.line(piece.text, font, palette.rgb(run.fg))
@@ -476,16 +449,26 @@ final class GridView: UIView, UIKeyInput {
                 CTLineDraw(line, context)
             }
         }
-        if screen.cursor {
-            let cursor = box(screen.cx, screen.cy, 1), accent = UIColor(rgb: Theme.accentRGB)
-            if isFirstResponder {
-                context.setFillColor(accent.withAlphaComponent(0.6).cgColor)
-                context.fill(cursor)
-            } else {
-                context.setStrokeColor(accent.cgColor)
-                context.stroke(cursor.insetBy(dx: 0.5, dy: 0.5), width: 1)
-            }
-        }
+    }
+
+    // Keep the same line at the top when more output arrives or the keyboard moves.
+    private var topLine: UInt64?
+    func follow() {
+        topLine = nil
+        setNeedsDisplay()
+    }
+
+    @objc private func scrollHistory(_ pan: UIPanGestureRecognizer) {
+        guard let session = session, let screen = screen, !screen.alternate else { return }
+        let rows = session.history.visible(before: screen)
+        let distance = pan.translation(in: self).y
+        let delta = Int(distance / cell.height)
+        guard delta != 0 else { return }
+        let start = topLine.flatMap { top in rows.firstIndex { $0.number >= top } } ?? rows.endIndex
+        let next = min(rows.endIndex, max(rows.startIndex, start - delta))
+        topLine = next == rows.endIndex ? nil : rows[next].number
+        pan.setTranslation(CGPoint(x: 0, y: distance - CGFloat(delta) * cell.height), in: self)
+        setNeedsDisplay()
     }
 
     // MARK: Keyboard
@@ -571,17 +554,19 @@ final class GridView: UIView, UIKeyInput {
     // MARK: Touch
 
     @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
+        if topLine != nil { follow(); return }
         if live { quick?(tap.location(in: self)) }
     }
 
     @objc private func tapped() {
+        if topLine != nil { follow(); return }
         if live, !isFirstResponder { _ = becomeFirstResponder() }
     }
 
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
         let point = gesture.location(in: self)
         switch gesture.state {
-        case .began where live:
+        case .began where live && topLine == nil:
             // Shown away from the finger. The joystick itself is anchored where the hold began.
             let col = Int((point.x - inset) / cell.width), row = Int((point.y - inset) / cell.height)
             if let run = screen?.runs.first(where: { $0.y == row && col >= $0.x && col < $0.x + $0.width }),
@@ -1521,6 +1506,7 @@ struct TerminalView: View {
     }
 
     private func showPassword() {
+        session.grid?.follow()
         guard session.live, let frame = session.prompt, let target = session.target else {
             session.notice = "Wait for a hidden password prompt on a live connection."
             return
