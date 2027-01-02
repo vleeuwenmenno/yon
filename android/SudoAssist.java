@@ -25,8 +25,8 @@ import org.json.*;
  */
 final class SudoAssist {
     private static final String SETTING = "sudoAssist";
-    static final String ABOUT = "Adds Sudo to the keypad and the double tap menu of remote sessions. You approve "
-        + "each use. yon stores no password and cannot verify the prompt.";
+    static final String ABOUT = "Type or autofill a secret in a remote session. You approve "
+        + "each use. If hidden input is unconfirmed, yon asks again before inserting.";
     /** The client reports twice a second. While watched it asks the server for an answer every 3 s. */
     private static final int REPORTS = 4, FRESH_MS = 2000, SILENT_MS = 3000, ANSWER_MS = 6000,
                              LIMIT_MS = 120_000, MAX_LENGTH = 512;
@@ -42,7 +42,8 @@ final class SudoAssist {
     private long seen, heard = started, connections, packets = -1;
     private int moved;
     private volatile boolean done;
-    private AlertDialog checking, dialog;
+    private AlertDialog checking, dialog, warning;
+    private boolean concealed;
     private EditText field;
 
     static boolean on(SharedPreferences prefs) {
@@ -63,8 +64,8 @@ final class SudoAssist {
         pid = session.getPid();
         prompt = screen();
         checking = new AlertDialog.Builder(app)
-            .setTitle("Sudo password")
-            .setMessage("Checking the connection and hidden input…")
+            .setTitle("Secret")
+            .setMessage("Checking the connection…")
             .setNegativeButton("Cancel", (d, which) -> cancel())
             .setOnCancelListener(d -> cancel())
             .create();
@@ -124,7 +125,7 @@ final class SudoAssist {
         if (done)
             return;
         if (report == null) {
-            stop("Wait for a connected session with hidden input. Nothing was sent.");
+            stop("Wait for a live connection. Nothing was sent.");
             return;
         }
         // The socket delivers a cached report first. Bind to its connection,
@@ -145,10 +146,11 @@ final class SudoAssist {
         }
         if (first)
             return;
-        if (report[2] == 0) {
-            stop("The server hasn't confirmed hidden input. Wait for the password prompt and try again. Nothing was sent.");
+        if (dialog != null && concealed != (report[2] != 0)) {
+            stop(CHANGED);
             return;
         }
+        concealed = report[2] != 0;
         seen = now;
         boolean answered = report[1] > packets;
         if (answered) {
@@ -186,17 +188,16 @@ final class SudoAssist {
         fact(body, "Account", entry.user);
         fact(body, "Server", entry.host + "  ·  port " + entry.port);
         text(body,
-            "yon checked the server key and login. The server reports hidden input. "
-                + "Any program can imitate sudo. Continue only if you just ran sudo here. "
-                + "After su, ssh or a container it may be another account.",
+            concealed ? "The server reports hidden input. Any program can imitate a prompt. Press Enter separately."
+                      : "Hidden input is unconfirmed. Your secret may appear on screen, in history or in logs.",
             13, WARN);
         gap(body, 10);
         field = new EditText(app);
         field.setSingleLine();
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
             | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        field.setHint("Sudo password");
-        field.setContentDescription("Sudo password");
+        field.setHint("Secret");
+        field.setContentDescription("Secret");
         field.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         field.setSaveEnabled(false);
@@ -218,7 +219,7 @@ final class SudoAssist {
         ScrollView scroll = new ScrollView(app);
         scroll.addView(body);
         dialog = new AlertDialog.Builder(app)
-                     .setTitle("Fill sudo password?")
+                     .setTitle("Secret")
                      .setView(scroll)
                      .setNegativeButton("Cancel", null)
                      .setPositiveButton("Insert", null)
@@ -232,7 +233,24 @@ final class SudoAssist {
             offer(autofill);
         Button insert = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         insert.setFilterTouchesWhenObscured(true);
-        insert.setOnClickListener(v -> insert());
+        insert.setOnClickListener(v -> {
+            if (done || field.length() == 0) return;
+            if (concealed) {
+                insert();
+                return;
+            }
+            warning = new AlertDialog.Builder(app)
+                .setTitle("Insert into possibly visible input?")
+                .setMessage("The secret may appear on screen, in history or in logs on "
+                    + entry.user + "@" + entry.host + ". Enter stays manual.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Insert anyway", (d, which) -> insert())
+                .create();
+            warning.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            warning.setCanceledOnTouchOutside(false);
+            warning.show();
+            warning.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        });
     }
     /** Open the password manager's choices once. The user still picks an entry and taps Insert. */
     private void offer(AutofillManager autofill) {
@@ -316,10 +334,11 @@ final class SudoAssist {
         if (app.isDestroyed())
             return;
         checking.dismiss();
+        if (warning != null) warning.dismiss();
         if (dialog != null)
             dialog.dismiss();
         if (why != null && !app.isFinishing() && front.getAsBoolean())
-            new AlertDialog.Builder(app).setTitle("Sudo password unavailable")
+            new AlertDialog.Builder(app).setTitle("Secret unavailable")
                 .setMessage(why).setPositiveButton("OK", null).show();
     }
 }

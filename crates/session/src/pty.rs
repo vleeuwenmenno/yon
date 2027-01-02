@@ -121,13 +121,29 @@ impl Pty {
         let _ = tcsetwinsize(self.master.get_ref(), size(cols, rows));
     }
 
-    /// Whether typed text may be shown, and whether the program reads key by key instead of by
-    /// line. Then only the program knows whether it shows them.
+    /// Whether typed text may be shown and whether an application handles its own echo.
+    /// A concealed password line has the same wire representation with either line editor.
     pub fn echo_and_keys(&self) -> (bool, bool) {
         // If we cannot know, assume that what is typed is not shown: it could be a password.
         let Ok(modes) = tcgetattr(self.master.get_ref()) else { return (false, false) };
         let by_line = modes.local_modes.contains(LocalModes::ICANON);
-        (!by_line || modes.local_modes.contains(LocalModes::ECHO), !by_line)
+        let echo = modes.local_modes.contains(LocalModes::ECHO);
+        // sudo-rs edits the password line itself. Recognize its terminal settings only
+        // while sudo owns the foreground group. Neither the name nor the flags prove
+        // who is asking. The user must still initiate and approve each insertion.
+        if !by_line
+            && !echo
+            && modes.local_modes.contains(LocalModes::ECHONL | LocalModes::ISIG)
+            && self.foreground_name().is_some_and(|s| matches!(s.trim(), "sudo" | "sudo-rs"))
+        {
+            return (false, false);
+        }
+        (!by_line || echo, !by_line)
+    }
+
+    fn foreground_name(&self) -> Option<String> {
+        let front = tcgetpgrp(self.master.get_ref()).ok()?;
+        std::fs::read_to_string(format!("/proc/{}/comm", front.as_raw_nonzero())).ok()
     }
 
     /// Whether a shell is in the foreground: the login shell, or one started from it.
@@ -171,4 +187,41 @@ fn own_session(command: &mut Command) {
     };
     // SAFETY: as above; the closure makes one system call.
     unsafe { command.pre_exec(setup) };
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    async fn prompt(command: &str) -> (bool, bool) {
+        let account = Account { shell: "/bin/bash".into(), home: "/".into(), environment: vec![("PATH".into(), "/usr/bin:/bin".into())] };
+        let (pty, mut child) = Pty::start(&account, Some(command), 80, 24).unwrap();
+        let mut buf = [0; 256];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), pty.read(&mut buf)).await.unwrap();
+        assert!(n > 0);
+        let state = pty.echo_and_keys();
+        drop(pty);
+        let _ = child.wait().await;
+        state
+    }
+
+    #[tokio::test]
+    async fn sudo_password_line_is_hidden_but_raw_editors_stay_ambiguous() {
+        for (name, flags, expected) in [
+            ("sudo", "-icanon -echo echonl isig", (false, false)),
+            ("sudo", "-icanon echo echonl isig", (true, true)),
+            ("sudo", "-icanon -echo -echonl isig", (true, true)),
+            ("editor", "-icanon -echo echonl isig", (true, true)),
+            ("editor", "icanon -echo", (false, false)),
+        ] {
+            let cmd = format!("printf '%s' {name} >/proc/self/comm; stty {flags}; printf 'Password: '; read -r line");
+            assert_eq!(prompt(&cmd).await, expected, "{name} {flags}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed sudo-rs and an account that prompts for a password"]
+    async fn installed_sudo_password_mode() {
+        assert_eq!(prompt("exec sudo -k true").await, (false, false));
+    }
 }

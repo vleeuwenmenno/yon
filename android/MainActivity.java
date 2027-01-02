@@ -622,6 +622,14 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             && active.process.isRunning();
     }
     void askSudo() {
+        if (!SudoAssist.on(prefs)) {
+            Tab tab = active;
+            confirm(this, "Turn on Secret?", SudoAssist.ABOUT, "Turn on", false, () -> {
+                setSudo(true);
+                if (active == tab) askSudo();
+            });
+            return;
+        }
         if (!sudoOffered() || sudo != null && sudo.active())
             return;
         Tab tab = active;
@@ -646,15 +654,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             } else if (!action.equals("Sudo"))
                 tab.tools.run(action);
             else if (!remote)
-                message("Sudo fill works in remote shells only");
-            else if (SudoAssist.on(prefs))
-                askSudo();
+                message("Secret works in remote shells only");
             else
-                confirm(this, "Turn on sudo fill?", SudoAssist.ABOUT, "Turn on", false, () -> {
-                    setSudo(true);
-                    if (active == tab)
-                        askSudo();
-                });
+                askSudo();
         }, this::closeMenu);
         ((ViewGroup) tab.view.getParent()).addView(menu, -1, -1);
         root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);

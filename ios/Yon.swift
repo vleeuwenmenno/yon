@@ -142,6 +142,8 @@ final class Session: ObservableObject {
     @Published var notice: String?
     @Published var hidden = false
     @Published private(set) var prompt: UInt64?
+    @Published private(set) var fresh = false
+    private(set) var concealed = false
     @Published var ctrl = false
     @Published var alt = false
     @Published var visible = false
@@ -211,6 +213,8 @@ final class Session: ObservableObject {
             if let value = reply.status, value != status { status = value }
             if let value = reply.ready, value != ready { ready = value }
             if let value = reply.hidden, hidden != value { hidden = value }
+            if let value = reply.fresh, value != fresh { fresh = value }
+            concealed = reply.concealed == true
             if reply.prompt != prompt { prompt = reply.prompt }
             if reply.question != question { question = reply.question }
             if let lines = reply.history {
@@ -1445,7 +1449,10 @@ struct TerminalView: View {
                     else if let wheel { QuickCircle(point: wheel, choose: perform) }
                 }
                 .onChange(of: session.live) { if !$0 { wheel = nil; password = nil; paste = nil } }
-                .sheet(item: $password, onDismiss: { session.passwordOpen = false }) { prompt in
+                .sheet(item: $password, onDismiss: {
+                    session.passwordOpen = false
+                    _ = try? Bridge.call("watchsecret", ["active": false])
+                }) { prompt in
                     PasswordSheet(prompt: prompt, session: session).presentationDetents([.medium, .large])
                 }
             if session.ended {
@@ -1457,7 +1464,7 @@ struct TerminalView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .onChange(of: session.ended) { _ in outputVisible = false }
-        .alert("Turn on sudo fill?", isPresented: $enableSudo) {
+        .alert("Turn on Secret?", isPresented: $enableSudo) {
             Button("Turn on") { assist = true; showPassword() }
             Button("Cancel", role: .cancel) {}
         } message: { Text("You approve each use. yon cannot verify which program is asking.") }
@@ -1473,7 +1480,7 @@ struct TerminalView: View {
         Menu {
             Button { desk.visit(.new) } label: { Label("New connection", systemImage: "plus") }
             if assist {
-                Button { perform(.sudo) } label: { Label("Sudo password", systemImage: "key") }.disabled(!session.live)
+                Button { perform(.sudo) } label: { Label("Secret", systemImage: "key") }.disabled(!session.live)
             }
             Button { askPaste() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
                 .disabled(!session.live)
@@ -1508,11 +1515,12 @@ struct TerminalView: View {
     private func showPassword() {
         session.grid?.follow()
         guard session.live, let frame = session.prompt, let target = session.target else {
-            session.notice = "Wait for a hidden password prompt on a live connection."
+            session.notice = "Wait for the connected terminal to finish updating."
             return
         }
         session.passwordOpen = true
-        password = PasswordPrompt(id: frame, account: target.address)
+        _ = try? Bridge.call("watchsecret", ["active": true])
+        password = PasswordPrompt(id: frame, account: target.address, concealed: session.concealed)
     }
 
     private func askPaste() {

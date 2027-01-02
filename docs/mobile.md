@@ -83,18 +83,18 @@ The app remembers saved profiles and the last connection details. Its Ed25519 pr
 
 ### Quick actions on both phones
 
-Double-tap the terminal to open **Sudo**, **Paste**, **Ctrl-C** and **Esc**. Change shortcuts or disable the circle in Settings. Both phones have four positions. In Settings open **Double-tap quick circle → Customize shortcuts** to set Top, Right, Bottom and Left. Older Android layouts retain up to four supported actions. Hold blank space and drag for cursor movement. The upper-right arrow fills blue as the repeat speed increases. Sudo fill is available only in remote shells.
+Double-tap the terminal to open **Secret**, **Paste**, **Ctrl-C** and **Esc**. Change shortcuts or disable the circle in Settings. Both phones have four positions. In Settings open **Double-tap quick circle → Customize shortcuts** to set Top, Right, Bottom and Left. Older Android layouts retain up to four supported actions. Hold blank space and drag for cursor movement. The upper-right arrow fills blue as the repeat speed increases. Secret is available only in remote shells.
 
 On a new server, compare the fingerprint with the one from the server before tapping **Trust and connect**. Choose **Do not connect** if unsure. After a remote shell exits, **Connect again** starts a fresh session. **Back to profiles** returns home. **Show terminal output** reveals the final screen without sending input.
 
-### Sudo password
+### Secret
 
-This is off by default. Turn on **Fill from password manager** in the settings. The keypad of each remote shell then has a **Sudo** button. Tunnel tabs do not have it.
+This is off by default. Turn on **Fill from password manager** in the settings. The **Secret** button also offers to turn it on at first use. Tunnel tabs do not have it.
 
-1. Run sudo and wait for its prompt.
-2. Double-tap the terminal and choose **Sudo**, or use the keypad. Android shows a connection check immediately. Wait for the password field and check the account and server. If the check fails, the dialog explains why.
+1. Open the remote program and check where it expects the secret.
+2. Double-tap the terminal and choose **Secret**, or use the keypad. Android shows a connection check immediately. Wait for the password field and check the account and server. If the check fails, the dialog explains why.
 3. Choose the entry when prompted, or tap **Use password manager**. Android's autofill service fills the field. You can also type in it.
-4. Tap **Insert**. Then press Enter yourself.
+4. Tap **Insert**. When hidden input is unconfirmed, review the warning and tap **Insert anyway** only if you accept that the secret can appear on screen, in history or in logs. Press Enter yourself.
 
 The local client must report a login that the server accepted after the host key check. The app reads this from the client's private [statistics socket](design.md#measuring). It never looks for a prompt to start from, and every use needs these steps again. The request ends without sending anything when:
 
@@ -103,7 +103,7 @@ The local client must report a login that the server accepted after the host key
 - you switch tabs or the session ends
 - two minutes pass
 
-**yon cannot verify the prompt.** The app requires a screen that reports hidden input. This can rule out ordinary echoing prompts but cannot guarantee secrecy. A remote program can imitate sudo and turn echo off too. Use this only right after running sudo yourself. The account shown is the one you logged in with. Inside su, ssh or a container sudo may ask for another. If the connection fails just after **Insert**, the client delivers the text when the same session returns.
+**yon cannot verify the prompt.** The server reports terminal echo settings. These cannot guarantee secrecy. Updated Linux helpers recognize sudo-rs editing a hidden password line with echo off, newline echo and signals enabled while sudo owns the foreground group. Older servers may require the extra confirmation. A remote program can imitate sudo and turn echo off too. Use this only for a program you started and trust. The account shown is the one you logged in with. Inside su, ssh or a container sudo may ask for another. If the connection fails just after **Insert**, the client delivers the text when the same session returns.
 
 yon does not save the password or log it, and asks Android not to offer saving it. Screenshots of the dialog are blocked. Java cannot guarantee that every copy in memory is erased. Your keyboard and autofill service see what they fill. A password starting with `~.` or `~~` is refused because the client reads those as its own [commands](../README.md). Type such a password in the terminal with one extra `~` in front.
 
@@ -114,7 +114,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview12-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview13-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
@@ -127,13 +127,13 @@ Open **Settings** with the gear in Profiles. **Import profiles** accepts the sam
 
 If Files ignores taps, open **Settings → Picker stuck? Import from yon folder**. In Files, copy the JSON or encrypted OpenSSH key to **On My iPhone → yon**. Return to yon, tap **Refresh files**, then **Profiles** or **Private key** beside the file. Delete the transfer copy in Files after importing. Keep unencrypted keys out of this shared folder.
 
-For sudo, double-tap the remote terminal and choose **Sudo**. Enable fill if prompted. Check the destination, use the password field, tap **Insert** and press Return separately. The same warning about imitation prompts applies on both platforms.
+To insert a secret, double-tap the remote terminal and choose **Secret**. Enable fill if prompted. Check the destination, use the password field, tap **Insert** and press Return separately. When hidden input is unconfirmed, the same separate **Insert anyway** confirmation applies on both platforms.
 
 Expand **Tunnels** on a saved profile to add or edit a rule directly. In the profile editor, save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. Open the page inside yon to keep forwarding active. Other apps can reach the port, but iOS can suspend yon in the background. If forwarding stops, reconnect from the profile. Closing the shell stops forwarding.
 
 See [Local shell on both phones](#local-shell-on-both-phones) for commands and controls.
 
-The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The remote shortcut bar matches Android. On iOS 17 and later, hold an arrow, page key or Del to repeat. Tap the grid to open Keypad, Snippets, History or Themes. **Keypad → Customize** changes the nine shortcuts. The keyboard button returns to typing. Ctrl and Alt modify one key. Swipe down to read earlier output. Tap or type to return to the live screen. History searches the screen and scrollback and asks before inserting a line. Each remote session keeps up to 4,000 lines in memory, fewer for heavily styled output. Full-screen apps using the alternate screen hide scrollback until you leave them. Previous, Next and Ctrl-R use shell history. Snippets are stored in plain text on the phone. Keep passwords out of them. Use Sudo only after starting sudo yourself and the profile for tunnels. The local console keeps its line editing and recall buttons.
+The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The remote shortcut bar matches Android. On iOS 17 and later, hold an arrow, page key or Del to repeat. Tap the grid to open Keypad, Snippets, History or Themes. **Keypad → Customize** changes the nine shortcuts. The keyboard button returns to typing. Ctrl and Alt modify one key. Swipe down to read earlier output. Tap or type to return to the live screen. History searches the screen and scrollback and asks before inserting a line. Each remote session keeps up to 4,000 lines in memory, fewer for heavily styled output. Full-screen apps using the alternate screen hide scrollback until you leave them. Previous, Next and Ctrl-R use shell history. Snippets are stored in plain text on the phone. Keep passwords out of them. Use Secret only for a program you trust and the profile for tunnels. The local console keeps its line editing and recall buttons.
 
 1. Copy the device public key to the server account’s `~/.ssh/authorized_keys`.
 2. Connect with the host, user and port (444 by default). Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the server before accepting. A changed host key blocks login.

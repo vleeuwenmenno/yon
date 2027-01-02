@@ -133,7 +133,7 @@ struct TerminalDeck: View {
             HStack {
                 Button(action: { customize = true }) { Label("Customize", systemImage: "slider.horizontal.3") }
                 Spacer()
-                Button(action: sudo) { Label("Sudo", systemImage: "key") }
+                Button(action: sudo) { Label("Secret", systemImage: "key") }
             }.buttonStyle(.bordered)
             ForEach(DeckKeys.rows, id: \.self) { row in
                 HStack(spacing: 4) {

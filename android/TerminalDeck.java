@@ -222,9 +222,8 @@ final class TerminalDeck extends LinearLayout {
             button(actions, "Profiles", KEY, () -> term.mTermSession.write("yon --profiles"));
         else
             button(actions, "Tunnel", KEY, app::startTunnel);
-        button(actions, "Password", KEY, () -> editor(null, true));
-        if (app.sudoOffered())
-            button(actions, "Sudo", KEY, app::askSudo).setContentDescription("Fill sudo password");
+        if (!app.localActive())
+            button(actions, "Secret", KEY, app::askSudo).setContentDescription("Insert secret");
         for (String[] names : ROWS) {
             LinearLayout row = line(body);
             for (String name : names) {
@@ -291,9 +290,6 @@ final class TerminalDeck extends LinearLayout {
     /** An action from the double tap menu. */
     void run(String action) {
         switch (action) {
-            case "Password":
-                editor(null, true);
-                break;
             case "Keypad":
                 show(0);
                 break;
@@ -353,12 +349,11 @@ final class TerminalDeck extends LinearLayout {
         term.mEmulator.paste(text);
         app.keyboard();
     }
-    private void editor(String previous, boolean secret) {
+    private void editor(String previous) {
         EditText field = new EditText(app);
         field.setSingleLine();
         field.setInputType(InputType.TYPE_CLASS_TEXT
-            | (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD
-                      : InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+            | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO);
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -367,20 +362,14 @@ final class TerminalDeck extends LinearLayout {
         if (previous != null)
             field.setText(previous);
         AlertDialog.Builder builder = new AlertDialog.Builder(app)
-                                          .setTitle(secret ? "Send hidden input" : "Snippet")
-                                          .setMessage(secret ? "Check the remote prompt first. This masks "
-                                                      + "local input only. Press Enter separately."
-                                                             : "Saved on this device. Do not save passwords.")
+                                          .setTitle("Snippet")
+                                          .setMessage("Saved on this device. Do not save passwords.")
                                           .setView(field)
                                           .setNegativeButton("Cancel", null)
-                                          .setPositiveButton(secret ? "Insert" : "Save", (d, w) -> {
+                                          .setPositiveButton("Save", (d, w) -> {
                                               String text = field.getText().toString();
                                               if (text.isEmpty() || text.matches("(?s).*\\p{Cntrl}.*"))
                                                   return;
-                                              if (secret) {
-                                                  insert(text);
-                                                  return;
-                                              }
                                               snippets.remove(previous);
                                               snippets.remove(text);
                                               snippets.add(0, text);
@@ -392,8 +381,6 @@ final class TerminalDeck extends LinearLayout {
                 saveSnippets();
             });
         AlertDialog dialog = builder.create();
-        if (secret)
-            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(d -> field.getText().clear());
         dialog.show();
     }
@@ -406,12 +393,12 @@ final class TerminalDeck extends LinearLayout {
         show(1);
     }
     private void snippets(LinearLayout body) {
-        button(line(body), "+  New snippet", KEY, () -> editor(null, false));
+        button(line(body), "+  New snippet", KEY, () -> editor(null));
         note(body, "Tap to insert. Hold to edit or delete.");
         for (String text : snippets) {
             TextView t = entry(body, text, () -> insert(text));
             t.setOnLongClickListener(v -> {
-                editor(text, false);
+                editor(text);
                 return true;
             });
         }

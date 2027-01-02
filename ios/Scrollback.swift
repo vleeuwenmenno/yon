@@ -61,6 +61,7 @@ struct Reply: Decodable {
     let error, key, status, question: String?
     let ready, ended, hidden: Bool?
     let prompt: UInt64?
+    let concealed, fresh: Bool?
     let screen: Screen?
     let history: [Past]?
     let choices: [String]?

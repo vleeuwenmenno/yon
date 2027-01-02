@@ -2,6 +2,7 @@ import SwiftUI
 
 enum QuickAction: String, CaseIterable {
     case sudo = "Sudo", paste = "Paste", escape = "Esc", interrupt = "Ctrl-C"
+    var title: String { self == .sudo ? "Secret" : rawValue }
     case tab = "Tab", keyboard = "Keyboard", copy = "Copy", end = "Ctrl-D"
 }
 
@@ -40,7 +41,7 @@ struct QuickSettings: View {
             Spacer()
             Picker(title, selection: action) {
                 ForEach(QuickAction.allCases, id: \.self) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(item.title).tag(item)
                 }
             }.labelsHidden()
         }
@@ -57,10 +58,10 @@ struct QuickSettings: View {
                     choice("Left", $left)
                 }
             }.card()
-            Text("Sudo password").font(.headline)
+            Text("Secret").font(.headline)
             VStack(alignment: .leading, spacing: 12) {
                 Toggle("Fill from password manager", isOn: $assist)
-                Text("Insert a password at a hidden remote prompt. Only use this after running sudo yourself. yon never presses Return or saves the password.")
+                Text("Type or autofill a secret in a remote session. If hidden input is unconfirmed, yon asks again before inserting. Press Return separately.")
                     .font(.footnote).foregroundColor(Theme.muted)
             }.card()
         }
@@ -80,7 +81,7 @@ struct QuickCircle: View {
         Button { choose(action) } label: {
             VStack(spacing: 3) {
                 QuickIcon(name: action.rawValue)
-                Text(action.rawValue).font(.system(size: 11, weight: .semibold)).minimumScaleFactor(0.7)
+                Text(action.title).font(.system(size: 11, weight: .semibold)).minimumScaleFactor(0.7)
             }.frame(width: 60, height: 56).contentShape(Rectangle())
         }.foregroundColor(action == .interrupt ? Theme.danger : Theme.accent)
             .disabled(local && action == .sudo)
@@ -121,6 +122,7 @@ struct QuickCircle: View {
 struct PasswordPrompt: Identifiable {
     let id: UInt64
     let account: String
+    let concealed: Bool
 }
 
 struct PasswordSheet: View {
@@ -128,31 +130,41 @@ struct PasswordSheet: View {
     @ObservedObject var session: Session
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
+    @State private var confirmVisible = false
+    private func insert(anyway: Bool) {
+        guard session.live, session.fresh, session.prompt == prompt.id else { dismiss(); return }
+        do {
+            try Bridge.call("secret", ["text": password, "frame": prompt.id, "anyway": anyway])
+            session.ctrl = false
+            session.alt = false
+        } catch { session.notice = error.localizedDescription }
+        password = ""
+        dismiss()
+    }
     @FocusState private var focused: Bool
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Label("Sudo password", systemImage: "key.fill").font(.headline)
+                    Label("Secret", systemImage: "key.fill").font(.headline)
                     Spacer()
                     Button("Cancel") { dismiss() }
                 }
                 Text(prompt.account).font(.callout.monospaced())
-                Text("Any program can imitate sudo. Insert only if you started it. Press Return separately.")
+                Text(prompt.concealed ? "The server reports hidden input. Any program can imitate a prompt. Press Return separately." : "Hidden input is unconfirmed. Your secret may appear on screen, in history or in logs.")
                     .font(.footnote).foregroundColor(Theme.warn)
                 SecureField("Password", text: $password)
                     .textContentType(.password).focused($focused).textFieldStyle(.roundedBorder)
                     .privacySensitive()
-                Button("Insert") {
-                    guard session.live, session.prompt == prompt.id else { dismiss(); return }
-                    do {
-                        try Bridge.call("secret", ["text": password, "frame": prompt.id])
-                        session.ctrl = false
-                        session.alt = false
-                    } catch { session.notice = error.localizedDescription }
-                    password = ""
-                    dismiss()
-                }.buttonStyle(WideButton(primary: true)).disabled(password.isEmpty || session.prompt != prompt.id)
+                Button(session.fresh ? "Insert" : "Checking connection…") {
+                    if prompt.concealed { insert(anyway: false) } else { confirmVisible = true }
+                }.buttonStyle(WideButton(primary: true)).disabled(password.isEmpty || !session.fresh || session.prompt != prompt.id)
+                .alert("Insert into possibly visible input?", isPresented: $confirmVisible) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Insert anyway", role: .destructive) { insert(anyway: true) }
+                } message: {
+                    Text("The secret may appear on screen, in history or in logs on " + prompt.account + ". Return stays manual.")
+                }
             }.padding(24)
         }
         .onAppear { focused = true }

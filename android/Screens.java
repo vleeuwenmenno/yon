@@ -499,7 +499,7 @@ final class Screens {
             RadialMenu.settings(card, app);
         }
         private void sudo() {
-            heading(body, "Sudo password");
+            heading(body, "Secret");
             Switch[] toggle = new Switch[1];
             LinearLayout line = item(card(body), R.drawable.ic_key, "Fill from password manager",
                 SudoAssist.ABOUT,

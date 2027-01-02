@@ -36,6 +36,8 @@ final class RadialMenu extends ViewGroup {
     static void set(SharedPreferences prefs, boolean on) {
         prefs.edit().putBoolean(ON, on).apply();
     }
+    // Keep old preference values and the shared icon identifier stable.
+    private static String title(String name) { return name.equals("Sudo") ? "Secret" : name; }
     private static String[] chosen(SharedPreferences prefs) {
         String[] result = DEFAULTS.clone();
         String old = prefs.getString(ITEMS, "");
@@ -64,13 +66,13 @@ final class RadialMenu extends ViewGroup {
             int slot = i;
             LinearLayout row = row(slots);
             fill(text(row, POSITIONS[i], 15, LIGHT));
-            TextView value = text(row, names[i] + "  ▾", 15, ACCENT);
+            TextView value = text(row, title(names[i]) + "  ▾", 15, ACCENT);
             row.setMinimumHeight(dp(card, 48));
             row.setOnClickListener(v -> new AlertDialog.Builder(app).setTitle(POSITIONS[slot])
-                .setSingleChoiceItems(ACTIONS, Arrays.asList(ACTIONS).indexOf(names[slot]), (dialog, index) -> {
+                .setSingleChoiceItems(Arrays.stream(ACTIONS).map(RadialMenu::title).toArray(String[]::new), Arrays.asList(ACTIONS).indexOf(names[slot]), (dialog, index) -> {
                     names[slot] = ACTIONS[index];
                     app.prefs.edit().putString("quick." + POSITIONS[slot], names[slot]).apply();
-                    value.setText(names[slot] + "  ▾");
+                    value.setText(title(names[slot]) + "  ▾");
                     dialog.dismiss();
                 }).show());
         }
@@ -176,7 +178,7 @@ final class RadialMenu extends ViewGroup {
             boolean usable = remote || !name.equals("Sudo");
             int color = name.equals("Ctrl-C") ? DANGER : ACCENT;
             TextView t = new TextView(app);
-            t.setText(name);
+            t.setText(title(name));
             t.setTextColor(color);
             t.setTypeface(MEDIUM);
             t.setGravity(Gravity.CENTER);
