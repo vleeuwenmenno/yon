@@ -21,13 +21,13 @@ final class Screens {
         String host = e.host.indexOf(':') >= 0 && !"444".equals(e.port) ? "[" + e.host + "]" : e.host;
         return e.user + "@" + host + ("444".equals(e.port) ? "" : ":" + e.port);
     }
-    private static TextView publicKey(LinearLayout parent, MainActivity app) {
+    static TextView publicKey(LinearLayout parent, MainActivity app) {
         TextView t = text(parent, app.keyText(), 12.5f, LIGHT);
         t.setTypeface(Typeface.MONOSPACE);
         t.setTextIsSelectable(true);
         return t;
     }
-    private static TextView copy(LinearLayout parent, MainActivity app) {
+    static TextView copy(LinearLayout parent, MainActivity app) {
         TextView[] t = new TextView[1];
         t[0] = button(parent, "Copy public key", false, () -> {
             app.copyKey();
@@ -482,6 +482,7 @@ final class Screens {
                 () -> app.pick(MainActivity.IMPORT));
             item(files, R.drawable.ic_upload, "Export profiles", "Includes tunnels and archive status, never keys",
                 app::export);
+            Onboarding.settings(body, app);
             gap(body, 24);
             TextView version = text(body, "yon " + app.version(), 12, MUTED);
             version.setGravity(Gravity.CENTER);

@@ -142,6 +142,7 @@ struct SettingsView: View {
                         keySections(reader)
                         QuickSettings()
                         profileSection
+                        GuideLink()
                         Text(version)
                             .font(.caption).foregroundColor(Theme.muted).frame(maxWidth: .infinity)
                     }
@@ -299,6 +300,7 @@ struct ImportRow: View {
 struct ImportKeyButton: View {
     static let warningText = "yon keeps a private copy on this phone. A key without a passphrase remains unencrypted until you add one under Key protection. Use only a trusted file."
     @ObservedObject var store: Store
+    var detail = "OpenSSH Ed25519 private key file"
     let imported: (String) -> Void
     @State private var warning = false
     @State private var picking = false
@@ -308,7 +310,7 @@ struct ImportKeyButton: View {
     var body: some View {
         VStack {
             Button { warning = true } label: {
-                ImportRow(title: "Import key", symbol: "plus", detail: "OpenSSH Ed25519 private key file")
+                ImportRow(title: "Import key", symbol: "plus", detail: detail)
             }.disabled(reading)
             if reading { ProgressView("Opening file…") }
             if let problem { Text(problem).foregroundColor(Theme.danger) }

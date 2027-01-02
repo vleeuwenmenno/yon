@@ -968,7 +968,7 @@ struct YonApp: App {
 }
 
 enum Route: Hashable {
-    case new, edit(Profile), settings, importProfiles
+    case new, edit(Profile), settings, importProfiles, guide(GuideStep)
 }
 
 @MainActor
@@ -976,7 +976,7 @@ struct RootView: View {
     @ObservedObject var store: Store
     @ObservedObject var session: Session
     @ObservedObject var console: Console
-    @State private var path: [Route] = []
+    @State private var path: [Route] = FirstLaunch.pending ? [.guide(.welcome)] : []
     /// The terminal to return to after the open page.
     @State private var origin: Front?
     @State private var closing = false
@@ -1001,7 +1001,10 @@ struct RootView: View {
                 console.connect = connect
             }
             .onChange(of: session.visible) { shown in if shown { console.visible = false } }
-            .onChange(of: path) { pages in if pages.isEmpty, let front = origin { show(front) } }
+            .onChange(of: path) { pages in
+                if !pages.contains(where: { if case .guide = $0 { return true } else { return false } }) { FirstLaunch.finish() }
+                if pages.isEmpty, let front = origin { show(front) }
+            }
             .alert("Close the current session?", isPresented: replacing, presenting: session.pending) { profile in
                 Button("Close and connect", role: .destructive) { session.start(profile) }
                 Button("Cancel", role: .cancel) {}
@@ -1025,6 +1028,8 @@ struct RootView: View {
                         case .new: EditorView(store: store, original: nil, connect: connect)
                         case .edit(let profile): EditorView(store: store, original: profile, connect: connect)
                         case .settings, .importProfiles: SettingsView(store: store, session: session, openProfiles: route == .importProfiles)
+                        case .guide(let step):
+                            Onboarding(store: store, step: step, path: $path) { path = []; show(.local) }
                         }
                     }
             }

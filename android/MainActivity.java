@@ -109,8 +109,11 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         header.setPadding(dp(root, 4), 0, dp(root, 4), 0);
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        boolean first = Onboarding.firstLaunch(prefs, home);
         profiles = new Profiles(prefs, home);
         select(null);
+        if (first)
+            visit(new Onboarding(this, false));
         new Thread(this::loadKey).start();
     }
 
@@ -168,6 +171,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             ((Screens.Home) page).refresh();
         else if (page instanceof Screens.Settings)
             ((Screens.Settings) page).refresh();
+        else if (page instanceof Onboarding)
+            ((Onboarding) page).refresh();
     }
     boolean available(String id) {
         return DEVICE.equals(id)
@@ -485,6 +490,10 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         if (old != null)
             stripScroll = old.getScrollX();
         header.removeAllViews();
+        if (page instanceof Onboarding) {
+            ((Onboarding) page).bar(header);
+            return;
+        }
         if (page != null && page.title != null) {
             icon(header, R.drawable.ic_back, "Back", this::back);
             gap(header, 4);
@@ -722,13 +731,22 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         Tunnel.ask(this, entry, tunnel -> open(entry, tunnel));
     }
     /** Leave a form or the settings. */
-    private void back() {
+    void back() {
+        if (page instanceof Onboarding && ((Onboarding) page).back())
+            return;
         Tab to = tabs.contains(origin) ? origin : null;
         if (page instanceof Screens.Editor && ((Screens.Editor) page).changed())
             confirm(this, "Discard changes?", "This connection is not saved.", "Discard", true,
                 () -> select(tabs.contains(to) ? to : null));
         else
             select(to);
+    }
+    /** Skip the welcome guide and return to the tab it was opened over. */
+    void closeGuide() {
+        select(tabs.contains(origin) ? origin : null);
+    }
+    void showProfiles() {
+        select(null);
     }
     boolean localActive() {
         return active != null && active.entry == null;
@@ -858,7 +876,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     public void onBackPressed() {
         if (menu != null)
             closeMenu();
-        else if (page != null && page.title != null)
+        else if (page != null && (page.title != null || page instanceof Onboarding))
             back();
         else if (tabs.isEmpty())
             super.onBackPressed();
