@@ -16,6 +16,14 @@ Open a CI run in GitHub Actions and download the artifact from its summary. The 
 - **android-arm64** contains the Android client. Each run signs with a fresh disposable key. The CI app installs alongside the local preview with separate data. To replace a previous CI build, uninstall that CI app first. This deletes its device key and requires authorizing a new one. Use the local build below to keep the same key across updates.
 - **ios-unsigned** contains the [iPhone preview](#iphone-preview) for iOS 16 or later. Sign it before installation.
 
+## First launch and key protection in Preview 16
+
+On either phone, open **Settings → Help → Welcome guide** to replay setup. New installs show it automatically. Start fresh walks through installing the service on each machine and adding this phone’s public key. Restore lets you import a private key before reviewing profiles. Neither route erases existing data. The local shell works without a server.
+
+Open **Settings → Device key** or **Imported keys** and choose **Key protection**. You can add, change or remove a passphrase without changing the public key on your servers. Enter the current passphrase for a protected key. New passphrases need at least 12 characters. Removing protection leaves the local copy readable to anyone with access to the unlocked app. Protection applies to new logins. It does not lock an open session.
+
+Unlock in the app’s private key prompt. **Save with biometrics** is optional and off by default. Android requires Android 9 or later and a strong biometric. iPhone uses Face ID or Touch ID and needs Keychain access from the signing identity. Changing biometric enrollment can invalidate the saved copy. Keep the passphrase somewhere safe. You can always type it or forget the saved copy in Key protection. There is no passphrase reset for a locked key.
+
 ## Local shell on both phones
 
 Open **Local shell**. Both apps use the same Rust command interpreter and the same editing keys. Type `help` for the list. Tab completes commands and saved profile names. Use Up and Down for the last 100 commands in this tab, Home and End to move, and Ctrl-C to stop. The house minimizes without cancelling. A stopped network operation may take time to finish its last system call.
@@ -51,7 +59,7 @@ The [Android app](../android/) runs the actual Rust client inside a private pseu
 
 ### Move a device key to iPhone
 
-On Android choose **Settings → Device key → Export private key**. Enter a unique passphrase of at least 12 characters twice. Transfer the encrypted OpenSSH file privately and use **Settings → Import key** on iPhone. Choose the imported fingerprint when reviewing profiles or editing a profile. No server change is needed for accounts that already accept this key.
+On Android choose **Settings → Device key → Export private key**. If the device key has a passphrase, enter it first. Enter a separate, unique export passphrase of at least 12 characters twice. Transfer the encrypted OpenSSH file privately and use **Settings → Import key** on iPhone. Choose the imported fingerprint when reviewing profiles or editing a profile. No server change is needed for accounts that already accept this key.
 
 Both devices can now use the same identity. Removing the public key from a server revokes both copies. Prefer separate keys when independent revocation matters. Delete the transfer file after testing and keep the passphrase safe. Profile exports never contain keys.
 
@@ -98,7 +106,7 @@ Tap the grid at the end of the shortcut strip to open the tools. Tap the keyboar
 - **History** searches the current screen and scrollback, including output. It shows up to 50 matching lines. Previous, Next and Ctrl R ask the remote shell for history. The app keeps no separate log of keystrokes.
 - **Themes** changes the palette, text size and font weight for every tab. The settings have the same controls.
 
-The app remembers saved profiles and the last connection details. Its Ed25519 private key is a file in app-private storage excluded from backup. It has no passphrase or hardware protection. Anyone with access to the unlocked app can use it. Remove the public key from the server to revoke new logins. Uninstalling or clearing app data loses the key and remembered host fingerprints. Android may kill background apps, which loses the in-memory session return key. Changing the system font or display size restarts the app screen and ends open sessions.
+The app remembers saved profiles and the last connection details. Its Ed25519 private key is a file in app-private storage excluded from backup. It starts without a passphrase. Anyone with access to the unlocked app can use an unprotected key. Remove the public key from the server to revoke new logins. Uninstalling or clearing app data loses the key and remembered host fingerprints. Android may kill background apps, which loses the in-memory session return key. Changing the system font or display size restarts the app screen and ends open sessions.
 
 ### Quick actions on both phones
 
@@ -133,7 +141,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.6.0-preview15-arm64-v8a.apk
+adb install -r target/packages/yon-0.6.0-preview16-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
@@ -158,7 +166,7 @@ The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) dir
 2. Connect with the host, user and port (444 by default). Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the server before accepting. A changed host key blocks login.
 3. To test reconnects, run `tty`, change networks and check the same shell and terminal are still there. Also try locking and unlocking the phone during a command.
 
-The generated Ed25519 key is an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
+The generated Ed25519 key starts as an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in with an unprotected key. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
 
 This preview supports one local console and one remote session at a time. Android also supports multiple remote tabs and independent tunnel tabs. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
 

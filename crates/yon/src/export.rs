@@ -106,6 +106,23 @@ mod tests {
         assert_eq!(std::fs::read_dir(&device.0).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn startup_preserves_active_changes_only() {
+        let device = Device::new("cleanup");
+        let key = std::fs::File::open(device.0.join("device_key")).unwrap();
+        key.try_lock().unwrap();
+        let tmp = device.0.join("device_key.changing");
+        let orphan = device.0.join("identity-12345678-1234-1234-1234-123456789abc.changing");
+        std::fs::write(&tmp, "active").unwrap();
+        std::fs::write(&orphan, "stale").unwrap();
+        crate::protection::clean_up(&device.0);
+        assert!(tmp.exists() && !orphan.exists());
+        drop(key);
+        crate::protection::clean_up(&device.0);
+        assert!(!tmp.exists());
+    }
+
     #[test]
     fn an_exported_key_opens_only_with_its_passphrase() {
         let device = Device::new("opens");

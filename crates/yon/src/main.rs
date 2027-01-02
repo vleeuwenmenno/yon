@@ -95,6 +95,7 @@ fn main() {
 fn device_key() -> Result<()> {
     use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
     use std::io::Write;
+    protection::clean_up(&system::home());
     let path = system::home().join("device_key");
     let key = if path.try_exists()? {
         PrivateKey::read_openssh_file(&path)?

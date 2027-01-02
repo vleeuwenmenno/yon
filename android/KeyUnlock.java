@@ -107,7 +107,7 @@ final class KeyUnlock {
     /** The number of the question and the fingerprint. Only this tab's own key may be asked for. */
     static String[] question(String json, String id) throws JSONException {
         JSONObject o = new JSONObject(json);
-        String[] q = {o.getString("question"), o.getString("fingerprint")};
+        String[] q = {o.getString("question"), o.getString("fingerprint"), Boolean.toString(o.getBoolean("retry"))};
         if (!q[0].matches("[0-9a-f]{32}") || !id.equals(o.getString("id")) || !q[1].matches("SHA256:[A-Za-z0-9+/]{43}"))
             throw new JSONException("unexpected question");
         return q;
@@ -119,11 +119,10 @@ final class KeyUnlock {
             return;
         }
         String problem = null;
-        if (answered) {
+        if (answered && Boolean.parseBoolean(question[2])) {
             problem = "That passphrase did not unlock the key. Try again.";
             if (fromVault) {
-                vault.forget(id);
-                problem = "The saved passphrase no longer fits this key and was forgotten. Enter the current one.";
+                problem = "Saved passphrase did not unlock this key. Enter the current one.";
             }
         }
         answered = fromVault = false;

@@ -53,6 +53,7 @@ fn key() -> Result<String> {
     ensure!(dir.is_absolute(), "Missing app home");
     system::make_private_dir(&dir)?;
     files::check_access(&dir.metadata()?, true)?;
+    protection::clean_up(&dir);
     let path = dir.join("device_key");
     if !path.try_exists()? {
         let mut seed = [0; 32];
@@ -203,11 +204,15 @@ fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
             }
             return Ok(json!({"key":private.public_key().fingerprint(ssh_key::HashAlg::Sha256).to_string()}));
         }
-        Request::Remove { id } => match std::fs::remove_file(imported(&id)?) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        },
+        Request::Remove { id } => {
+            let path = imported(&id)?;
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            let _ = std::fs::remove_file(path.with_extension("changing"));
+        }
         Request::Close => *session = None,
         Request::Connect { host, user, port, cols, rows, identity, tunnel } => {
             ensure!(

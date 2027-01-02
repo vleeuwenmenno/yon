@@ -270,6 +270,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                     message("Could not remove key");
                     return;
                 }
+                new File(home, id + ".changing").delete();
                 vault.forget(id);
                 prefs.edit().remove(id).apply();
                 refresh();

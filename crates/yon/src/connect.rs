@@ -401,10 +401,11 @@ impl Connector {
             for mut key in batch {
                 if let Some(file) = key.locked().map(|f| f.display().to_string()) {
                     let mut question = format!("Passphrase of {file}: ");
-                    for _ in 0..3 {
+                    for _attempt in 0..3 {
                         #[cfg(target_os = "android")]
                         let passphrase = if let Some(app) = std::env::var_os("YON_KEY_UNLOCK") {
-                            crate::phone::unlock_key(app.as_ref(), rustix::process::getppid(), std::path::Path::new(&file), &key.fingerprint()).await?
+                            crate::phone::unlock_key(app.as_ref(), rustix::process::getppid(), std::path::Path::new(&file), &key.fingerprint(), _attempt != 0)
+                                .await?
                         } else {
                             zeroize::Zeroizing::new(self.ask(question, true).await?)
                         };

@@ -88,9 +88,9 @@ pub async fn check_host(app: &Path, parent: Option<rustix::process::Pid>, server
 }
 
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
-pub async fn unlock_key(app: &Path, parent: Option<rustix::process::Pid>, file: &Path, fingerprint: &str) -> Result<zeroize::Zeroizing<String>> {
+pub async fn unlock_key(app: &Path, parent: Option<rustix::process::Pid>, file: &Path, fingerprint: &str, retry: bool) -> Result<zeroize::Zeroizing<String>> {
     let id = file.file_name().and_then(|v| v.to_str()).context("Missing key name")?;
-    let answer = ask_app(app, parent, serde_json::json!({"id":id,"fingerprint":fingerprint})).await.context("Key unlock cancelled")?;
+    let answer = ask_app(app, parent, serde_json::json!({"id":id,"fingerprint":fingerprint,"retry":retry})).await.context("Key unlock cancelled")?;
     ensure!(!answer.is_empty() && !answer.chars().any(char::is_control), "Invalid passphrase");
     Ok(answer)
 }
@@ -135,10 +135,11 @@ mod tests {
                 stream.read_line(&mut line).await.unwrap();
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(request["id"], "device_key");
+                assert_eq!(request["retry"], true);
                 assert!(request.get("server").is_none());
                 stream.write_all(answer.replace("QUESTION", request["question"].as_str().unwrap()).as_bytes()).await.unwrap();
             };
-            let (result, ()) = tokio::join!(unlock_key(&path, Some(rustix::process::getpid()), Path::new("/private/device_key"), "SHA256:test"), reply);
+            let (result, ()) = tokio::join!(unlock_key(&path, Some(rustix::process::getpid()), Path::new("/private/device_key"), "SHA256:test", true), reply);
             assert_eq!(result.is_ok(), answer == "QUESTION test password");
         }
         std::fs::remove_file(path).unwrap();

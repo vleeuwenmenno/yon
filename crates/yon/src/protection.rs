@@ -43,6 +43,27 @@ pub fn lock(key: &PrivateKey, new: &str) -> Result<PrivateKey> {
     Ok(key.encrypt_with(Cipher::Aes256Ctr, Kdf::Bcrypt { salt, rounds: 24 }, u32::from_ne_bytes(check), new)?)
 }
 
+/// Remove interrupted writes on startup without disturbing a live writer.
+#[cfg(unix)]
+pub fn clean_up(dir: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".changing")) else { continue };
+        if id != "device_key" && !id.strip_prefix("identity-").is_some_and(|s| s.len() == 36 && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')) {
+            continue;
+        }
+        let path = dir.join(id);
+        let _guard = match std::fs::File::open(&path) {
+            Ok(f) if f.try_lock().is_ok() && f.metadata().is_ok_and(|m| path.symlink_metadata().is_ok_and(|p| p.ino() == m.ino())) => Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => continue,
+        };
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
 pub fn change(path: &Path, current: &str, new: &str) -> Result<()> {
     ensure!(!current.is_empty() || !new.is_empty(), "Enter a new passphrase");
     #[cfg(unix)]

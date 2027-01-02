@@ -67,7 +67,7 @@ key=${YON_ANDROID_KEYSTORE:-$HOME/.local/share/yon-android/preview.p12}
 if ! test -f "$key"; then
     (umask 077; mkdir -p "$(dirname "$key")"; keytool -genkeypair -keystore "$key" -alias yon -keyalg RSA -keysize 3072 -validity 7300 -storepass android -dname "CN=yon local preview")
 fi
-apk="target/packages/yon-0.6.0-preview15-$abi.apk"
+apk="target/packages/yon-0.6.0-preview16-$abi.apk"
 if [[ ${YON_ANDROID_CI:-} == 1 ]]; then apk="${apk%.apk}-ci.apk"; fi
 "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --out "$apk" "$out/aligned.apk"
 "$tools/apksigner" verify --verbose "$apk"
