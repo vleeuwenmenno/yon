@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-check}
 [[ $mode == check || $mode == validate || $mode == upload ]]
+if [[ $(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1) -lt 26 ]]; then
+    for developer in /Applications/Xcode_26*.app/Contents/Developer; do
+        if [[ -d $developer ]]; then export DEVELOPER_DIR="$developer"; break; fi
+    done
+fi
 [[ $(xcrun --sdk iphoneos --show-sdk-version | cut -d. -f1) -ge 26 ]]
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 cargo build --release --locked --target aarch64-apple-ios -p yon-ios

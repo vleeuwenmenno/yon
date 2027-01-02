@@ -28,6 +28,10 @@ Open **Settings → Device key** or **Imported keys** and choose **Key protectio
 
 Unlock in the app’s private key prompt. **Save with biometrics** is optional and off by default. Android requires Android 9 or later and a strong biometric. iPhone uses Face ID or Touch ID and needs Keychain access from the signing identity. Changing biometric enrollment can invalidate the saved copy. Keep the passphrase somewhere safe. After saving, the next login asks for biometrics automatically when the key prompt is visible. Cancel to enter the passphrase manually. You can always type it or forget the saved copy in Key protection. There is no passphrase reset for a locked key.
 
+## Preview 18
+
+Both apps bundle Hack Nerd Font Mono regular and bold for the terminal, including folder icons in eza. No server font installation is needed. The privacy policy is under **Settings → Help**. On iPhone, fastfetch shows time since app launch. Android reports device uptime. See the [TestFlight checklist](appstore.md) for the separate distribution build.
+
 ## Local shell on both phones
 
 Open **Local shell**. Both apps use the same Rust command interpreter and the same editing keys. Type `help` for the list. Tab completes commands and saved profile names. Use Up and Down for the last 100 commands in this tab, Home and End to move, and Ctrl-C to stop. The house minimizes without cancelling. A stopped network operation may take time to finish its last system call.
@@ -164,7 +168,7 @@ Expand **Tunnels** on a saved profile to add or edit a rule directly. In the pro
 
 See [Local shell on both phones](#local-shell-on-both-phones) for commands and controls.
 
-The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The remote shortcut bar matches Android. On iOS 17 and later, hold an arrow, page key or Del to repeat. Tap the grid to open Keypad, Snippets, History or Themes. **Keypad → Customize** changes the nine shortcuts. The keyboard button returns to typing. Ctrl and Alt modify one key. Swipe down to read earlier output. Tap or type to return to the live screen. History searches the screen and scrollback and asks before inserting a line. Each remote session keeps up to 4,000 lines in memory, fewer for heavily styled output. Full-screen apps using the alternate screen hide scrollback until you leave them. Previous, Next and Ctrl-R use shell history. Snippets are stored in plain text on the phone. Keep passwords out of them. Use Secret only for a program you trust and the profile for tunnels. The local console keeps its line editing and recall buttons.
+The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and up to eight remote tabs. Return to Profiles to open another connection. Tap a tab to switch or use its × to close only that session. Hold and drag to move the cursor. The remote shortcut bar matches Android. On iOS 17 and later, hold an arrow, page key or Del to repeat. Tap the grid to open Keypad, Snippets, History or Themes. **Keypad → Customize** changes the nine shortcuts. The keyboard button returns to typing. Ctrl and Alt modify one key. Swipe down to read earlier output. Tap or type to return to the live screen. History searches the screen and scrollback and asks before inserting a line. Each remote session keeps up to 4,000 lines in memory, fewer for heavily styled output. Full-screen apps using the alternate screen hide scrollback until you leave them. Previous, Next and Ctrl-R use shell history. Snippets are stored in plain text on the phone. Keep passwords out of them. Use Secret only for a program you trust and the profile for tunnels. The local console keeps its line editing and recall buttons.
 
 1. Copy the device public key to the server account’s `~/.ssh/authorized_keys`.
 2. Connect with the host, user and port (444 by default). Compare the fingerprint with `ssh-keygen -lf /etc/yon/host_key.pub` on the server before accepting. A changed host key blocks login.
@@ -172,7 +176,7 @@ The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) dir
 
 The generated Ed25519 key starts as an unencrypted OpenSSH file in the app’s private Application Support folder. The app requests complete file protection and excludes the folder from backup. Anyone using the unlocked app can log in with an unprotected key. Remove its public key from the server to revoke new logins. Deleting the app loses its key. If iOS ends the process, the session return key is lost.
 
-This preview supports one local console and one remote session at a time. Android also supports multiple remote tabs and independent tunnel tabs. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
+iPhone has one local console alongside up to eight remote tabs. Each tunnel belongs to its remote tab. Android counts local shells and independent tunnel tabs toward its eight-tab limit. Mouse reporting and composing keyboards are unavailable on iPhone. The Linux bridge test covers encrypted login, forwarding, resize and reconnect. Verify new controls on a physical iPhone.
 
 ### Keeping the apps compatible
 

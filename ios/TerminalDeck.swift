@@ -193,7 +193,7 @@ struct TerminalDeck: View {
     }
 
     private func row(_ line: String) -> some View {
-        Text(line).font(.callout.monospaced()).lineLimit(1)
+        Text(line).font(.custom("HackNFM-Regular", size: 16, relativeTo: .callout)).lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10))
     }

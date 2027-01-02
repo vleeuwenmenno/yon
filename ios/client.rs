@@ -456,8 +456,38 @@ async fn run(target: Target, rules: Vec<String>, mut dimensions: (u16, u16), mut
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(default)]
+    tab: String,
+    #[serde(flatten)]
+    request: Request,
+}
+
+#[derive(Default)]
+struct Client {
+    tabs: std::collections::HashMap<String, Session>,
+    out: CString,
+}
+
+impl Client {
+    fn dispatch(&mut self, envelope: Envelope) -> Result<Value> {
+        let Envelope { tab, request } = envelope;
+        if matches!(request, Request::Connect { .. }) {
+            ensure!(!self.tabs.contains_key(&tab), "Already connected");
+            ensure!(self.tabs.len() < 8, "Close a tab first");
+        }
+        let mut session = self.tabs.remove(&tab);
+        let result = call(&mut session, request);
+        if let Some(session) = session {
+            self.tabs.insert(tab, session);
+        }
+        result
+    }
+}
+
 thread_local! {
- static CLIENT:RefCell<(Option<Session>,CString)>=RefCell::new((None,CString::default()));
+ static CLIENT:RefCell<Client>=RefCell::new(Client::default());
 }
 
 /// Dispatch a request on the UI thread. The response lives until its next call.
@@ -467,19 +497,44 @@ thread_local! {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn yon_call(request: *const c_char) -> *const c_char {
-    CLIENT.with_borrow_mut(|(session, out)| {
+    CLIENT.with_borrow_mut(|client| {
         // SAFETY: Swift passes a string within withCString's lifetime.
         let bytes = unsafe { CStr::from_ptr(request) }.to_bytes();
-        let result = serde_json::from_slice(bytes).map_err(anyhow::Error::from).and_then(|r| call(session, r));
+        let result = serde_json::from_slice(bytes).map_err(anyhow::Error::from).and_then(|r| client.dispatch(r));
         let value = result.unwrap_or_else(|e| json!({"error":format!("{e:#}")}));
-        *out = CString::new(value.to_string()).expect("JSON escapes NUL");
-        out.as_ptr()
+        client.out = CString::new(value.to_string()).expect("JSON escapes NUL");
+        client.out.as_ptr()
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tabs_keep_input_and_close_separate() {
+        let mut client = Client::default();
+        let mut receivers = Vec::new();
+        for n in 0..8 {
+            let (input, rx) = mpsc::channel(2);
+            receivers.push(rx);
+            let view = Arc::new(Mutex::new(View { ready: true, ..Default::default() }));
+            client.tabs.insert(n.to_string(), Session { view, input });
+        }
+        let mut send = |r| client.dispatch(serde_json::from_value(r).unwrap());
+        assert!(
+            send(json!({"tab":"9","op":"connect","host":"localhost","user":"demo","port":444,"cols":80,"rows":24}))
+                .unwrap_err()
+                .to_string()
+                .contains("Close a tab")
+        );
+        send(json!({"tab":"2","op":"input","text":"hello"})).unwrap();
+        assert!(matches!(receivers[2].try_recv(), Ok(Request::Input {text}) if text == "hello"));
+        send(json!({"tab":"2","op":"close"})).unwrap();
+        assert!(receivers[2].is_closed());
+        assert!(send(json!({"tab":"2","op":"input","text":"late"})).is_err());
+        assert!(send(json!({"tab":"0","op":"poll"})).is_ok());
+        assert!(!receivers[0].is_closed() && receivers[0].is_empty());
+    }
     #[test]
     fn secret_tracks_the_prompt_not_a_clock_elsewhere() {
         let mut v = View { ready: true, ..Default::default() };

@@ -132,9 +132,9 @@ struct PasswordSheet: View {
     @State private var password = ""
     @State private var confirmVisible = false
     private func insert(anyway: Bool) {
-        guard session.live, session.fresh, session.prompt == prompt.id else { dismiss(); return }
+        guard session.visible, session.live, session.fresh, session.prompt == prompt.id else { dismiss(); return }
         do {
-            try Bridge.call("secret", ["text": password, "frame": prompt.id, "anyway": anyway])
+            try session.call("secret", ["text": password, "frame": prompt.id, "anyway": anyway])
             session.ctrl = false
             session.alt = false
         } catch { session.notice = error.localizedDescription }

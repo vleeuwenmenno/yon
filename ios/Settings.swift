@@ -44,7 +44,7 @@ enum Palette: String, CaseIterable {
 @MainActor
 struct SettingsView: View {
     @ObservedObject var store: Store
-    @ObservedObject var session: Session
+    @ObservedObject var tabs: RemoteTabs
     let openProfiles: Bool
     @State private var started = false
     @State private var localKey: URL?
@@ -77,7 +77,7 @@ struct SettingsView: View {
             if !store.hasKey(id) { Text("Key missing").foregroundColor(Theme.warn) }
             Spacer()
             Button(role: .destructive) { removing = id } label: { Image(systemName: "trash") }
-                .disabled(session.running && session.target?.identity == id)
+                .disabled(tabs.all.contains { $0.running && $0.target?.identity == id })
         }
     }
 
@@ -171,7 +171,7 @@ struct SettingsView: View {
                 if let url { read(url, kind, temporary: true) }
             }.ignoresSafeArea()
         }
-        .sheet(item: $protecting) { KeyProtectionView(key: $0, session: session) }
+        .sheet(item: $protecting) { KeyProtectionView(key: $0, tabs: tabs) }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json, defaultFilename: "yon-profiles") {
             if case .failure(let error) = $0 { problem = error.localizedDescription }
         }

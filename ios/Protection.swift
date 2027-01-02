@@ -258,7 +258,7 @@ struct ProtectedKey: Identifiable {
 @MainActor
 struct KeyProtectionView: View {
     let key: ProtectedKey
-    @ObservedObject var session: Session
+    @ObservedObject var tabs: RemoteTabs
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var encrypted: Bool?
@@ -274,7 +274,7 @@ struct KeyProtectionView: View {
     @State private var problem: String?
 
     /// A login that still needs this key has already read its file.
-    private var connecting: Bool { session.running && !session.ready && session.target?.keyID == key.id }
+    private var connecting: Bool { tabs.all.contains { $0.running && !$0.ready && $0.target?.keyID == key.id } }
 
     var body: some View {
         NavigationStack {

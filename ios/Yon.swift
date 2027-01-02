@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UIKit
 import SafariServices
 import CoreText
@@ -139,7 +140,36 @@ final class Store: ObservableObject {
 }
 
 @MainActor
-final class Session: ObservableObject {
+final class RemoteTabs: ObservableObject {
+    @Published private(set) var all: [Session] = []
+    @Published private(set) var current = Session()
+    private var observers: [UUID: AnyCancellable] = [:]
+
+    func open(_ profile: Profile) {
+        let tab = Session()
+        tab.owner = self
+        observers[tab.id] = tab.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        all.append(tab)
+        select(tab)
+        tab.start(profile)
+    }
+
+    func select(_ tab: Session) {
+        guard all.contains(where: { $0 === tab }) else { return }
+        current.visible = false
+        current = tab
+        tab.visible = true
+    }
+
+    func remove(_ tab: Session) {
+        observers[tab.id] = nil
+        all.removeAll { $0 === tab }
+        if current === tab { current = all.last ?? Session() }
+    }
+}
+
+@MainActor
+final class Session: ObservableObject, Identifiable {
     @Published private(set) var target: Profile?
     @Published private(set) var status = ""
     @Published private(set) var ready = false
@@ -156,8 +186,15 @@ final class Session: ObservableObject {
     @Published var ctrl = false
     @Published var alt = false
     @Published var visible = false
-    /// Waits for the user to agree to close the live session.
-    @Published var pending: Profile?
+    let id = UUID()
+    weak var owner: RemoteTabs?
+
+    @discardableResult
+    func call(_ op: String, _ values: [String: Any] = [:]) throws -> Reply {
+        var request = values
+        request["tab"] = id.uuidString
+        return try Bridge.call(op, request)
+    }
 
     private(set) var screen: Screen?
     private(set) var history = Scrollback()
@@ -172,10 +209,6 @@ final class Session: ObservableObject {
     var live: Bool { ready && !ended && question == nil }
     var running: Bool { target != nil && !ended }
 
-    func request(_ profile: Profile) {
-        if running { pending = profile } else { start(profile) }
-    }
-
     func start(_ profile: Profile) {
         if running { finish() }
         target = profile
@@ -188,7 +221,6 @@ final class Session: ObservableObject {
         notice = nil
         ctrl = false
         alt = false
-        pending = nil
         sent = nil
         screen = nil
         history = Scrollback()
@@ -214,12 +246,12 @@ final class Session: ObservableObject {
                 if let t = target.selectedTunnel {
                     request["tunnel"] = ["phone": t.phone, "host": t.host, "server": t.server] as [String:Any]
                 }
-                try Bridge.call("connect", request)
+                try call("connect", request)
             } else if ready, !passwordOpen, sent != size {
                 sent = size
-                try Bridge.call("resize", ["cols": size.cols, "rows": size.rows])
+                try call("resize", ["cols": size.cols, "rows": size.rows])
             }
-            let reply = try Bridge.call("poll")
+            let reply = try call("poll")
             if let value = reply.status, value != status { status = value }
             if let value = reply.ready, value != ready { ready = value }
             if let value = reply.hidden, hidden != value { hidden = value }
@@ -254,7 +286,7 @@ final class Session: ObservableObject {
         ready = false
         question = nil
         locked = nil
-        _ = try? Bridge.call("close")
+        _ = try? call("close")
     }
 
     func close() {
@@ -263,6 +295,7 @@ final class Session: ObservableObject {
         screen = nil
         history = Scrollback()
         visible = false
+        owner?.remove(self)
     }
 
     /// Checks the passphrase against the key file first, so only one that opens it is saved.
@@ -274,7 +307,7 @@ final class Session: ObservableObject {
         guard locked == prompt else { throw CancellationError() }
         question = nil
         locked = nil
-        do { try Bridge.call("unlock", ["passphrase": value]) }
+        do { try call("unlock", ["passphrase": value]) }
         catch { status = error.localizedDescription; finish(); return }
         guard save else { return }
         do { try await SavedPassphrase.save(key, value) }
@@ -285,7 +318,7 @@ final class Session: ObservableObject {
         guard question != nil else { return }
         question = nil
         do {
-            try Bridge.call("trust", ["accept": accept])
+            try call("trust", ["accept": accept])
         } catch {
             status = error.localizedDescription
             finish()
@@ -293,10 +326,10 @@ final class Session: ObservableObject {
     }
 
     func send(_ text: String) {
-        guard live, !text.isEmpty else { return }
+        guard visible, live, !text.isEmpty else { return }
         grid?.follow()
         do {
-            try Bridge.call("input", ["text": text])
+            try call("input", ["text": text])
             if notice != nil { notice = nil }
         } catch {
             notice = "Input was not delivered: " + error.localizedDescription
@@ -823,13 +856,15 @@ enum Front { case home, local, remote }
 /// What the top bar can do. RootView decides how.
 @MainActor
 struct Desk {
-    let session: Session
+    let tabs: RemoteTabs
+    var session: Session { tabs.current }
+    let select: @MainActor (Session) -> Void
     let console: Console
     let show: @MainActor (Front) -> Void
     /// Opens a page. Going back from it returns to the terminal that was in front.
     let visit: @MainActor (Route) -> Void
     /// Closes the remote session, after a question while it runs.
-    let disconnect: @MainActor () -> Void
+    let disconnect: @MainActor (Session) -> Void
 }
 
 /// Home, the open terminals, options for the one in front and the settings. Home keeps a terminal running.
@@ -888,22 +923,25 @@ struct TopBar<Options: View>: View {
                     if console.open {
                         chip("Local", .local, state: console.busy ? "running a command" : "open", Theme.live) { console.close() }
                     }
-                    if let target = session.target {
-                        chip((session.ended ? "Ended · " : "") + target.title, .remote, state: session.status,
-                             session.ended ? Theme.muted : session.live ? Theme.live : Theme.warn) { desk.disconnect() }
+                    ForEach(desk.tabs.all) { tab in
+                        if let target = tab.target {
+                            chip((tab.ended ? "Ended · " : "") + target.title, .remote, state: tab.status,
+                                 tab.ended ? Theme.muted : tab.live ? Theme.live : Theme.warn, tab: tab) { desk.disconnect(tab) }
+                        }
                     }
                 }
             }
-            .onAppear { reader.scrollTo(front) }
+            .onAppear { reader.scrollTo(front == .local ? "local" : session.id.uuidString) }
+            .onChange(of: session.id) { id in reader.scrollTo(id.uuidString) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func chip(_ title: String, _ id: Front, state: String, _ dot: Color,
+    private func chip(_ title: String, _ id: Front, state: String, _ dot: Color, tab: Session? = nil,
                       close: @escaping @MainActor () -> Void) -> some View {
-        let on = front == id
+        let on = front == id && (tab == nil || tab === session)
         return HStack(spacing: 0) {
-            Button { desk.show(id) } label: {
+            Button { if let tab { desk.select(tab) } else { desk.show(id) } } label: {
                 HStack(spacing: 8) {
                     Circle().fill(dot).frame(width: 7, height: 7)
                     Text(title.count > 20 ? String(title.prefix(19)) + "…" : title).font(.subheadline.weight(.medium)).lineLimit(1)
@@ -928,7 +966,7 @@ struct TopBar<Options: View>: View {
                     .padding(.vertical, 5)
             }
         }
-        .id(id)
+        .id(tab?.id.uuidString ?? "local")
     }
 }
 
@@ -958,12 +996,12 @@ struct YonApp: App {
     static let started = ContinuousClock.now
     init() { _ = Self.started }
     @StateObject private var store = Store()
-    @StateObject private var session = Session()
+    @StateObject private var tabs = RemoteTabs()
     @StateObject private var console = Console()
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store, session: session, console: console)
+            RootView(store: store, tabs: tabs, console: console)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
         }
@@ -977,20 +1015,22 @@ enum Route: Hashable {
 @MainActor
 struct RootView: View {
     @ObservedObject var store: Store
-    @ObservedObject var session: Session
+    @ObservedObject var tabs: RemoteTabs
+    private var session: Session { tabs.current }
     @ObservedObject var console: Console
     @State private var path: [Route] = FirstLaunch.pending ? [.guide(.welcome)] : []
     /// The terminal to return to after the open page.
     @State private var origin: Front?
-    @State private var closing = false
-
-    private var replacing: Binding<Bool> {
-        Binding(get: { session.pending != nil }, set: { if !$0 { session.pending = nil } })
-    }
+    @State private var closing: Session?
+    @State private var full = false
 
     private var desk: Desk {
-        Desk(session: session, console: console, show: show, visit: visit) {
-            if session.running { closing = true } else { session.close() }
+        Desk(tabs: tabs, select: { tab in
+            dropKeyboard()
+            console.visible = false
+            tabs.select(tab)
+        }, console: console, show: show, visit: visit) { tab in
+            if tab.running { closing = tab } else { tab.close() }
         }
     }
 
@@ -1008,17 +1048,14 @@ struct RootView: View {
                 if !pages.contains(where: { if case .guide = $0 { return true } else { return false } }) { FirstLaunch.finish() }
                 if pages.isEmpty, let front = origin { show(front) }
             }
-            .alert("Close the current session?", isPresented: replacing, presenting: session.pending) { profile in
-                Button("Close and connect", role: .destructive) { session.start(profile) }
+            .alert("Eight remote tabs open", isPresented: $full) {
+                Button("OK", role: .cancel) {}
+            } message: { Text("Close a tab before connecting to another machine.") }
+            .alert("Disconnect?", isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }), presenting: closing) { tab in
+                Button("Disconnect", role: .destructive) { tab.close() }
                 Button("Cancel", role: .cancel) {}
-            } message: { profile in
-                Text("Connecting to \(profile.title) ends the session with \(session.target?.title ?? "the server").")
-            }
-            .alert("Disconnect?", isPresented: $closing) {
-                Button("Disconnect", role: .destructive) { session.close() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This ends the session with \(session.target?.title ?? "the server").")
+            } message: { tab in
+                Text("This ends the session with \(tab.target?.title ?? "the server").")
             }
     }
 
@@ -1030,7 +1067,7 @@ struct RootView: View {
                         switch route {
                         case .new: EditorView(store: store, original: nil, connect: connect)
                         case .edit(let profile): EditorView(store: store, original: profile, connect: connect)
-                        case .settings, .importProfiles: SettingsView(store: store, session: session, openProfiles: route == .importProfiles)
+                        case .settings, .importProfiles: SettingsView(store: store, tabs: tabs, openProfiles: route == .importProfiles)
                         case .guide(let step):
                             Onboarding(store: store, step: step, path: $path) { path = []; show(.local) }
                         }
@@ -1043,7 +1080,7 @@ struct RootView: View {
                     .zIndex(1)
             }
             if session.visible {
-                TerminalView(session: session, desk: desk)
+                TerminalView(session: session, desk: desk).id(session.id)
                     .transition(.move(edge: .trailing))
                     .zIndex(2)
             }
@@ -1090,8 +1127,10 @@ struct RootView: View {
         dropKeyboard()
         origin = nil
         path = []
+        guard tabs.all.count < 8 else { full = true; return }
         store.remember(profile)
-        session.request(profile)
+        console.visible = false
+        tabs.open(profile)
     }
 }
 
@@ -1185,11 +1224,11 @@ struct HomeView: View {
         }.buttonStyle(.plain)
     }
 
-    private func open(_ profile: Profile) -> Bool { session.running && session.target?.id == profile.id }
+    private func opened(_ profile: Profile) -> Session? { desk.tabs.all.first { $0.running && $0.target?.id == profile.id } }
 
     /// A session that matches the profile as it is now comes back to the front.
     private func tap(_ profile: Profile) {
-        if session.running, session.target == profile { desk.show(.remote) } else { connect(profile) }
+        if let tab = desk.tabs.all.first(where: { $0.running && $0.target == profile }) { desk.select(tab) } else { connect(profile) }
     }
 
     private var welcome: some View {
@@ -1219,7 +1258,7 @@ struct HomeView: View {
                             Text(profile.title).font(.headline).foregroundColor(Theme.light)
                             Text(profile.address).font(.subheadline).foregroundColor(Theme.muted)
                             if !store.available(profile) { Text("Choose a key first").font(.caption).foregroundColor(Theme.warn) }
-                            if open(profile) {
+                            if let session = opened(profile) {
                                 Text(session.question == nil ? "● Open session" : "● Waiting for your answer")
                                     .font(.caption).foregroundColor(session.live ? Theme.live : Theme.warn)
                             }
@@ -1230,7 +1269,7 @@ struct HomeView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Connect to \(profile.title), \(profile.address)" + (open(profile) ? ", open" : ""))
+                .accessibilityLabel("Connect to \(profile.title), \(profile.address)" + (opened(profile) != nil ? ", open" : ""))
                 Button { path.append(.edit(profile)) } label: {
                     Image(systemName: saved ? "pencil" : "square.and.arrow.down")
                         .foregroundColor(Theme.muted)
@@ -1480,7 +1519,7 @@ struct TerminalView: View {
                 .onChange(of: session.live) { if !$0 { wheel = nil; password = nil; paste = nil } }
                 .sheet(item: $password, onDismiss: {
                     session.passwordOpen = false
-                    _ = try? Bridge.call("watchsecret", ["active": false])
+                    _ = try? session.call("watchsecret", ["active": false])
                 }) { prompt in
                     PasswordSheet(prompt: prompt, session: session).presentationDetents([.medium, .large])
                 }
@@ -1518,7 +1557,7 @@ struct TerminalView: View {
             }
             TextSizeButtons()
             if !session.ended {
-                Button(role: .destructive) { desk.disconnect() } label: { Label("Disconnect", systemImage: "xmark") }
+                Button(role: .destructive) { desk.disconnect(session) } label: { Label("Disconnect", systemImage: "xmark") }
             }
         } label: { BarIcon("ellipsis.circle") }
         .accessibilityLabel("Session options")
@@ -1548,7 +1587,7 @@ struct TerminalView: View {
             return
         }
         session.passwordOpen = true
-        _ = try? Bridge.call("watchsecret", ["active": true])
+        _ = try? session.call("watchsecret", ["active": true])
         password = PasswordPrompt(id: frame, account: target.address, concealed: session.concealed)
     }
 
