@@ -95,7 +95,7 @@ final class HostCheck {
         // Nothing more comes. This ends when the client leaves, answered or not.
         in.read();
     }
-    private static String line(InputStream in) throws IOException {
+    static String line(InputStream in) throws IOException {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
         for (int c; (c = in.read()) != '\n';) {
             if (c < 0 || line.size() == MAX_QUESTION)

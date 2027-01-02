@@ -48,6 +48,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         TextView browser;
         /** Only for remote tabs. Its card hides the terminal, which takes no input until the answer. */
         HostCheck check;
+        KeyUnlock unlock;
         LocalShell local;
         View card;
         Tab(Entry e, Tunnel tunnel) {
@@ -73,6 +74,9 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     private SudoAssist sudo;
     private RadialMenu menu;
     private KeyExport keyExport;
+    private KeyProtection keyProtection;
+    private KeyTool keyTool;
+    private KeyVault vault;
     /** The encrypted device key, until the user has chosen where to save it. */
     private byte[] lockedKey;
 
@@ -82,6 +86,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         prefs = getPreferences(MODE_PRIVATE);
         executable = getApplicationInfo().nativeLibraryDir + "/libyon.so";
         home = getNoBackupFilesDir().getAbsolutePath();
+        keyTool = new KeyTool(executable, home);
+        vault = new KeyVault(this);
         root = column(this);
         root.setBackgroundColor(BG);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -244,7 +250,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     void askKey() {
         confirm(this, "Import OpenSSH Ed25519 key?",
             "yon keeps a private copy on this phone. A key without a passphrase remains "
-                + "unencrypted. Use only a trusted file.",
+                + "unencrypted until you add one under Key protection. Use only a trusted file.",
             "Choose file", false, () -> pick(KEY));
     }
     void removeKey(String id) {
@@ -259,6 +265,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                     message("Could not remove key");
                     return;
                 }
+                vault.forget(id);
                 prefs.edit().remove(id).apply();
                 refresh();
             });
@@ -274,12 +281,33 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             message(keyText());
             return;
         }
+        new Thread(() -> {
+            Boolean encrypted = keyTool.encrypted(DEVICE);
+            runOnUiThread(() -> exportKey(encrypted));
+        }, "KeyExport").start();
+    }
+    private void exportKey(Boolean encrypted) {
+        if (isFinishing() || isDestroyed())
+            return;
+        if (encrypted == null) {
+            message("Could not read the key");
+            return;
+        }
         if (keyExport != null)
             keyExport.cancel();
-        keyExport = new KeyExport(this, executable, home, file -> {
+        keyExport = new KeyExport(this, keyTool, encrypted, file -> {
             lockedKey = file;
             pick(EXPORT_KEY);
         });
+    }
+    void protectKey(String id) {
+        if (!available(id)) {
+            message(DEVICE.equals(id) ? keyText() : "Choose an available key");
+            return;
+        }
+        if (keyProtection != null)
+            keyProtection.cancel();
+        keyProtection = new KeyProtection(this, keyTool, vault, id);
     }
     void pick(int request) {
         boolean create = request == EXPORT || request == EXPORT_KEY;
@@ -575,6 +603,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             next.animate().alpha(1).setDuration(130);
         } else
             deck.applyLook();
+        shield();
         bar();
         if (tab != null && session.isRunning() && tab.card == null) {
             terminal.requestFocus();
@@ -588,9 +617,14 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 tab.card.requestFocus();
         }
     }
+    /** Keep a passphrase field out of screenshots and the list of recent apps. */
+    private void shield() {
+        boolean on = active != null && active.unlock != null && active.card != null && active.unlock.asking();
+        getWindow().setFlags(on ? WindowManager.LayoutParams.FLAG_SECURE : 0, WindowManager.LayoutParams.FLAG_SECURE);
+    }
     /** A tab behind another one keeps its question until it is in front. */
-    private HostCheck hostCheck(Tab tab, View screen) {
-        return new HostCheck(this, home, new HostCheck.Place() {
+    private HostCheck.Place place(Tab tab, View screen, String purpose) {
+        return new HostCheck.Place() {
             public void show(View card) {
                 tab.card = card;
                 tab.pad.stop();
@@ -600,17 +634,18 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 if (tab == active)
                     front(tab, null);
                 else
-                    message(tab.title + " is waiting. Open its tab to check the server.");
+                    message(tab.title + " is waiting. Open its tab to " + purpose + ".");
             }
             public void hide(View card) {
                 tab.card = null;
                 tab.page.removeView(card);
                 screen.setVisibility(View.VISIBLE);
                 tab.tools.setVisibility(View.VISIBLE);
+                shield();
                 if (tab == active && tab.process.isRunning() && !isDestroyed())
                     keyboard();
             }
-        });
+        };
     }
     void startTunnel() {
         if (active != null && active.entry != null && active.process.isRunning())
@@ -787,14 +822,18 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         screen.addView(cursor, indicator);
         terminal.setOnTouchListener(RadialMenu.watch(this, terminal, cursor, e1 -> openMenu(tab, e1)));
         if (e != null) {
-            tab.check = hostCheck(tab, screen);
-            env = Arrays.copyOf(env, env.length + 1);
-            env[env.length - 1] = tab.check.variable();
+            tab.check = new HostCheck(this, home, place(tab, screen, "check the server"));
+            tab.unlock = new KeyUnlock(this, keyTool, vault, e.key, place(tab, screen, "unlock its key"));
+            env = Arrays.copyOf(env, env.length + 2);
+            env[env.length - 2] = tab.check.variable();
+            env[env.length - 1] = tab.unlock.variable();
         }
         TerminalSession session = tab.process = new TerminalSession(executable,
             e == null ? home + "/console" : home, args, env, 4000, this);
         if (tab.check != null)
             tab.check.start(session);
+        if (tab.unlock != null)
+            tab.unlock.start(session);
         if (tab.local != null) tab.local.start(session);
         terminal.attachSession(session);
         tabs.add(tab);
@@ -876,9 +915,14 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             sudo.cancel();
         if (keyExport != null)
             keyExport.cancel();
+        if (keyProtection != null)
+            keyProtection.cancel();
+        vault.cancel();
         for (Tab t : tabs) {
             if (t.check != null)
                 t.check.cancel();
+            if (t.unlock != null)
+                t.unlock.cancel();
             if (t.local != null || t.process.isRunning())
                 stopTab(t);
         }
@@ -927,6 +971,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
                 if (t.local != null) t.local.close();
                 if (t.check != null)
                     t.check.cancel();
+                if (t.unlock != null)
+                    t.unlock.cancel();
                 if (t.closing) {
                     discard(t);
                     return;

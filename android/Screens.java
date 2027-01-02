@@ -429,6 +429,7 @@ final class Screens {
 
     /** Appearance, keys and the profile file. */
     static final class Settings extends Page {
+        private static final String PROTECTION = "Add, change or remove its passphrase, or save it with biometrics.";
         private final MainActivity app;
         Settings(MainActivity app) {
             super(app, "Settings");
@@ -451,6 +452,8 @@ final class Screens {
             item(card(body), R.drawable.ic_upload, "Export private key",
                 "An encrypted file for your other device. Profiles are exported separately, without keys.",
                 app::exportKey);
+            gap(body, 10);
+            item(card(body), R.drawable.ic_key, "Key protection", PROTECTION, () -> app.protectKey(DEVICE));
             heading(body, "Imported keys");
             LinearLayout keys = card(body);
             for (String id : app.importedKeys()) {
@@ -467,6 +470,8 @@ final class Screens {
                 line.setPadding(line.getPaddingLeft(), 0, dp(this, 4), 0);
                 icon(line, R.drawable.ic_delete, "Remove key " + app.keyName(id), () -> app.removeKey(id))
                     .setImageTintList(ColorStateList.valueOf(MUTED));
+                button(keys, "Key protection", false, () -> app.protectKey(id))
+                    .setContentDescription("Key protection for " + app.keyName(id));
             }
             item(keys, R.drawable.ic_add, "Import key", "OpenSSH Ed25519 private key file", app::askKey);
             menu();
