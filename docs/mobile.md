@@ -7,6 +7,20 @@ Open a CI run in GitHub Actions and download the artifact from its summary. The 
 - **android-arm64** contains the Android client. Each run signs with a fresh disposable key. The CI app installs alongside the local preview with separate data. To replace a previous CI build, uninstall that CI app first. This deletes its device key and requires authorizing a new one. Use the local build below to keep the same key across updates.
 - **ios-unsigned** contains the [iPhone preview](#iphone-preview) for iOS 16 or later. Sign it before installation.
 
+## Local shell on both phones
+
+Open **Local shell**. Both apps use the same Rust command interpreter and the same editing keys. Type `help` for the list. Tab completes commands and saved profile names. Use Up and Down for the last 100 commands in this tab, Home and End to move, and Ctrl-C to stop. The house minimizes without cancelling. A stopped network operation may take time to finish its last system call.
+
+- `yon --profiles` lists active profiles. `yon "My laptop"` opens a remote tab using its saved identity. Rename duplicate profiles first. `yon user@host` starts a new connection using the device key. Check new server fingerprints in the app. Use the profile controls for tunnels.
+- `fastfetch` shows device information. Try `dig example.com MX`, `nslookup example.com`, `ip addr`, `whois example.com` and `nc -vz example.com 443`. DNS uses the system resolver unless you specify a server. Android before 10 has limited record support. The iPhone resolver may report missing names and missing records alike.
+- `ping -c 3 example.com` uses ICMP where allowed and labels its TCP fallback. Use `ping -T 443 example.com` to request TCP. `traceroute example.com` requires ICMP and shows numeric addresses. VPNs and routers may hide hops.
+- `curl -I https://example.com` prints headers. `wget -O page https://example.com` saves a new file. Type `curl --help` or `wget --help` for supported options. Downloads are limited to 100 MiB per file and text reads to 1 MiB. `fast` measures a Cloudflare download of up to 25.2 MB, independent of FAST.com.
+- `speedtest` measures five TCP connects to speed.cloudflare.com, then sizes three downloads and three uploads from two small probes. Budget up to 31 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. These short transfers include TCP slow start and can understate sustained speed on fast or distant links. Press Ctrl-C to stop.
+
+Try `echo hello | tee greeting | grep hello`, then `cat greeting`. Use up to eight stages. The flat workspace persists between sessions. Only plain filenames are accepted. New files never replace existing ones. Filters implement common options only. For example, `less` prints to scrollback, `awk` supports printing a field, and `tar` creates and lists archives.
+
+Preview 12 replaces Android’s system shell. Old files remain in the previous private work directory and are inaccessible from this console. Neither phone runs arbitrary programs, fish, scripts or package managers. The console workspace sits outside the key and profile directories.
+
 ## Android preview
 
 The [Android app](../android/) runs the actual Rust client inside a private pseudoterminal. The terminal view and emulator come from [Termux](https://github.com/termux/termux-app/tree/e61a5bec9cb0a4b69476c35d08381a3ab94c6c4d). The APK contains the client, the terminal and their licenses. No separate Termux installation or desktop relay is needed. This is a local preview for 0.5.0 servers.
@@ -21,15 +35,6 @@ The [Android app](../android/) runs the actual Rust client inside a private pseu
 On Android choose **Settings → Device key → Export private key**. Enter a unique passphrase of at least 12 characters twice. Transfer the encrypted OpenSSH file privately and use **Settings → Import key** on iPhone. Choose the imported fingerprint when reviewing profiles or editing a profile. No server change is needed for accounts that already accept this key.
 
 Both devices can now use the same identity. Removing the public key from a server revokes both copies. Prefer separate keys when independent revocation matters. Delete the transfer file after testing and keep the passphrase safe. Profile exports never contain keys.
-
-### Local shell
-
-Tap **Local shell** to run Android’s `/system/bin/sh` in a tab. Its home folder persists inside yon. Commands run as the app and can read its keys, profiles and settings. Only run code you trust. The shell uses the programs supplied by the phone, without a package manager or root access.
-
-- `yon --profiles` lists active profiles. `yon "My laptop"` uses the address, user, port and identity saved in the app. Changes apply on the next invocation. Rename duplicate profiles to disambiguate them. For names like `stat` use `yon --profile stat`.
-- `yon user@host` uses the device key by default. The usual options, single commands and forwarding work here too. A new server is confirmed by typing yes or no.
-- `ping -c 3 example.com` uses Android’s ping when available. `dig example.com MX` queries Android’s configured DNS resolver. Without a type it requests A records.
-- `speedtest` measures five TCP connects to speed.cloudflare.com, then sizes three downloads and three uploads from two small probes. Budget up to 31 MB plus overhead. It reports medians and mean absolute change between successive connect times (jitter). Rates exclude TLS setup and include the upload acknowledgement. These short transfers include TCP slow start and can understate sustained speed on fast or distant links. Press Ctrl-C to stop.
 
 ### Tabs and screens
 
@@ -109,7 +114,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.5.0-preview11-arm64-v8a.apk
+adb install -r target/packages/yon-0.5.0-preview12-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.
@@ -126,7 +131,7 @@ For sudo, double-tap the remote terminal and choose **Sudo**. Enable fill if pro
 
 Expand **Tunnels** on a saved profile to add or edit a rule directly. In the profile editor, save the profile to keep changes. Tap a rule to connect with that single tunnel bound to iPhone loopback. Open the page inside yon to keep forwarding active. Other apps can reach the port, but iOS can suspend yon in the background. If forwarding stops, reconnect from the profile. Closing the shell stops forwarding.
 
-**Local console** has an inline prompt, scrollback and in-memory history. Use Up and Down to recall commands, Home and End to move, and Ctrl-C to stop. Network cancellation takes effect between reads and writes. The house minimizes either tab without stopping it. The gear opens Settings. Use `yon --profiles`, `yon "My laptop"`, `yon user@host`, `dig HOST` for resolved IP addresses, `ping HOST [PORT]` for a TCP connection time including DNS (default port 443), or `speedtest` for the same Cloudflare transfer sizes as Android. There is no system shell, package manager or external program execution.
+See [Local shell on both phones](#local-shell-on-both-phones) for commands and controls.
 
 The [SwiftUI app](../ios/Yon.swift) uses the [Rust client](../ios/client.rs) directly. It supports saved profiles, quick connect and one live terminal. Return to Profiles to keep the current shell open. Connecting elsewhere asks before closing it. Hold and drag to move the cursor. The remote shortcut bar matches Android. On iOS 17 and later, hold an arrow, page key or Del to repeat. Tap the grid to open Keypad, Snippets, History or Themes. **Keypad → Customize** changes the nine shortcuts. The keyboard button returns to typing. Ctrl and Alt modify one key. Swipe down to read earlier output. Tap or type to return to the live screen. History searches the screen and scrollback and asks before inserting a line. Each remote session keeps up to 4,000 lines in memory, fewer for heavily styled output. Full-screen apps using the alternate screen hide scrollback until you leave them. Previous, Next and Ctrl-R use shell history. Snippets are stored in plain text on the phone. Keep passwords out of them. Use Sudo only after starting sudo yourself and the profile for tunnels. The local console keeps its line editing and recall buttons.
 

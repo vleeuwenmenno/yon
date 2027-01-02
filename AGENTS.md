@@ -26,7 +26,7 @@ Expand Tunnels on a profile with no rules and one with saved rules. Check save, 
 
 ## Platform differences
 
-Android MainActivity.java and Screens.java manage multiple shells and independent tunnel tabs. TerminalDeck.java and RadialMenu.java own the keypad and four quick actions. Android has a local system shell with access to app data. Verify that closing it stops foreground and background jobs.
+Android MainActivity.java and Screens.java manage multiple shells and independent tunnel tabs. TerminalDeck.java and RadialMenu.java own the keypad and four quick actions. Both phones use crates/console for the local shell. Keep commands, flags, output, completion and file restrictions shared. Android uses a PTY adapter and iPhone uses the JSON bridge. Test a long line across output chunks, cancelling a transfer, closing the tab and opening a saved profile by name. Verify that console file operations cannot reach app keys, profiles or trust files.
 
 iPhone Yon.swift supports one remote session alongside LocalConsole.swift. A tunnel belongs to its remote shell. Quick.swift has four configurable positions. TerminalDeck.swift and Keys.swift mirror the Android shortcut strip and keypad. Run tests/mobile_keys.swift from the repository root as in CI. Run tests/mobile_scrollback.swift as in CI. On both phones check History searches earlier output, keyboard toggles preserve numbered lines and new sessions clear history. The local console keeps dedicated editing keys. The local console runs built-in commands only. Mouse reporting and composing keyboards still differ. Check the same profile aliases, history, editing, Ctrl-C and speedtest cancellation on both platforms. A speed test can use about 31 MB plus overhead and measures short transfers.
 

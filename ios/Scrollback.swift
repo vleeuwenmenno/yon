@@ -63,6 +63,7 @@ struct Reply: Decodable {
     let prompt: UInt64?
     let screen: Screen?
     let history: [Past]?
+    let choices: [String]?
 }
 
 struct Past: Decodable {

@@ -33,4 +33,5 @@ crossterm_winapi = "0.9.1"
 ssh-key = { version = "0.6.7", default-features = false, features = ["getrandom"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-attohttpc = { version = "0.30.1", default-features = false, features = ["tls-rustls-webpki-roots"] }
+yon-console = { path = "../console" }
+unicode-width = "0.2"

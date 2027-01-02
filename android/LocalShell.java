@@ -1,55 +1,87 @@
 package sh.yon.terminal;
 
+import android.app.ActivityManager;
 import android.content.Context;
-import android.system.ErrnoException;
-import android.system.Os;
+import android.net.*;
+import android.os.Build;
+import android.os.SystemClock;
+import com.termux.terminal.TerminalSession;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
-/** The shell works in its own directory, with commands pointing to the signed APK binaries. */
+/** The local command interpreter can request a new tab over its own private socket.
+ * Screen contents and downloaded data can never trigger a connection. */
 final class LocalShell {
-    private LocalShell() {}
+    private final MainActivity app;
+    private final File path;
+    private LocalSocket bound;
+    private LocalServerSocket server;
+    private volatile boolean closed;
 
-    // A shell waiting on a foreground job defers its TERM trap. Release that job first.
-    static void stopForeground(int pid) {
-        try (BufferedReader stat = new BufferedReader(new FileReader("/proc/" + pid + "/stat"))) {
-            String line = stat.readLine();
-            if (line == null) return;
-            // Fields after the parenthesized name start at state, then ppid, pgrp, sid, tty, tpgid.
-            String[] fields = line.substring(line.lastIndexOf(')') + 2).split(" ");
-            int group = Integer.parseInt(fields[5]);
-            if (Integer.parseInt(fields[3]) == pid && group > 1 && group != pid)
-                Os.kill(-group, android.system.OsConstants.SIGHUP);
-        } catch (IOException | ErrnoException | IndexOutOfBoundsException | NumberFormatException ignored) {
-            // The session or foreground job may already have exited.
+    LocalShell(MainActivity app, String home) throws IOException {
+        this.app = app;
+        File dir = new File(home,"console");
+        if (!dir.mkdir() && !dir.isDirectory()) throw new IOException();
+        path = new File(home,"local-" + UUID.randomUUID().toString().substring(0,12));
+        try {
+            bound = new LocalSocket();
+            bound.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
+            server = new LocalServerSocket(bound.getFileDescriptor());
+        } catch (IOException e) {
+            close();
+            throw e;
         }
     }
 
-    static String[] prepare(Context app, String home) throws IOException {
-        File bin = new File(home, "bin");
-        File work = new File(home, "work");
-        if ((!bin.mkdirs() && !bin.isDirectory()) || (!work.mkdirs() && !work.isDirectory()))
-            throw new IOException("Cannot create shell directories");
-        for (String name : new String[] {"yon", "dig"}) {
-            File command = new File(bin, name);
-            String executable = app.getApplicationInfo().nativeLibraryDir + "/lib" + name + ".so";
+    String[] environment(String home) {
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        app.getSystemService(ActivityManager.class).getMemoryInfo(info);
+        String device = "  OS         Android " + Build.VERSION.RELEASE
+            + "\n  Device     " + Build.MODEL
+            + "\n  CPU        " + Build.SUPPORTED_ABIS[0] + " · " + Runtime.getRuntime().availableProcessors() + " cores"
+            + "\n  Memory     " + (info.totalMem >> 20) + " MiB"
+            + "\n  Storage    " + (path.getParentFile().getUsableSpace() >> 30) + " GiB free"
+            + "\n  Uptime     " + SystemClock.elapsedRealtime()/60000 + " min";
+        return new String[] {"HOME=" + home + "/console", "TERM=xterm-256color", "LANG=C.UTF-8",
+            "YON_PROFILES=" + home + "/profiles.json", "YON_LOCAL=" + path, "YON_DEVICE=" + device};
+    }
+
+    void start(TerminalSession session) {
+        new Thread(() -> {
             try {
-                File next = new File(bin, name + ".new");
-                next.delete();
-                Os.symlink(executable, next.getPath());
-                Os.rename(next.getPath(), command.getPath());
-            } catch (ErrnoException e) {
-                throw new IOException(e);
+                while (!closed) {
+                    try (LocalSocket peer = server.accept()) {
+                        Credentials cred = peer.getPeerCredentials();
+                        if (cred.getUid() != android.os.Process.myUid()) continue;
+                        peer.setSoTimeout(2000);
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        int c;
+                        while (bytes.size() <= 512 && (c = peer.getInputStream().read()) >= 0) bytes.write(c);
+                        if (bytes.size() > 512) continue;
+                        String name = bytes.toString(StandardCharsets.UTF_8.name());
+                        app.runOnUiThread(() -> {
+                            if (!closed && session.isRunning() && cred.getPid() == session.getPid())
+                                app.localConnect(session, name);
+                        });
+                    } catch (java.net.SocketTimeoutException ignored) {}
+                }
+            } catch (IOException ignored) {
+                // Closing the tab ends accept().
             }
+        }, "LocalShell").start();
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        if (server != null) {
+            try {
+                android.system.Os.shutdown(bound.getFileDescriptor(), android.system.OsConstants.SHUT_RDWR);
+            } catch (android.system.ErrnoException ignored) {}
         }
-        File rc = new File(home, "shell.rc");
-        try (InputStream input = app.getAssets().open("shell.rc");
-             FileOutputStream out = new FileOutputStream(rc)) {
-            byte[] buf = new byte[4096];
-            for (int n; (n = input.read(buf)) != -1;) out.write(buf, 0, n);
-        }
-        return new String[] {"HOME=" + work, "SHELL=/system/bin/sh", "USER=android",
-            "PATH=" + bin + ":/system/bin", "ENV=" + rc, "TERM=xterm-256color", "LANG=C.UTF-8",
-            "TMPDIR=" + app.getCacheDir(), "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + home + "/.config",
-            "XDG_STATE_HOME=" + home + "/.local/state", "YON_PROFILES=" + home + "/profiles.json"};
+        try { if (bound != null) bound.close(); } catch (IOException ignored) {}
+        try { if (server != null) server.close(); } catch (IOException ignored) {}
+        path.delete();
     }
 }

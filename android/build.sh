@@ -35,8 +35,6 @@ cargo build --release --locked -p yon --target "$target"
 lib=$out/lib/$abi
 mkdir -p "$lib" "$out/assets" "$out/classes" "$out/gen"
 cp "target/$target/release/yon" "$lib/libyon.so"
-"$cc" -O2 -Wall -Werror -Wl,-z,max-page-size=16384 android/dig.c -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ -landroid -o "$lib/libdig.so"
-cp android/shell.rc "$out/assets/"
 "$cc" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 "$out/terminal-emulator/src/main/jni/termux.c" -o "$lib/libtermux.so"
 cp LICENSE "$out/assets/LICENSE"
 cp "$out/LICENSE.md" "$out/assets/TERMUX.md"
@@ -61,7 +59,7 @@ key=${YON_ANDROID_KEYSTORE:-$HOME/.local/share/yon-android/preview.p12}
 if ! test -f "$key"; then
     (umask 077; mkdir -p "$(dirname "$key")"; keytool -genkeypair -keystore "$key" -alias yon -keyalg RSA -keysize 3072 -validity 7300 -storepass android -dname "CN=yon local preview")
 fi
-apk="target/packages/yon-0.5.0-preview11-$abi.apk"
+apk="target/packages/yon-0.5.0-preview12-$abi.apk"
 if [[ ${YON_ANDROID_CI:-} == 1 ]]; then apk="${apk%.apk}-ci.apk"; fi
 "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --out "$apk" "$out/aligned.apk"
 "$tools/apksigner" verify --verbose "$apk"

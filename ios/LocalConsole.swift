@@ -81,13 +81,37 @@ struct LineEditor: Equatable {
 final class Console: ObservableObject {
     enum Ink { case plain, title, input, problem }
 
-    static let prompt = "phone $ "
-    private static let help = """
-    yon --profiles      yon "My laptop"
-    dig HOST            ping HOST [TCP port]
-    speedtest           Cloudflare · up to 31 MB + overhead
-    clear               exit
-    """
+    static let prompt = "phone ❯ "
+    private static var help: String {
+        (try? Bridge.call("console", ["action":"welcome"]).status) ?? "Type help for commands."
+    }
+
+    private static var device: String {
+        let info = ProcessInfo.processInfo
+        let phone = UIDevice.current
+        let disk = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+        let free = (disk?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+        return """
+          OS         iOS \(phone.systemVersion)
+          Device     \(phone.model)
+          CPU        arm64 · \(info.activeProcessorCount) cores
+          Memory     \(info.physicalMemory >> 20) MiB
+          Storage    \(free >> 30) GiB free
+          Uptime     \(Int(info.systemUptime) / 60) min
+        """
+    }
+
+    func complete() {
+        guard !busy else { return }
+        let names = store?.profiles.filter { $0.archived != true }.map(\.name) ?? []
+        guard let choices = try? Bridge.call("console", ["action":"complete", "line":line.text, "names":names]).choices else { return }
+        if choices.count == 1, let choice = choices.first, choice.utf8.count <= LineEditor.limit {
+            line.set(choice, cursor: choice.utf16.count)
+        } else if !choices.isEmpty {
+            print(choices.joined(separator: "  "), .title)
+        }
+        view?.refresh(follow: true)
+    }
 
     @Published private(set) var open = false
     @Published private(set) var busy = false
@@ -105,7 +129,7 @@ final class Console: ObservableObject {
 
     func show() {
         if !open {
-            output = [("Local console  ·  iPhone", .title), (Console.help + "\n", .plain)]
+            output = [("Local shell", .title), (Console.help + "\n", .plain)]
             line = LineEditor()
             open = true
         }
@@ -124,7 +148,7 @@ final class Console: ObservableObject {
         job += 1
         work?.cancel()
         work = nil
-        if busy { _ = yon_reset_speed(); busy = false }
+        if busy { _ = try? Bridge.call("console", ["action":"cancel"]); busy = false }
     }
 
     func edit(_ edit: LineEditor.Edit) {
@@ -163,6 +187,7 @@ final class Console: ObservableObject {
 
     private func print(_ text: String, _ ink: Ink = .plain) {
         output.append((text, ink))
+        if text.utf16.count > 40_000 { output[output.count-1].text = String(text.suffix(40_000)) }
         var size = output.reduce(0) { $0 + $1.text.utf16.count + 1 }
         while size > 40_000, output.count > 1 { size -= output.removeFirst().text.utf16.count + 1 }
         view?.refresh(follow: false)
@@ -182,23 +207,19 @@ final class Console: ObservableObject {
         case nil: break
         case "exit": close()
         case "clear": clear()
-        case "help": print(Console.help)
-        case "yon": yon(input.dropFirst(3).trimmingCharacters(in: .whitespaces))
-        case "dig", "ping", "speedtest": start(words)
-        default: print("\(words[0]): not found. Type help for the built-in commands.", .problem)
+        case "yon":
+            do {
+                if let name = try Bridge.call("console", ["action":"destination", "line":input]).status { yon(name) }
+            } catch { print(error.localizedDescription, .problem) }
+        default: start(input)
         }
     }
 
-    private func yon(_ argument: String) {
+    private func yon(_ name: String) {
         let profiles = (store?.profiles ?? []).filter { $0.archived != true }
-        var name = argument
-        if name == "--profiles" || name.isEmpty {
+        if name == "--profiles" {
             print(profiles.isEmpty ? "No saved profiles" : profiles.map { $0.title + "  " + $0.address }.joined(separator: "\n"))
             return
-        }
-        if name.hasPrefix("--profile ") { name = name.dropFirst(10).trimmingCharacters(in: .whitespaces) }
-        if name.count > 1, let first = name.first, first == name.last, first == "\"" || first == "'" {
-            name = String(name.dropFirst().dropLast())
         }
         let matches = profiles.filter { $0.name == name }
         if matches.count == 1 {
@@ -219,22 +240,26 @@ final class Console: ObservableObject {
         connect(profile)
     }
 
-    private func start(_ words: [String]) {
+    private func start(_ input: String) {
         job += 1
         let id = job
         busy = true
         work = Task { [weak self] in
+            guard !Task.isCancelled, self?.job == id else { return }
             var problem: String?
             do {
-                if words == ["speedtest"] {
-                    try await MobileSpeed.run { [weak self] line in
-                        guard let self = self, self.job == id else { return }
-                        self.print(line)
-                    }
-                } else {
-                    let answer = try await Console.lookup(words)
+                try Bridge.call("console", ["action":"start", "line":input, "device":Console.device])
+                var continued = false
+                while !Task.isCancelled {
                     guard let self = self, self.job == id else { return }
-                    self.print(answer)
+                    let reply = try Bridge.call("console", ["action":"poll"])
+                    if let text = reply.status, !text.isEmpty {
+                        let prefix = continued && !self.output.isEmpty ? self.output.removeLast().text : ""
+                        continued = !text.hasSuffix("\n")
+                        self.print(prefix + String(text.dropLast(continued ? 0 : 1)))
+                    }
+                    if reply.ended == true { break }
+                    try await Task.sleep(nanoseconds: 32_000_000)
                 }
             } catch { problem = error.localizedDescription }
             guard let self = self, self.job == id else { return }
@@ -244,28 +269,6 @@ final class Console: ObservableObject {
         }
     }
 
-    /// The lookup blocks its thread and cannot be interrupted, so it stays off Swift's small task pool.
-    nonisolated private static func lookup(_ words: [String]) async throws -> String {
-        try await withCheckedThrowingContinuation { next in
-            DispatchQueue.global(qos: .userInitiated).async { next.resume(with: Result { try probe(words) }) }
-        }
-    }
-
-    nonisolated private static func probe(_ words: [String]) throws -> String {
-        guard words.count == 2 || (words.count == 3 && words[0] == "ping"), words[0] != "speedtest" else {
-            throw Failure("Use dig HOST, ping HOST [TCP port] or speedtest")
-        }
-        var request: [String: Any] = ["op": "probe", "host": words[1]]
-        if words[0] == "ping" {
-            guard let port = UInt16(words.count == 3 ? words[2] : "443"), port > 0 else { throw Failure("Invalid port") }
-            request["port"] = port
-        }
-        let data = try JSONSerialization.data(withJSONObject: request)
-        guard let raw = yon_call(String(decoding: data, as: UTF8.self)) else { throw Failure("Lookup failed") }
-        let reply = try JSONDecoder().decode(Reply.self, from: Data(String(cString: raw).utf8))
-        if let error = reply.error { throw Failure(error) }
-        return reply.status ?? "Lookup failed"
-    }
 }
 
 /// Output and prompt in one text view. Only the text after the prompt can change.
@@ -416,7 +419,7 @@ final class ConsoleText: UITextView {
     ]
 
     private lazy var commands: [UIKeyCommand] = {
-        let plain = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow].map { ($0, UIKeyModifierFlags()) }
+        let plain = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\t"].map { ($0, UIKeyModifierFlags()) }
         let control = (Array(ConsoleText.edits.keys) + ["c", "d", "l"]).map { ($0, UIKeyModifierFlags.control) }
         return (plain + control).map { input, flags in
             let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(hardwareKey(_:)))
@@ -431,6 +434,7 @@ final class ConsoleText: UITextView {
     @objc private func hardwareKey(_ command: UIKeyCommand) {
         guard let console = console, let input = command.input else { return }
         switch input {
+        case "\t": console.complete()
         case UIKeyCommand.inputUpArrow: console.edit(.previous)
         case UIKeyCommand.inputDownArrow: console.edit(.next)
         case "c": console.interrupt()
@@ -527,7 +531,7 @@ struct LocalConsole<Bar: View>: View {
         case .interrupt: console.interrupt()
         case .escape: console.view?.resignFirstResponder()
         case .end: if !console.busy && console.line.text.isEmpty { console.close() }
-        case .tab: console.insert("    ")
+        case .tab: console.complete()
         case .sudo: break
         }
     }
@@ -545,7 +549,7 @@ struct LocalConsole<Bar: View>: View {
             HStack(spacing: 5) {
                 TerminalKey("^C", label: "Stop or clear the line") { console.interrupt() }
                 Group {
-                    TerminalKey("^U", label: "Delete to start of line") { console.edit(.clearBefore) }
+                    TerminalKey("Tab", label: "Complete command or profile") { console.complete() }
                     TerminalKey("Home") { console.edit(.start) }
                     TerminalKey("End") { console.edit(.end) }
                     TerminalKey("Left", icon: "arrow.left") { console.edit(.left) }

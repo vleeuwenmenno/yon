@@ -1,0 +1,24 @@
+[package]
+name = "yon-console"
+description = "Shared local commands for the yon mobile terminals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+attohttpc = { version = "0.30.1", default-features = false, features = ["tls-rustls-webpki-roots"] }
+flate2 = "1"
+libc = "0.2"
+rustix = { version = "1", features = ["net"] }
+regex = "1"
+serde_json = "1"
+shell-words = "1"
+tar = { version = "0.4", default-features = false }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

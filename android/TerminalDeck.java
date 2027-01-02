@@ -30,6 +30,7 @@ final class TerminalDeck extends LinearLayout {
         KEYCODE_PAGE_DOWN, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_UP, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT,
         KEYCODE_ESCAPE, KEYCODE_TAB, KEYCODE_FORWARD_DEL, KEYCODE_INSERT};
     private final MainActivity app;
+    private final boolean local;
     private final TerminalView term;
     private final SharedPreferences prefs;
     private final ArrayList<TextView> modifiers = new ArrayList<>();
@@ -41,9 +42,10 @@ final class TerminalDeck extends LinearLayout {
     private int size, theme = -1;
     private Boolean bold;
 
-    TerminalDeck(MainActivity app, TerminalView term, SharedPreferences prefs) {
+    TerminalDeck(MainActivity app, TerminalView term, SharedPreferences prefs, boolean local) {
         super(app);
         this.app = app;
+        this.local = local;
         this.term = term;
         this.prefs = prefs;
         setOrientation(VERTICAL);
@@ -107,6 +109,18 @@ final class TerminalDeck extends LinearLayout {
         removeAllViews();
         modifiers.clear();
         LinearLayout row = line(this);
+        if (local) {
+            for (String name : new String[] {"^C", "Tab", "Home", "End", "←", "↑", "↓", "→"})
+                key(row, name, true);
+            side(row, R.drawable.ic_keyboard, "Toggle keyboard", () -> {
+                InputMethodManager keyboard = app.getSystemService(InputMethodManager.class);
+                if (android.os.Build.VERSION.SDK_INT >= 30 && getRootWindowInsets() != null
+                    && getRootWindowInsets().isVisible(WindowInsets.Type.ime()))
+                    keyboard.hideSoftInputFromWindow(getWindowToken(), 0);
+                else app.keyboard();
+            });
+            return;
+        }
         for (String name : shortcuts) key(row, name, true);
         side(row, R.drawable.ic_grid, "Open tools", () -> show(0));
         updateModifiers();

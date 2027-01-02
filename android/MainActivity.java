@@ -48,6 +48,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         TextView browser;
         /** Only for remote tabs. Its card hides the terminal, which takes no input until the answer. */
         HostCheck check;
+        LocalShell local;
         View card;
         Tab(Entry e, Tunnel tunnel) {
             this.tunnel = tunnel;
@@ -696,14 +697,31 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         return active != null && active.entry == null;
     }
     void localShell() {
-        if (prefs.getBoolean("localNotice", false))
-            open(null, null);
-        else
-            confirm(this, "Open local shell?", "Commands run on this phone with access to yon’s private keys and settings. Only run commands you trust.",
-                "Open shell", false, () -> {
-                    prefs.edit().putBoolean("localNotice", true).apply();
-                    open(null, null);
-                });
+        open(null, null);
+    }
+    void localConnect(TerminalSession source, String name) {
+        if (source != session || !localActive()) return;
+        Entry match = null;
+        for (Entry entry : profiles.entries) {
+            if (entry.archived || !entry.name.equals(name)) continue;
+            if (match != null) {
+                message("Rename duplicate profiles before connecting.");
+                return;
+            }
+            match = entry;
+        }
+        if (match != null) {
+            startSaved(match, null);
+            return;
+        }
+        int at = name.lastIndexOf('@');
+        if (at > 0) {
+            try {
+                open(new Entry("", name.substring(at + 1), name.substring(0, at), "444", DEVICE));
+                return;
+            } catch (IllegalArgumentException ignored) {}
+        }
+        message("Use yon PROFILE or yon USER@HOST");
     }
     private void open(Entry e) {
         open(e, null);
@@ -722,17 +740,19 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             message("Close a tab first (8 maximum)");
             return;
         }
+        Tab tab = new Tab(e, tunnel);
         String[] env, args;
         if (e == null) {
             try {
                 if (!profiles.syncShell())
                     throw new IOException();
-                env = LocalShell.prepare(this, home);
+                tab.local = new LocalShell(this, home);
+                env = tab.local.environment(home);
             } catch (IOException error) {
                 message("Cannot prepare the local shell. Check free space.");
                 return;
             }
-            args = new String[] {"sh", "-i"};
+            args = new String[] {"yon", "--local"};
         } else {
             args = tunnel == null
                 ? new String[] {"yon", "-t", "-p", e.port, "-i", home + "/" + e.key, "-l", e.user, "--", e.host}
@@ -741,7 +761,6 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             env = new String[] {"HOME=" + home, "USER=" + e.user, "TERM=xterm-256color", "LANG=C.UTF-8",
                 "PATH=/system/bin", "XDG_RUNTIME_DIR=" + home};
         }
-        Tab tab = new Tab(e, tunnel);
         LinearLayout page = tab.page;
         content.addView(page, -1, -1);
         TerminalView terminal = tab.view;
@@ -757,7 +776,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         FrameLayout screen = new FrameLayout(this);
         page.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
         screen.addView(terminal, -1, -1);
-        TerminalDeck deck = tab.tools = new TerminalDeck(this, terminal, prefs);
+        TerminalDeck deck = tab.tools = new TerminalDeck(this, terminal, prefs, e == null);
         page.addView(deck, -1, -2);
         CursorPad cursor = tab.pad = new CursorPad(this, deck::sendKey);
         FrameLayout.LayoutParams indicator =
@@ -770,10 +789,11 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             env = Arrays.copyOf(env, env.length + 1);
             env[env.length - 1] = tab.check.variable();
         }
-        TerminalSession session = tab.process = new TerminalSession(e == null ? "/system/bin/sh" : executable,
-            e == null ? home + "/work" : home, args, env, 4000, this);
+        TerminalSession session = tab.process = new TerminalSession(executable,
+            e == null ? home + "/console" : home, args, env, 4000, this);
         if (tab.check != null)
             tab.check.start(session);
+        if (tab.local != null) tab.local.start(session);
         terminal.attachSession(session);
         tabs.add(tab);
         select(tab);
@@ -840,11 +860,10 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             changed();
     }
     private void stopTab(Tab tab) {
+        if (tab.local != null) tab.local.close();
         int pid = tab.process.getPid();
         if (pid <= 0)
             return;
-        // Let local shells run their job cleanup trap. An unresponsive shell may ignore TERM.
-        if (tab.entry == null) LocalShell.stopForeground(pid);
         android.os.Process.sendSignal(pid, 15);
         if (tab.entry == null)
             new android.os.Handler(getMainLooper()).postDelayed(tab.process::finishIfRunning, 750);
@@ -858,7 +877,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
         for (Tab t : tabs) {
             if (t.check != null)
                 t.check.cancel();
-            if (t.process.isRunning())
+            if (t.local != null || t.process.isRunning())
                 stopTab(t);
         }
         super.onDestroy();
@@ -903,6 +922,7 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
     public void onSessionFinished(TerminalSession s) {
         for (Tab t : tabs)
             if (s == t.process) {
+                if (t.local != null) t.local.close();
                 if (t.check != null)
                     t.check.cancel();
                 if (t.closing) {

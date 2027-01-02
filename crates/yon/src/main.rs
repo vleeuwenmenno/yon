@@ -8,6 +8,8 @@ mod export;
 mod files;
 mod forward;
 mod keys;
+#[cfg(target_os = "android")]
+mod local;
 mod log;
 mod network;
 mod outbound;
@@ -131,8 +133,8 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     #[cfg(target_os = "android")]
-    if std::env::args().nth(1).as_deref() == Some("--speedtest") {
-        phone::speedtest(&std::env::args().skip(2).collect::<Vec<_>>())?;
+    if std::env::args().nth(1).as_deref() == Some("--local") {
+        local::run()?;
         return Ok(0);
     }
     match task()? {

@@ -23,8 +23,6 @@ mod network;
 #[allow(dead_code)]
 #[path = "../crates/yon/src/outbound.rs"]
 mod outbound;
-#[path = "../crates/yon/src/speed.rs"]
-mod speed;
 #[allow(dead_code)]
 #[path = "../crates/yon/src/style.rs"]
 mod style;
@@ -40,22 +38,12 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use target::Target;
 use tokio::sync::{mpsc, oneshot, watch};
 use yon_screen::{Receiver, Screen};
 use yon_wire::message::{MAX_WAITING_INPUT, Open, Size, ToClient};
-
-static SPEED: AtomicU64 = AtomicU64::new(0);
-
-/// Invalidate outstanding transfers when starting or stopping an iPhone speed test.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "C" fn yon_reset_speed() -> u64 {
-    SPEED.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
-}
 
 fn key() -> Result<String> {
     use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
@@ -85,8 +73,7 @@ enum Request {
     Import { id: String, text: String },
     Remove { id: String },
     Unlock { passphrase: String },
-    Speed { generation: u64, values: Vec<f64> },
-    Probe { host: String, port: Option<u16> },
+    Console { action: String, line: Option<String>, names: Option<Vec<String>>, device: Option<String> },
     Connect { host: String, user: String, port: u16, cols: u16, rows: u16, identity: Option<String>, tunnel: Option<Tunnel> },
     Poll,
     Trust { accept: bool },
@@ -137,34 +124,39 @@ fn imported(id: &str) -> Result<std::path::PathBuf> {
     Ok(system::config_dir().join(format!("identity-{id}")))
 }
 
-// Called from a separate Swift worker, independent of the UI session.
-fn probe(host: String, port: Option<u16>) -> Result<Value> {
-    use std::net::{TcpStream, ToSocketAddrs};
-    let now = Instant::now();
-    let addresses = (host.as_str(), port.unwrap_or_default()).to_socket_addrs()?.take(16).collect::<Vec<_>>();
-    ensure!(!addresses.is_empty(), "No address found");
-    if port.is_some() {
-        for address in addresses {
-            let Some(left) = Duration::from_secs(8).checked_sub(now.elapsed()) else { break };
-            if TcpStream::connect_timeout(&address, left.min(Duration::from_secs(3))).is_ok() {
-                return Ok(json!({"status":format!("TCP {address}  {:.1} ms including DNS",now.elapsed().as_secs_f64()*1000.)}));
-            }
+thread_local! {
+    static CONSOLE: RefCell<yon_console::Job> = RefCell::default();
+}
+
+fn console(action: &str, line: String, names: Vec<String>, device: String) -> Result<Value> {
+    CONSOLE.with_borrow_mut(|job| match action {
+        "welcome" => Ok(json!({"status":yon_console::HELP})),
+        "complete" => Ok(json!({"choices":yon_console::complete(&line,&names)})),
+        "destination" => Ok(json!({"status":yon_console::destination(&line)?})),
+        "start" => {
+            let dir = system::config_dir().join("console");
+            system::make_private_dir(&dir)?;
+            job.start(line, dir, device)?;
+            Ok(json!({}))
         }
-        bail!("TCP connection failed or timed out")
-    }
-    Ok(json!({"status":addresses.iter().map(|a|a.ip().to_string()).collect::<Vec<_>>().join("\n")}))
+        "poll" => {
+            let (output, done) = job.poll();
+            Ok(json!({"status":output,"ended":done}))
+        }
+        "cancel" => {
+            job.cancel();
+            Ok(json!({}))
+        }
+        _ => bail!("Unknown console action"),
+    })
 }
 
 fn call(session: &mut Option<Session>, request: Request) -> Result<Value> {
     match request {
         Request::Key => return Ok(json!({"key":key()?})),
-        Request::Speed { generation, mut values } => {
-            let line = speed::step(&mut values, &|| SPEED.load(Ordering::Relaxed) != generation)?;
-            let done = values.len() == speed::STEPS;
-            let summary = done.then(|| speed::summary(&values));
-            return Ok(json!({"line":line,"values":values,"summary":summary}));
+        Request::Console { action, line, names, device } => {
+            return console(&action, line.unwrap_or_default(), names.unwrap_or_default(), device.unwrap_or_default());
         }
-        Request::Probe { host, port } => return probe(host, port),
         Request::Import { id, text } => {
             ensure!(text.len() <= 65536, "Key too large");
             let private = ssh_key::PrivateKey::from_openssh(&text).context("Choose an OpenSSH private key")?;

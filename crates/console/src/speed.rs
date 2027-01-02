@@ -9,7 +9,6 @@ const DOWN: u64 = 8_000_000;
 const UP: u64 = 2_000_000;
 const LIMIT: Duration = Duration::from_secs(30);
 
-#[cfg(target_os = "android")]
 pub const TITLE: &str = "Cloudflare · up to 31 MB + overhead";
 pub const STEPS: usize = 13;
 

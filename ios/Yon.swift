@@ -1140,7 +1140,7 @@ struct HomeView: View {
             HStack(spacing: 14) {
                 Image(systemName: "terminal").font(.title3).foregroundColor(Theme.accent).frame(width: 44)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Local console").font(.headline).foregroundColor(Theme.light)
+                    Text("Local shell").font(.headline).foregroundColor(Theme.light)
                     Text("On this phone · ping, dig, speedtest, yon").font(.subheadline).foregroundColor(Theme.muted)
                 }
                 Spacer(minLength: 0)
