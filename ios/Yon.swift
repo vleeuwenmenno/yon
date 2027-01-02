@@ -147,6 +147,7 @@ final class Session: ObservableObject {
     @Published private(set) var question: String?
     /// Identifies the current passphrase question, so a late answer cannot reach another one.
     @Published private(set) var locked: UUID?
+    var biometricAttempt: UUID?
     @Published var notice: String?
     @Published var hidden = false
     @Published private(set) var prompt: UInt64?

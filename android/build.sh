@@ -40,6 +40,11 @@ cp LICENSE "$out/assets/LICENSE"
 cp "$out/LICENSE.md" "$out/assets/TERMUX.md"
 cp assets/quick.json "$out/assets/"
 cp -R android/res "$out/res"
+label="yon Preview"
+if [[ ${YON_ANDROID_CI:-} == 1 ]]; then label="yon CI"
+elif [[ ${YON_ANDROID_RELEASE:-} == 1 ]]; then label="yon"
+fi
+printf '<resources><string name="yon_app_name">%s</string></resources>\n' "$label" > "$out/res/values/launcher.xml"
 mkdir -p "$out/res/drawable-nodpi"
 cp assets/yon.png "$out/res/drawable-nodpi/icon.png"
 "$tools/aapt2" compile --dir "$out/res" -o "$out/app.zip"
@@ -67,7 +72,7 @@ key=${YON_ANDROID_KEYSTORE:-$HOME/.local/share/yon-android/preview.p12}
 if ! test -f "$key"; then
     (umask 077; mkdir -p "$(dirname "$key")"; keytool -genkeypair -keystore "$key" -alias yon -keyalg RSA -keysize 3072 -validity 7300 -storepass android -dname "CN=yon local preview")
 fi
-apk="target/packages/yon-0.6.0-preview16-$abi.apk"
+apk="target/packages/yon-0.6.0-preview17-$abi.apk"
 if [[ ${YON_ANDROID_CI:-} == 1 ]]; then apk="${apk%.apk}-ci.apk"; fi
 "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --out "$apk" "$out/aligned.apk"
 "$tools/apksigner" verify --verbose "$apk"

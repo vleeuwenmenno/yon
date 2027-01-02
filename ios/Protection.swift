@@ -185,24 +185,26 @@ struct UnlockCard: View {
                 Text("That passphrase did not open the key. Try again.").foregroundColor(Theme.danger)
             }
             if let problem { Text(problem).foregroundColor(Theme.danger) }
-            if saved {
-                Button { start(biometric: true) } label: { Label("Unlock with biometrics", systemImage: "lock.open") }
-                    .buttonStyle(WideButton(primary: true))
-                    .disabled(attempt != nil || unavailable != nil)
-            }
             PassphraseField("Passphrase", $passphrase).disabled(attempt != nil)
             BiometricToggle(on: $save, unavailable: unavailable).disabled(attempt != nil)
             Button("Unlock") { start(biometric: false) }
-                .buttonStyle(WideButton(primary: !saved))
+                .buttonStyle(WideButton(primary: true))
                 .disabled(attempt != nil || passphrase.isEmpty)
             if attempt != nil { ProgressView("Unlocking…") }
             Button("Cancel") { stop(); session.close() }.buttonStyle(WideButton())
         }
-        .task { await refresh() }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await refresh()
+            guard !Task.isCancelled, session.locked == prompt, session.biometricAttempt != prompt,
+                  saved, unavailable == nil, attempt == nil, passphrase.isEmpty, !save,
+                  session.question?.hasPrefix("That was not it") != true else { return }
+            session.biometricAttempt = prompt
+            start(biometric: true)
+        }
         .onDisappear { stop() }
         .onChange(of: phase) { now in
             if now == .background { stop() }
-            if now == .active { Task { await refresh() } }
         }
     }
 

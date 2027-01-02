@@ -625,6 +625,8 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
             if (tab != null && tab.card != null)
                 tab.card.requestFocus();
+            if (tab != null && tab.unlock != null)
+                tab.unlock.visible();
         }
     }
     /** Keep a passphrase field out of screenshots and the list of recent apps. */
@@ -865,6 +867,12 @@ public final class MainActivity extends Activity implements TerminalViewClient, 
             deck.compact();
         terminal.requestFocus();
         getSystemService(InputMethodManager.class).showSoftInput(terminal, 0);
+    }
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && active != null && active.unlock != null)
+            active.unlock.visible();
     }
     @Override
     protected void onPause() {

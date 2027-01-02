@@ -9,6 +9,10 @@ Get the [mobile previews for 0.6.0](https://github.com/vleeuwenmenno/yon/release
 
 The release APK is signed locally after checking GitHub provenance for the unsigned input. Check the installed signer with `apksigner verify --print-certs FILE.apk`. Its certificate SHA-256 is `d992e2361dfaea2ea491bc2f145022dd43fe051050b5370dc875c8f944f6fdbe`. The signed APK has its own checksum. GitHub provenance covers the unsigned IPA and desktop files directly.
 
+## Android app identities
+
+Starting with Preview 17, launcher labels identify the build. **yon** is the public release (`sh.yon.terminal.mobile`), **yon Preview** is the local preview (`sh.yon.terminal`), and **yon CI** is a disposable test build (`sh.yon.terminal.ci`). Older versions all displayed “yon”. Each app has separate keys, profiles and trusted hosts. Before removing a copy, verify that the one you keep can connect to every machine. Profile exports alone do not preserve keys.
+
 ## CI downloads
 
 Open a CI run in GitHub Actions and download the artifact from its summary. The two mobile builds stay there for 14 days.
@@ -16,13 +20,13 @@ Open a CI run in GitHub Actions and download the artifact from its summary. The 
 - **android-arm64** contains the Android client. Each run signs with a fresh disposable key. The CI app installs alongside the local preview with separate data. To replace a previous CI build, uninstall that CI app first. This deletes its device key and requires authorizing a new one. Use the local build below to keep the same key across updates.
 - **ios-unsigned** contains the [iPhone preview](#iphone-preview) for iOS 16 or later. Sign it before installation.
 
-## First launch and key protection in Preview 16
+## First launch and key protection in Preview 17
 
 On either phone, open **Settings → Help → Welcome guide** to replay setup. New installs show it automatically. Start fresh walks through installing the service on each machine and adding this phone’s public key. Restore lets you import a private key before reviewing profiles. Neither route erases existing data. The local shell works without a server.
 
 Open **Settings → Device key** or **Imported keys** and choose **Key protection**. You can add, change or remove a passphrase without changing the public key on your servers. Enter the current passphrase for a protected key. New passphrases need at least 12 characters. Removing protection leaves the local copy readable to anyone with access to the unlocked app. Protection applies to new logins. It does not lock an open session.
 
-Unlock in the app’s private key prompt. **Save with biometrics** is optional and off by default. Android requires Android 9 or later and a strong biometric. iPhone uses Face ID or Touch ID and needs Keychain access from the signing identity. Changing biometric enrollment can invalidate the saved copy. Keep the passphrase somewhere safe. You can always type it or forget the saved copy in Key protection. There is no passphrase reset for a locked key.
+Unlock in the app’s private key prompt. **Save with biometrics** is optional and off by default. Android requires Android 9 or later and a strong biometric. iPhone uses Face ID or Touch ID and needs Keychain access from the signing identity. Changing biometric enrollment can invalidate the saved copy. Keep the passphrase somewhere safe. After saving, the next login asks for biometrics automatically when the key prompt is visible. Cancel to enter the passphrase manually. You can always type it or forget the saved copy in Key protection. There is no passphrase reset for a locked key.
 
 ## Local shell on both phones
 
@@ -141,7 +145,7 @@ Install the Rust toolchain, JDK 21, Android SDK platform 35, build tools 35.0.0,
 ```sh
 rustup target add aarch64-linux-android
 android/build.sh
-adb install -r target/packages/yon-0.6.0-preview16-arm64-v8a.apk
+adb install -r target/packages/yon-0.6.0-preview17-arm64-v8a.apk
 ```
 
 Keep `~/.local/share/yon-android/preview.p12` private and backed up to sign compatible updates. This is a development key with a conventional public test password. Use a separate protected signing process before publishing.

@@ -39,7 +39,8 @@ final class KeyUnlock {
     private EditText field;
     private CheckBox save;
     private TextView error;
-    private TextView[] buttons;
+    private TextView unlockButton;
+    private String pendingBiometric;
     private CancellationSignal prompt;
     private boolean answered, fromVault;
 
@@ -154,14 +155,10 @@ final class KeyUnlock {
         gap(box, 12);
         TextView unlock = button(box, "Unlock private key", true, () -> submit(peer, question[0]));
         unlock.setFilterTouchesWhenObscured(true);
-        TextView biometric = null;
-        if (possible && saved) {
-            gap(box, 10);
-            biometric = button(box, "Unlock with biometrics", false, () -> unlock(peer, question[0]));
-        }
         gap(box, 10);
         button(box, "Cancel", false, () -> hangUp(peer));
-        buttons = new TextView[] {unlock, biometric};
+        unlockButton = unlock;
+        pendingBiometric = possible && saved && !Boolean.parseBoolean(question[2]) ? question[0] : null;
         field.setOnEditorActionListener((v, action, event) -> {
             if (action == EditorInfo.IME_ACTION_DONE || event != null && event.getAction() == KeyEvent.ACTION_DOWN)
                 submit(peer, question[0]);
@@ -171,7 +168,7 @@ final class KeyUnlock {
         place.show(page);
     }
     private void submit(LocalSocket peer, String question) {
-        if (client != peer || card == null || !buttons[0].isEnabled())
+        if (client != peer || card == null || !unlockButton.isEnabled())
             return;
         byte[] secret = Passphrase.bytes(field);
         String problem = Passphrase.currentProblem(secret);
@@ -205,8 +202,17 @@ final class KeyUnlock {
             });
         }, "KeyUnlock").start();
     }
+    // Consume once before opening system UI. Cancelling returns focus to the same card.
+    void visible() {
+        if (pendingBiometric == null || card == null || !card.isShown() || !card.hasWindowFocus())
+            return;
+        String question = pendingBiometric;
+        pendingBiometric = null;
+        if (field.length() == 0)
+            unlock(client, question);
+    }
     private void unlock(LocalSocket peer, String question) {
-        if (client != peer || card == null || !buttons[0].isEnabled())
+        if (client != peer || card == null || !unlockButton.isEnabled())
             return;
         enable(false);
         error.setText("");
@@ -219,8 +225,6 @@ final class KeyUnlock {
             if (client != peer || card == null)
                 return;
             enable(true);
-            if (!vault.has(id))
-                buttons[1].setVisibility(View.GONE);
             error.setText(why);
         });
     }
@@ -228,9 +232,7 @@ final class KeyUnlock {
         field.setEnabled(on);
         if (save != null)
             save.setEnabled(on);
-        for (TextView b : buttons)
-            if (b != null)
-                b.setEnabled(on);
+        unlockButton.setEnabled(on);
     }
     /** Clears the passphrase. */
     private void answer(LocalSocket peer, String question, byte[] secret, boolean saved) {
@@ -269,6 +271,7 @@ final class KeyUnlock {
         }
     }
     private void close() {
+        pendingBiometric = null;
         if (prompt != null)
             prompt.cancel();
         prompt = null;

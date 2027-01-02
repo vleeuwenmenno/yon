@@ -1,5 +1,36 @@
 # Research
 
+## yon compared with SSH, mosh and koh
+
+On a long link, yon opened a shell faster than a fresh SSH connection. Once connected, both yon and mosh could show predicted letters immediately. Completing a filename or getting command output still took about one round trip.
+
+### Real connections and traffic
+
+| Desktop workload | yon | SSH | SSH with compression |
+|---|---:|---:|---:|
+| [First shell screen](#the-real-thing) | 0.68–0.70 s | 3.4 s | — |
+| [Run true on a new connection](#single-commands) | 0.71 s | 3.1 s | — |
+| [Package update and install](#fewer-bytes) | 60 KB | 253 KB | 262 KB |
+
+The two timing tests used a Europe–Japan VPN link with a 266 ms round trip and a hardware security key. Reusing an SSH connection avoids much of the startup cost. The traffic row comes from one separate session. SSH sends extra packets to hide typing rhythm. Yon does not. A dash means no comparable measurement.
+
+### Interactive use on a simulated 266 ms link
+
+| Time to see a change | yon | SSH | Tuned SSH | mosh | koh |
+|---|---:|---:|---:|---:|---:|
+| Shell letters, p95 | 0 ms | 286 ms | 266 ms | 0 ms | 267 ms |
+| Letters in back-to-back commands, p95 | 0 ms | 284 ms | 266 ms | 433 ms | 267 ms |
+| Letters in vim, p95 | 0 ms | 285 ms | 267 ms | 0 ms | 267 ms |
+| Tab to completed filename | 275 ms | — | — | 280 ms | — |
+| Enter to command output | 278 ms | — | — | 278 ms | — |
+| Ctrl-C during continuous output at 1 Mbit/s | 0.41 s | 8.6 s | 9.2 s | 0.4 s | 1.9 s |
+
+These are separate runs of the same simulated link profile. The yon column uses the [real client](#the-real-thing) and the [system service](#the-system-service) for Ctrl-C. The other columns come from [typing tests](#how-typing-feels) and [completion tests](#after-the-first-real-use). Warm SSH took 272 ms for Tab and 271 ms for output. Tuned SSH also disables typing decoys and changes transport settings.
+
+A displayed 0 ms means local prediction at the timer’s resolution. The server still has to confirm each key and predictions can be wrong. The older tables below distinguish the prototype from yon. We have no matched yon run for every recorded bandwidth workload.
+
+## Original baseline
+
 Measured on 2026-12-29 with `poc/run.sh`. OpenSSH 10.6p2, mosh 1.4.0, quinn 0.11.12, rustls 0.23.49, Linux 7.3.6.
 
 ## What we learned
